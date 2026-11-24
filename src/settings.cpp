@@ -2100,6 +2100,13 @@ struct DialogState {
     // the dialog sets this, and the worker stops after the read it is in.
     bool model_download_running = false;
     std::shared_ptr<std::atomic<bool>> model_download_cancel;
+    // The download's progress bar. It takes the status line's place while a download runs, so
+    // it is not in page_controls: show_page() would show it and the line together, one on top of
+    // the other. sync_model_progress() decides which of the two is up.
+    HWND model_progress = nullptr;
+    int model_progress_page = -1;
+    // The page on screen, kept by show_page().
+    int page = 0;
 
     // What the user wants from "Show words as they are recognised". Kept apart from the box
     // because the box shows what *will happen*, and against a protocol server that is whatever
@@ -2615,7 +2622,17 @@ void refresh_model_ui(HWND dlg, const DialogState& st) {
                               .c_str());
 }
 
-// The download, on a worker, with progress in the status line.
+// Which of the two is up in the status line's place: the progress bar while a download runs, the
+// line of text otherwise, and neither on another page.
+void sync_model_progress(HWND dlg, const DialogState& st) {
+    if (st.model_progress == nullptr) return;
+    const bool on_page = st.page == st.model_progress_page;
+    const bool bar = on_page && st.model_download_running;
+    ShowWindow(GetDlgItem(dlg, kIdModelStatus), on_page && !bar ? SW_SHOW : SW_HIDE);
+    ShowWindow(st.model_progress, bar ? SW_SHOW : SW_HIDE);
+}
+
+// The download, on a worker, with its progress as a bar in the status line's place.
 //
 // Same shape as start_server_test: the worker copies what it needs, reads no DialogState, and
 // posts its answer. What it shares is one flag, so that closing the dialog stops a 728 MB
@@ -2627,8 +2644,8 @@ void start_model_download(HWND dlg, DialogState& st) {
     st.model_download_cancel = std::make_shared<std::atomic<bool>>(false);
     EnableWindow(GetDlgItem(dlg, kIdModelDownload), FALSE);
     SetWindowTextW(GetDlgItem(dlg, kIdModelDownload), L"Downloading…");
-    SetWindowTextW(GetDlgItem(dlg, kIdModelStatus),
-                   L"Asking Microsoft's model catalog where the files are…");
+    SendMessageW(st.model_progress, PBM_SETPOS, 0, 0);
+    sync_model_progress(dlg, st);
 
     std::thread([dlg, cancel = st.model_download_cancel]() {
         const CatalogModel& model = nemotron_en_catalog_model();
@@ -3288,6 +3305,18 @@ void apply_dialog_theme(HWND dlg, DialogState& st, bool dark) {
         InvalidateRect(h, nullptr, TRUE);
     }
     st.hot_button = nullptr;
+
+    // The download's progress bar. Its theme has no dark variant, so in dark it goes unthemed,
+    // which is what lets it take colours from these two messages; in light both go back.
+    if (st.model_progress != nullptr) {
+        const theme::DialogPalette& p = theme::dialog_palette(true);
+        SetWindowTheme(st.model_progress, dark ? L"" : nullptr, dark ? L"" : nullptr);
+        SendMessageW(st.model_progress, PBM_SETBKCOLOR, 0,
+                     dark ? static_cast<LPARAM>(p.field) : static_cast<LPARAM>(CLR_DEFAULT));
+        SendMessageW(st.model_progress, PBM_SETBARCOLOR, 0,
+                     dark ? static_cast<LPARAM>(p.button_default)
+                          : static_cast<LPARAM>(CLR_DEFAULT));
+    }
 
     // Every check box and radio button on every page. Enumerated rather than listed by id: this
     // dialog has fourteen of them across five pages, a list would go stale the first time one was
@@ -3951,7 +3980,13 @@ void build_controls(HWND dlg, DialogState& st) {
         c.add(L"BUTTON", L"Download Nemotron model", WS_TABSTOP | BS_PUSHBUTTON, 26,
               kIdModelDownload);
         c.gap(4);
+        const int status_y = c.y;
         c.add(L"STATIC", L"", 0, st.line_h * 2, kIdModelStatus);
+        // In the status line's place, and shown instead of it while a download runs.
+        st.model_progress = CreateWindowExW(
+            0, PROGRESS_CLASSW, nullptr, WS_CHILD | WS_CLIPSIBLINGS | PBS_SMOOTH, c.x,
+            status_y + px(st, 4), c.w, px(st, 14), dlg, nullptr, inst, nullptr);
+        st.model_progress_page = c.page;
 
         c.section(L"Live preview");
         c.check(L"Show words as they are recognised", kIdServerLivePreview);
@@ -4277,6 +4312,8 @@ void show_page(HWND dlg, DialogState& st, int page) {
         for (HWND h : st.page_controls[p]) ShowWindow(h, SW_HIDE);
     }
     for (HWND h : st.page_controls[page]) ShowWindow(h, SW_SHOW);
+    st.page = page;
+    sync_model_progress(dlg, st);
 
     // ShowWindow only marks a control for painting; the erase still pending from the hides above
     // can be coalesced on top of it. One explicit, synchronous redraw of the dialog with
@@ -4321,12 +4358,9 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
 
         case kMsgModelProgress:
-            if (st && st->model_download_running) {
-                const std::wstring line = L"Downloading the Nemotron model: " +
-                                          std::to_wstring(static_cast<uint64_t>(wp)) + L" of " +
-                                          std::to_wstring(static_cast<uint64_t>(lp)) +
-                                          L" MB. You can keep using this dialog.";
-                SetWindowTextW(GetDlgItem(hwnd, kIdModelStatus), line.c_str());
+            if (st && st->model_download_running && st->model_progress != nullptr) {
+                SendMessageW(st->model_progress, PBM_SETRANGE32, 0, lp);
+                SendMessageW(st->model_progress, PBM_SETPOS, wp, 0);
             }
             return 0;
 
@@ -4335,6 +4369,7 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (st) {
                 st->model_download_running = false;
                 st->model_download_cancel.reset();
+                sync_model_progress(hwnd, *st);
                 refresh_model_ui(hwnd, *st);
                 // After the refresh, which wrote the at-rest line: this one says what just
                 // happened, and on failure what to do about it.
@@ -4644,7 +4679,8 @@ bool show_settings_dialog(uintptr_t instance, uintptr_t owner, Settings& s,
     // The tab control comes from comctl32 and its class is not registered until this is called.
     // Called here as well as in main.cpp because a tools/ binary may open the dialog without the
     // tray, and a missing tab control presents as "the dialog is blank", not as an error.
-    INITCOMMONCONTROLSEX icc{sizeof(INITCOMMONCONTROLSEX), ICC_TAB_CLASSES | ICC_STANDARD_CLASSES};
+    INITCOMMONCONTROLSEX icc{sizeof(INITCOMMONCONTROLSEX),
+                             ICC_TAB_CLASSES | ICC_STANDARD_CLASSES | ICC_PROGRESS_CLASS};
     InitCommonControlsEx(&icc);
 
     // Before any of this dialog's windows exist: theme.h is explicit that a control created
