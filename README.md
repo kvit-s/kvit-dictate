@@ -106,11 +106,8 @@ and, on the other, `/v1/audio/transcriptions` or the Nemotron model; the app lau
 supervises it, and stops it when you quit. Test starts a private copy and completes the real handshake with it, so a green
 Test means the whole path answered — the app, the translator and your service.
 
-Already run a **kvit-dictate protocol server**? Pick "I run my own kvit-dictate server" and give
-it the `ws://` address. Nothing is launched for you in that mode.
-
-Do not have either? [`docs/setup.md`](docs/setup.md) §1 gets you a working endpoint in five
-minutes that proves the plumbing without needing a model, and §2 gets you a real one.
+Do not have a speech service? Pick **This PC** and the model runs on your CPU;
+[`docs/setup.md`](docs/setup.md) §0.1 says what a service of your own would add.
 
 Until you have chosen This PC or a server, **the hotkey does not open your microphone**, the pill does not
 appear, and the tray says why. A dictation tool that silently recorded into nothing would be
@@ -190,7 +187,8 @@ wins.
 ```
 
 Almost nobody runs one of those, and everybody's GPU box already speaks
-`/v1/audio/transcriptions`. So the installer ships the right-hand box too:
+`/v1/audio/transcriptions`. So the installer ships the right-hand box too, and since November 2026
+it is the only server the app connects to (`server/` here is the bench's reference server):
 
 ```
 ┌──────────────────────┐         ┌──────────────────────┐        ┌────────────────────┐

@@ -943,20 +943,13 @@ void Settings::normalise() {
         corpus.dir = default_settings_path().parent_path() / "corpus";
     }
 
-    // `server.mode` and `server.url` must agree, and where they cannot, the URL wins.
-    //
     // A `ws://` or `wss://` address in Local mode is never meaningful: `kvit-asrd` speaks
-    // `/v1/audio/transcriptions` over HTTP and nothing else, so no configuration of it can talk
-    // to a WebSocket. Reconciling here rather than letting validate() reject it keeps
-    // serialize→parse a total function — a settings file this program wrote must always load —
-    // and it is the same rule migrate_server_mode() applies to a file that has no mode at all.
-    //
-    // The reverse (an `http://` URL in Protocol mode) is deliberately left alone: docs §2.6.1
-    // makes that a legal WebSocket synonym, and somebody who ticked "I run my own server" and
-    // typed one meant it.
-    if (server.mode == ServerMode::Local && !server.url.empty() &&
-        migrate_server_mode(server.url) == ServerMode::Protocol) {
-        server.mode = ServerMode::Protocol;
+    // `/v1/audio/transcriptions` over HTTP and nothing else. It is what a settings file from
+    // before the `protocol` mode was removed holds (ServerMode), and it is dropped rather than
+    // refused, so that file still loads: the app then has no address and asks for one, as on a
+    // first run.
+    if (server.mode == ServerMode::Local && is_websocket_url(server.url)) {
+        server.url.clear();
     }
 
     // The settings file is the single source; SessionConfig::context is derived. One place to
@@ -1024,9 +1017,8 @@ void Settings::normalise() {
 
 const char* to_string(ServerMode m) noexcept {
     switch (m) {
-        case ServerMode::Local:    return "local";
-        case ServerMode::Protocol: return "protocol";
-        case ServerMode::ThisPc:   return "this-pc";
+        case ServerMode::Local:  return "local";
+        case ServerMode::ThisPc: return "this-pc";
     }
     return "local";
 }
@@ -1036,8 +1028,9 @@ bool server_mode_from_string(std::string_view s, ServerMode& out) noexcept {
         out = ServerMode::Local;
         return true;
     }
+    // The removed mode (ServerMode), from a file written before it went. Read as Local.
     if (s == "protocol") {
-        out = ServerMode::Protocol;
+        out = ServerMode::Local;
         return true;
     }
     if (s == "this-pc") {
@@ -1061,9 +1054,8 @@ std::string validate_speech_service_url(std::string_view url) {
     }
     if (lower.rfind("ws://", 0) == 0 || lower.rfind("wss://", 0) == 0) {
         // The most likely mistake by far, so it gets a sentence rather than a syntax complaint.
-        return "that is a kvit-dictate protocol server address. If you run your own server, "
-               "choose \"I run my own kvit-dictate server\"; otherwise give the address of your "
-               "speech service, which starts with http:// or https://";
+        return "that is a WebSocket address; give the address of your speech service, which "
+               "starts with http:// or https:// (for example http://your-gpu-box.lan:10301)";
     }
     if (lower.rfind("http://", 0) != 0 && lower.rfind("https://", 0) != 0) {
         return "a speech service address starts with http:// or https:// "
@@ -1097,21 +1089,14 @@ std::string validate_api_key(std::string_view key) {
     return {};
 }
 
-ServerMode migrate_server_mode(std::string_view url) noexcept {
+bool is_websocket_url(std::string_view url) noexcept {
     std::string lower;
     lower.reserve(url.size());
     for (const char c : url) {
         const auto u = static_cast<unsigned char>(c);
         lower.push_back(u < 0x80 ? static_cast<char>(std::tolower(u)) : c);
     }
-    if (lower.rfind("ws://", 0) == 0 || lower.rfind("wss://", 0) == 0) {
-        return ServerMode::Protocol;
-    }
-    // Empty, or anything else. Empty is the first-run Server page; "anything else" is an
-    // `http://` URL that an older build would have treated as a WebSocket synonym, and which is
-    // far more likely to be a speech service now that there is somewhere to put one. It is
-    // re-validated on the next save rather than silently connected to.
-    return ServerMode::Local;
+    return lower.rfind("ws://", 0) == 0 || lower.rfind("wss://", 0) == 0;
 }
 
 Status Settings::validate() const {
@@ -1196,21 +1181,11 @@ Status Settings::validate() const {
     // *present and malformed* is not: it would fail at connect time, in the tray, minutes after
     // the dialog that accepted it closed.
     //
-    // Which parser applies depends on `mode`, and that is the whole point of the field: in Local
-    // mode the URL is a speech service and `parse_server_url` would happily accept it as a
-    // WebSocket synonym, which is the mistake openai-translator.md exists to end.
-    //
     // In This PC mode the URL is not used — it is what the user typed before switching, kept so
-    // switching back restores it — so it is not judged by either parser.
-    if (!server.url.empty() && server.mode != ServerMode::ThisPc) {
-        if (server.mode == ServerMode::Local) {
-            if (const std::string why = validate_speech_service_url(server.url); !why.empty()) {
-                return Status{StatusCode::InvalidArgument, "server.url: " + why};
-            }
-        } else if (const Result<ParsedServerUrl> u =
-                       parse_server_url(utf8::to_utf16_or_empty(server.url));
-                   !u) {
-            return Status{StatusCode::InvalidArgument, "server.url: " + u.status().message()};
+    // switching back restores it — so it is not judged.
+    if (!server.url.empty() && server.mode == ServerMode::Local) {
+        if (const std::string why = validate_speech_service_url(server.url); !why.empty()) {
+            return Status{StatusCode::InvalidArgument, "server.url: " + why};
         }
     }
     if (const std::string why = validate_api_key(server.api_key); !why.empty()) {
@@ -1343,9 +1318,8 @@ std::string serialize_settings(const Settings& s) {
         // an older build, and the first-run path needs to tell those apart.
         json::Value o = json::Value::object();
         // `mode` is new and `kSettingsSchema` is deliberately NOT bumped for it: every settings
-        // file written without it can be interpreted correctly from the URL it already holds
-        // (see migrate_server_mode), and a bump would make those files unreadable for a field
-        // that needs no migration dialog.
+        // file written without it reads as Local (see ServerMode), and a bump would make those
+        // files unreadable for a field that needs no migration dialog.
         put_str(o, "mode", to_string(s.server.mode));
         put_str(o, "url", s.server.url);
         put_str(o, "model", s.server.model);
@@ -1571,21 +1545,17 @@ Result<Settings> parse_settings(std::string_view json_text) {
                 s.server.api_key = std::move(key);
             }
         }
-        // Absent `mode` means a settings file written before the translator existed. Infer it
-        // from the URL rather than defaulting: defaulting to Local would hand a `ws://` address
-        // to the speech-service validator, and defaulting to Protocol would hand an `http://`
-        // one to `IpcClient::connect`. Both are wrong for somebody.
+        // Absent `mode` means a settings file written before the translator existed: Local,
+        // the default. A `ws://` address in it is dropped by normalise() (ServerMode).
         std::string mode_text;
         o.str_opt("mode", mode_text);
         if (!mode_text.empty()) {
             if (!server_mode_from_string(mode_text, s.server.mode)) {
                 return Status{StatusCode::Malformed,
-                              "settings.server.mode: expected \"local\", \"protocol\" or "
-                              "\"this-pc\", got \"" +
+                              "settings.server.mode: expected \"local\" or \"this-pc\", "
+                              "got \"" +
                                   mode_text + "\""};
             }
-        } else {
-            s.server.mode = migrate_server_mode(s.server.url);
         }
         o.bool_opt("live_preview", s.server.live_preview);
         o.u32_opt("connect_timeout_ms", s.server.connect_timeout_ms, 1000, 120000);
@@ -2007,7 +1977,6 @@ enum : int {
     // legal WebSocket synonym (docs §2.6.1) and there is no way to tell the two meanings apart
     // by looking at the URL — which is the whole reason `ServerMode` exists.
     kIdServerModeLocal,
-    kIdServerModeProtocol,
     // The model on this machine (ServerMode::ThisPc). A third radio rather than a separate page:
     // it is the same question — "what turns my speech into text?" — with an answer that needs
     // no address.
@@ -2039,7 +2008,7 @@ enum : int {
     // So: a tick box, and one address that fills itself in. `styling`, `structure`, `context`,
     // `timeout_ms` and `max_bytes` keep their defaults, stay in `settings.json` for the
     // deployment that needs them, and round-trip untouched through the working copy this dialog
-    // edits. docs/setup.md §3.1 says where they are. A dialog that has to be read is a dialog
+    // edits. docs/setup.md §1.1 says where they are. A dialog that has to be read is a dialog
     // that does not get used.
     //
     // The address **follows the speech service** — `normalizer_url_from_server`, the same host
@@ -2109,10 +2078,9 @@ struct DialogState {
     int page = 0;
 
     // What the user wants from "Show words as they are recognised". Kept apart from the box
-    // because the box shows what *will happen*, and against a protocol server that is whatever
-    // the server does, whatever this says (update_server_mode_ui). Under Windows speech, now
-    // removed, this PC was the same case — a greyed tick there
-    // read as "on", and the first person to pick Windows speech took it at its word.
+    // because the box shows what *will happen* (update_server_mode_ui). Under Windows speech,
+    // now removed, the box was greyed on this PC, and a greyed tick there read as "on": the
+    // first person to pick Windows speech took it at its word.
     bool live_preview_choice = true;
 
     //: One line of `font`, in *logical* px, measured rather than assumed.
@@ -2492,45 +2460,34 @@ std::vector<std::string> terms_from_text(const std::wstring& text) {
 // adjudicate, and an app that refused to talk to the endpoint its owner named would simply be
 // replaced by one that did. What it is for is the realistic case, not an attack: somebody types
 // a public hostname into a URL box, and dictates a password into it within a week.
-// Which of the two things the URL box currently means. Read from the controls rather than from
-// the working copy, because the user may have just clicked the other radio.
+// Which radio is picked. Read from the controls rather than from the working copy, because the
+// user may have just clicked the other one.
 ServerMode mode_of(HWND dlg) {
-    if (IsDlgButtonChecked(dlg, kIdServerModeThisPc) == BST_CHECKED) return ServerMode::ThisPc;
-    return IsDlgButtonChecked(dlg, kIdServerModeProtocol) == BST_CHECKED ? ServerMode::Protocol
-                                                                        : ServerMode::Local;
+    return IsDlgButtonChecked(dlg, kIdServerModeThisPc) == BST_CHECKED ? ServerMode::ThisPc
+                                                                      : ServerMode::Local;
 }
 
 // The label and the example change with the mode, because "Server address" over a box that
 // wants `http://your-gpu-box.lan:10301` is how the two get confused in the first place.
 void update_server_mode_ui(HWND dlg) {
-    const ServerMode mode = mode_of(dlg);
-    const bool local = mode == ServerMode::Local;
-    const bool this_pc = mode == ServerMode::ThisPc;
+    const bool this_pc = mode_of(dlg) == ServerMode::ThisPc;
     set_cue(GetDlgItem(dlg, kIdServerUrl),
-            this_pc ? L"not needed: the model runs on this PC"
-                    : (local ? L"http://your-gpu-box.lan:10301" : L"ws://127.0.0.1:10402/"));
+            this_pc ? L"not needed: the model runs on this PC" : L"http://your-gpu-box.lan:10301");
     // On this PC there is no address, no model to name and no key to send. Disabled rather than
     // cleared, so switching back finds what was typed.
     EnableWindow(GetDlgItem(dlg, kIdServerUrl), this_pc ? FALSE : TRUE);
     EnableWindow(GetDlgItem(dlg, kIdServerModel), this_pc ? FALSE : TRUE);
-    // Live preview is a translator setting, so it means nothing when the translator is not the
-    // thing being talked to. Disabled rather than hidden: a control that vanishes is a control
-    // the user cannot find again.
-    //
-    // On this PC it is the user's choice, as with a service. It was not with Windows speech,
-    // which needed ~1.4 s a decode and could not keep up; Nemotron streams 560 ms chunks in
-    // ~75 ms each (src/asrd/backend_nemotron.h). When the box is greyed it shows *unticked*: a
-    // greyed tick reads as "on, and locked on". The choice itself is kept in DialogState.
-    const bool preview_offered = local || this_pc;
-    EnableWindow(GetDlgItem(dlg, kIdServerLivePreview), preview_offered ? TRUE : FALSE);
+    // Live preview is the user's choice under both: Nemotron streams 560 ms chunks in ~75 ms
+    // each (src/asrd/backend_nemotron.h). The choice itself is kept in DialogState.
+    EnableWindow(GetDlgItem(dlg, kIdServerLivePreview), TRUE);
     if (const auto* st = reinterpret_cast<const DialogState*>(GetWindowLongPtrW(dlg, GWLP_USERDATA));
         st != nullptr) {
         CheckDlgButton(dlg, kIdServerLivePreview,
-                       preview_offered && st->live_preview_choice ? BST_CHECKED : BST_UNCHECKED);
+                       st->live_preview_choice ? BST_CHECKED : BST_UNCHECKED);
     }
     SetWindowTextW(GetDlgItem(dlg, kIdServerLivePreviewNote), L"");
-    // Likewise the key: it is the translator that sends it, and a protocol server is not asked.
-    EnableWindow(GetDlgItem(dlg, kIdServerApiKey), local ? TRUE : FALSE);
+    // The key goes to the speech service, and on this PC there is none.
+    EnableWindow(GetDlgItem(dlg, kIdServerApiKey), this_pc ? FALSE : TRUE);
 }
 
 std::wstring server_warning_for(HWND dlg, const std::wstring& url) {
@@ -2690,10 +2647,8 @@ void start_server_test(HWND dlg, DialogState& st) {
 
     if (url.empty() && mode != ServerMode::ThisPc) {
         SetWindowTextW(GetDlgItem(dlg, kIdServerStatus),
-                       mode == ServerMode::Local
-                           ? L"Type your speech service's address first, for example "
-                             L"http://your-gpu-box.lan:10301"
-                           : L"Type a server address first, for example ws://127.0.0.1:10402/");
+                       L"Type your speech service's address first, for example "
+                       L"http://your-gpu-box.lan:10301");
         return;
     }
     if (mode == ServerMode::ThisPc) {
@@ -2754,7 +2709,7 @@ void start_server_test(HWND dlg, DialogState& st) {
         ep.model = mode == ServerMode::ThisPc ? std::string() : model;
         // The translator launched below may take seconds to start listening on a machine whose
         // security software inspects it first; Test waits for it as dictation does.
-        ep.refused_retry_ms = mode == ServerMode::Protocol ? 0 : kTranslatorListenWaitMs;
+        ep.refused_retry_ms = kTranslatorListenWaitMs;
         bool launched = true;
         // The model is already downloaded (checked above, and downloaded only by its own
         // button). Loading it takes under a second warm; a cold disk reading 700 MB is slower.
@@ -2880,13 +2835,12 @@ constexpr wchar_t kCadenceMovedNote[] =
 //
 // Asking a second time for an address the user typed into the box directly above is asking them
 // to go and look it up, and the answer is the same host and port with a different route on the
-// end — that is how the reference deployment runs (docs/setup.md §2.2: one box serving
+// end — that is how the reference deployment runs (docs/setup.md §1.1: one box serving
 // `/v1/audio/transcriptions` and `/v1/text/normalize`). So there is no address field: this
 // derives it, and a deployment that really does split the two models across machines writes
 // `normalizer.url` in the file, which is honoured ahead of this.
 //
-// Empty when the speech service is not an HTTP address: in Protocol mode `url` is a `ws://`
-// kvit-dictate server (openai-translator.md §4.6), which has no such route and never will.
+// Empty under This PC, which has no speech service, and when the box holds no HTTP address.
 std::wstring normalizer_url_from_server(HWND dlg) {
     if (mode_of(dlg) != ServerMode::Local) return {};
     std::wstring url = get_text(GetDlgItem(dlg, kIdServerUrl));
@@ -2921,7 +2875,7 @@ bool stored_normalizer_url_is_custom(const DialogState& st) {
 // It has one soft one: there has to be an address, which means an HTTP speech service to derive
 // one from, or one typed into the box. That box used to be enabled only while the feature was
 // on, and the feature only while there was an address — so with no HTTP speech service (this
-// PC's Windows speech, a protocol server) neither could ever be enabled. The box is now open
+// PC) neither could ever be enabled. The box is now open
 // whenever it is the only place an address can come from.
 void refresh_normalizer_controls(HWND dlg) {
     const bool eos = SendMessageW(GetDlgItem(dlg, kIdCadence), CB_GETCURSEL, 0, 0) ==
@@ -3455,8 +3409,6 @@ void load_controls(HWND dlg, DialogState& st) {
     // Server.
     CheckDlgButton(dlg, kIdServerModeLocal,
                    s.server.mode == ServerMode::Local ? BST_CHECKED : BST_UNCHECKED);
-    CheckDlgButton(dlg, kIdServerModeProtocol,
-                   s.server.mode == ServerMode::Protocol ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(dlg, kIdServerModeThisPc,
                    s.server.mode == ServerMode::ThisPc ? BST_CHECKED : BST_UNCHECKED);
     st.live_preview_choice = s.server.live_preview;
@@ -3946,15 +3898,12 @@ void build_controls(HWND dlg, DialogState& st) {
         Cursor c{dlg, inst, &st, 0, col1_x, top, top, col_w};
         c.section(L"Speech service");
         // The address box comes FIRST and the radios after it, because for most people the only
-        // thing to do on this page is type one address and press Test. The second radio is the
-        // escape hatch for somebody who already runs a protocol server, not a choice everyone
-        // has to make.
+        // thing to do on this page is type one address and press Test.
         c.add(L"EDIT", L"", WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL, 21, kIdServerUrl,
               WS_EX_CLIENTEDGE);
         c.gap(8);
 
         c.radio(L"OpenAI-compatible speech service", kIdServerModeLocal, true);
-        c.radio(L"kvit-dictate service", kIdServerModeProtocol, false);
         c.radio(L"This PC: Nemotron, no server", kIdServerModeThisPc, false);
         c.gap(6);
 
@@ -4380,7 +4329,6 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 if (wp == 1 && mode_of(hwnd) != ServerMode::ThisPc &&
                     get_text(GetDlgItem(hwnd, kIdServerUrl)).empty()) {
                     CheckDlgButton(hwnd, kIdServerModeLocal, BST_UNCHECKED);
-                    CheckDlgButton(hwnd, kIdServerModeProtocol, BST_UNCHECKED);
                     CheckDlgButton(hwnd, kIdServerModeThisPc, BST_CHECKED);
                     update_server_mode_ui(hwnd);
                     update_server_warning(hwnd);
@@ -4552,7 +4500,6 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     }
                     return 0;
                 case kIdServerModeLocal:
-                case kIdServerModeProtocol:
                 case kIdServerModeThisPc:
                     // The label, the example and the warning all change meaning with the mode,
                     // and the warning in particular is about a *different* validation — so it is

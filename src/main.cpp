@@ -1082,8 +1082,7 @@ bool App::startup() {
 
     // A broken installation, reported once and early rather than at the first hotkey press.
     // In Local and This PC modes the translator is not optional: it is half the application.
-    if (settings_.server.mode != kd::ServerMode::Protocol &&
-        settings_.server.configured()) {
+    if (settings_.server.configured()) {
         if (const kd::Result<std::filesystem::path> image = kd::Translator::image_path(); !image) {
             KD_LOG_ERROR("%s", image.status().message().c_str());
         }
@@ -1115,19 +1114,11 @@ bool App::start_engine() {
 
 // The address the client actually connects to.
 //
-// In Protocol mode that is `server.url` verbatim, unchanged from before the translator existed.
-// In Local mode `server.url` is a *speech service*, which speaks nothing this program
-// understands — so the translator is launched first and the client connects to **it**, on the
-// loopback port the client chose (openai-translator.md §4.6).
-//
-// This is the one place the two meanings of that field are resolved, which is why the mode is a
-// stored setting rather than something inferred from the scheme: `http://` is a legal WebSocket
-// synonym (docs §2.6.1) and there is no way to tell them apart by looking.
+// Always the translator this program launched. In Local mode `server.url` is a *speech service*,
+// which speaks nothing this program understands, so the translator is launched first and the
+// client connects to **it**, on the loopback port the client chose (openai-translator.md §4.6).
+// Under This PC the translator runs the model itself.
 kd::Result<std::wstring> App::resolve_server_url() {
-    if (settings_.server.mode == kd::ServerMode::Protocol) {
-        return widen(settings_.server.url);
-    }
-
     // Already running — a reconnect, not a fresh start. Reuse the child rather than launching a
     // second one: the translator serves one connection at a time and a second would be refused
     // with `server_busy`, which the user would read as "it is broken".
@@ -1187,10 +1178,8 @@ bool App::connect_server() {
     ep.model = settings_.server.mode == kd::ServerMode::ThisPc ? std::string()
                                                                : settings_.server.model;
     ep.connect_timeout_ms = settings_.server.connect_timeout_ms;
-    // Our own translator may still be starting; a server the user runs is either listening or
-    // not, and they should hear which at once.
-    ep.refused_retry_ms =
-        settings_.server.mode == kd::ServerMode::Protocol ? 0 : kd::kTranslatorListenWaitMs;
+    // Our own translator may still be starting.
+    ep.refused_retry_ms = kd::kTranslatorListenWaitMs;
 
     kd::IpcClient::Callbacks cb;
     // Every one of these runs on the I/O thread. They enqueue and wake; they never decide.
@@ -4187,7 +4176,7 @@ void App::apply_settings(kd::Settings next) {
         // Before the reconnect, not after: `translator_url()` reuses a running child rather than
         // launching a second one, so without this the client would drop the socket and reconnect
         // straight back to a translator still running the old command line. Idempotent when there
-        // is no child, which is the Protocol-mode case.
+        // is no child.
         translator_.stop();
         if (settings_.server.configured()) {
             connect_server();

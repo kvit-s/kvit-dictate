@@ -6,7 +6,7 @@ in `bench/results/normalizer/2026-08-24-s1-mini.md` and it is a damage test, not
 No one has yet dictated a real sentence through it.
 
 Implemented by `src/normalizer.{h,cpp}`, wired in `src/main.cpp`, switched on from **Settings →
-Server** (`src/settings.cpp`; `docs/setup.md` §3.1), measured by `bench/normalize.py`. Depends on `docs/editing.md` §2 (compose-then-commit) and is bounded by
+Server** (`src/settings.cpp`; `docs/setup.md` §1.1), measured by `bench/normalize.py`. Depends on `docs/editing.md` §2 (compose-then-commit) and is bounded by
 `plan.md` §1.4 (the committed-prefix invariant).
 
 ---

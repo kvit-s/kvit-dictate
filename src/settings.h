@@ -176,21 +176,19 @@ inline constexpr int kSettingsSchema = 1;
 //
 // UTF-8 rather than wide, like every other string in this header, so that the file stays pure
 // and testable; ipc_client.h takes the wide form and `endpoint()` converts.
-// How to read `ServerSettings::url` (openai-translator.md §4.6).
-//
-// This exists because the two things a user might type into one box are indistinguishable by
-// inspection and catastrophically different in effect. `parse_server_url` treats `http://` and
-// `https://` as **WebSocket synonyms** (docs §2.6.1, because people type them), so storing
-// `http://your-gpu-box.lan:10301` in a Local-mode field and connecting to it as a protocol server
-// would make the client attempt a WinHTTP upgrade against an OpenAI HTTP API — which is
-// precisely the failure openai-translator.md exists to end.
+// How to read `ServerSettings::url` (openai-translator.md §4.6): the address of a speech
+// service, or no address at all because the model runs on this PC. Either way the client
+// connects only to the `kvit-asrd.exe` it launched itself.
 enum class ServerMode : uint8_t {
     // `url` is an OpenAI-compatible speech service. The client launches `kvit-asrd.exe` beside
     // itself and points it at that address. **The default**, and what most people configure.
     Local,
-    // `url` is a docs/protocol.md server the user runs themselves. Unchanged behaviour: the
-    // client speaks the protocol to it directly and spawns nothing.
-    Protocol,
+    // (Until 2026-11-26 there was a third: `protocol`, a docs/protocol.md server the user ran
+    // themselves and the client connected to directly. Nobody ran one outside this repository's
+    // own bench, so it was removed. A settings file that still says `protocol` loads as Local;
+    // a `ws://` address left in it is dropped, because no speech service answers on one, and
+    // the app opens Settings to ask for an address as on a first run.)
+    //
     // **No server at all.** The client launches `kvit-asrd.exe --backend nemotron`, which runs
     // NVIDIA's Nemotron speech model on this machine's CPU (src/asrd/backend_nemotron.h). The
     // model is downloaded once, from the Settings page; after that nothing crosses the network.
@@ -204,15 +202,13 @@ const char* to_string(ServerMode m) noexcept;
 bool server_mode_from_string(std::string_view s, ServerMode& out) noexcept;
 
 struct ServerSettings {
-    // What `url` means. Written as `server.mode` and **absent in every settings file written by
-    // an older build**, which is why `migrate_server_mode()` below exists rather than a schema
-    // bump: bumping `kSettingsSchema` would make those files unreadable, and every one of them
-    // can be interpreted correctly from the URL it already holds.
+    // What `url` means. Written as `server.mode`, and absent in a settings file written by an
+    // older build, which reads as Local rather than bumping the schema: a bump would make those
+    // files unreadable, and every one of them can be read as Local (see ServerMode).
     ServerMode mode = ServerMode::Local;
 
-    // In Protocol mode: docs/protocol.md §2.6.1 — `ws://`, `wss://`, and `http://`/`https://`
-    // as synonyms because people type them. In Local mode: `http://` or `https://` only, and
-    // validated by a separate helper, never by `parse_server_url`.
+    // A speech service: `http://` or `https://` only, validated by validate_speech_service_url.
+    // Kept and unused under This PC.
     //
     // **Empty is the normal first-run state, not an error** — docs §10.6 and release-plan.md
     // §2.3 make "no server configured" a first-class state.
@@ -235,8 +231,7 @@ struct ServerSettings {
     std::string api_key;
 
     // Live preview in Local mode: `partial`s with a computed `stable_bytes` against a batch
-    // model that structurally violates monotonicity. Meaningless in Protocol mode, where the
-    // server decides for itself what it publishes.
+    // model that structurally violates monotonicity.
     //
     // **On by default**, which is a reversal. openai-translator.md §4.3 argued for off, and the
     // argument was about committing: a batch model revises byte 0, so a preview against one
@@ -281,16 +276,9 @@ std::string validate_speech_service_url(std::string_view url);
 // Returns an empty string when the key is usable, and a sentence the user can act on otherwise.
 std::string validate_api_key(std::string_view key);
 
-// Choose a `mode` for a settings file that has none (openai-translator.md §4.6):
-//
-//   * empty url                -> Local, and the first-run Server page. Unchanged behaviour.
-//   * `ws://` or `wss://`      -> Protocol. A user who already pointed the app at a Python
-//                                 server keeps that, with no dialog and no surprise.
-//   * anything else            -> Local, and the URL is re-validated as a speech-service
-//                                 address on the next save. It is NOT silently fed to
-//                                 `IpcClient::connect`, because an `http://` URL there is the
-//                                 ambiguous case this whole enum exists to disambiguate.
-ServerMode migrate_server_mode(std::string_view url) noexcept;
+// Whether `url` is a WebSocket address (`ws://` or `wss://`, any case): what the removed
+// `protocol` mode connected to, and never a speech service.
+bool is_websocket_url(std::string_view url) noexcept;
 
 // ─── The dictation marker ───────────────────────────────────────────────────────────────────
 //
