@@ -6,11 +6,11 @@ flags — and lets you decide how long a pause ends a sentence.
 
 Windows 10 (1809+) and 11, x64.
 
-> **Two ways to turn speech into text, and you pick one in Settings → Server:**
+> **Two ways to turn speech into text, and you pick one in Settings → Speech:**
 >
 > * **This PC** — NVIDIA's Nemotron speech model, the one VS Code and Copilot CLI use for voice,
 >   running on your CPU. Nothing you say leaves the computer and there is no server to run.
->   Press **Download Nemotron model** once (728 MB, from Microsoft's model catalog). Words appear
+>   Press **Download speech model** once (728 MB, from Microsoft's model catalog). Words appear
 >   while you speak, and each sentence is final about a third of a second after you stop, on a
 >   fast desktop CPU. English only, and it writes "uh" and "um" when you say them.
 > * **A speech service** you run or rent — anything that serves `/v1/audio/transcriptions`.
@@ -46,12 +46,12 @@ switch that on, and that switch is compiled out of release builds entirely.
 release list whether a newer version exists; the request carries nothing but the version number.
 If there is one, a notification says so, and it is downloaded, checked against the release's
 `SHA256SUMS.txt` and installed only when you press **Install now**. The tray's **Check for
-updates…** does the same on demand. Turn the daily check off under Settings → Overlay & privacy →
+updates…** does the same on demand. Turn the daily check off under Settings → Appearance & privacy →
 Updates.
 
 **With This PC, your audio never leaves the computer.** The recogniser runs inside `kvit-asrd.exe`
 on this machine, and the only network use is the one-time model download when you press
-**Download Nemotron model**: two HTTPS requests to Microsoft's model catalog, and every file is
+**Download speech model**: two HTTPS requests to Microsoft's model catalog, and every file is
 checked against a SHA-256 built into the program. The engine it runs on, Microsoft's
 onnxruntime-genai, contains a usage reporter; kvit-dictate switches it off before the engine is
 loaded, and a watch on the process's connections saw none
@@ -88,10 +88,10 @@ logs          %LOCALAPPDATA%\kvit-dictate\logs
 
 ## First run
 
-1. It starts in the tray and opens **Settings → Server**, because it cannot do anything until
+1. It starts in the tray and opens **Settings → Speech**, because it cannot do anything until
    you say what turns speech into text.
-2. **No server?** Press **Download Nemotron model** (728 MB, once; the line under it counts the
-   megabytes), choose **This PC: Nemotron, no server**, and press **Test**. Press OK and you are
+2. **No server?** Press **Download speech model** (728 MB, once; the line under it counts the
+   megabytes), choose **This PC — private, no server needed**, and press **Test**. Press OK and you are
    done.
 3. **Have a speech service?** Type its address — anything that serves
    `POST /v1/audio/transcriptions`, for example `http://your-gpu-box.lan:10301` — and press
@@ -116,12 +116,11 @@ worse than one that refuses.
 ## Dictating
 
 **Press Win+Y.** A small pill appears near your caret and fills with what you are saying.
-Text is typed into your document as it becomes stable — once a word is in, it is never taken back
-and never rewritten.
+What you say waits in the pill, where you can fix it with the keyboard or the mouse, and is
+pasted into your document once, when you finish.
 
-* **Press Win+Y again** to finish. The last of the sentence is typed in.
-* **Press Esc** to throw the session away. Nothing already typed is removed; nothing further is
-  added.
+* **Press Win+Y again**, or **Enter**, to finish. The pill's text is pasted in.
+* **Press Esc** to throw the session away. Nothing is typed.
 * **Stop talking** and the session ends on its own after a pause you control (Settings →
   Dictation). There are two separate timers — one ends a sentence, one ends the whole session —
   and conflating them is the single most common misreading of this UI.
@@ -148,14 +147,14 @@ somewhere else still ends it.
 
 | What you see | What it means |
 |---|---|
-| Tray says *no server configured* | Settings → Server. Nothing works until this is set. |
+| Tray says *no server configured* | Settings → Speech. Nothing works until this is set. |
 | Tray says *the server is not answering; retrying in N s* | The server box is off, or the address changed. It keeps trying, backing off; it does not hammer. |
 | **Test** says `connect_timeout` | Nothing answered: wrong address, machine off, or a firewall. |
 | **Test** says `connect_refused` | Something answered and said no: the server is not running, or not on that port. |
 | **Test** says *answered HTTP 200 instead of upgrading* | The URL points at an HTTP API, not the WebSocket endpoint. |
 | **Test** says `server_busy` | Someone else is using that server. |
 | Tray says *this window cannot be dictated into* | A password field, an elevated window, or an application listed as unsupported. [`docs/supported-targets.md`](docs/supported-targets.md) says where this works and where it does not. |
-| Text lands in the wrong place | The caret anchor was wrong. Settings → Overlay, and see `plan.md` §1.5, which is honest about where anchor estimation fails. |
+| Text lands in the wrong place | The caret anchor was wrong. Settings → Appearance & privacy → Show, and see `plan.md` §1.5, which is honest about where anchor estimation fails. |
 | Nothing at all happens on the hotkey | Another program owns that chord. Pick a different one in Settings → Dictation; F13–F24 are almost always free. |
 
 Logs are at `%LOCALAPPDATA%\kvit-dictate\logs` and contain no recognised text unless you turned

@@ -1243,6 +1243,34 @@ Status Settings::validate() const {
     return Status::success();
 }
 
+// ─── The silence timers in words (settings.h) ───────────────────────────────────────────────
+
+std::string describe_duration_ms(uint32_t ms) {
+    const auto plural = [](uint64_t n, const char* unit) {
+        return std::to_string(n) + " " + unit + (n == 1 ? "" : "s");
+    };
+    constexpr uint32_t kMinute = 60u * 1000u;
+    constexpr uint32_t kHour = 60u * kMinute;
+    if (ms >= kHour && ms % kHour == 0) return plural(ms / kHour, "hour");
+    if (ms >= kMinute && ms % kMinute == 0) return plural(ms / kMinute, "minute");
+    if (ms % 1000 == 0) return plural(ms / 1000, "second");
+    // A fraction of a second: the milliseconds as decimals, trailing zeros dropped. Always
+    // "seconds", as English says "0.8 seconds" and "1.5 seconds".
+    char frac[4];
+    std::snprintf(frac, sizeof frac, "%03u", static_cast<unsigned>(ms % 1000));
+    std::string digits = frac;
+    while (!digits.empty() && digits.back() == '0') digits.pop_back();
+    return std::to_string(ms / 1000) + "." + digits + " seconds";
+}
+
+std::vector<uint32_t> duration_choices(const uint32_t* presets, size_t count, uint32_t current) {
+    std::vector<uint32_t> out(presets, presets + count);
+    if (std::find(out.begin(), out.end(), current) == out.end()) {
+        out.insert(std::upper_bound(out.begin(), out.end(), current), current);
+    }
+    return out;
+}
+
 // ─── Paths ──────────────────────────────────────────────────────────────────────────────────
 
 std::string suggested_settings_file_name(const Settings& s) {
@@ -1922,7 +1950,6 @@ enum : int {
     kIdPushToTalk,
     kIdEndpointMs,
     kIdSessionMs,
-    kIdSessionNever,
     kIdStabN,
     kIdStabM,
     kIdStabT,
@@ -1933,16 +1960,12 @@ enum : int {
     kIdBatchDelay,
     kIdPasteSettle,
     kIdPasteChord,
-    kIdRefusePassword,
-    kIdRefuseElevated,
     kIdAppPolicies,
     kIdAudioDevice,
     kIdOverlayMode,
-    kIdFallback,
     // Settings::overlay_hide_from_capture. On the privacy column, because what it trades is who
     // else can see the pill: off is for the person who sees their own screen through Citrix.
     kIdHideFromCapture,
-    kIdMinConfidence,
     kIdTheme,
     kIdFontFamily,
     kIdFontSize,
@@ -1951,9 +1974,6 @@ enum : int {
     kIdColorBackground,
     kIdLogLevel,
     kIdDiagFile,
-    kIdTranscript,
-    kIdTranscriptKb,
-    kIdTranscriptDays,
     kIdStartup,
     kIdKeepLast,
     kIdUpdateCheck,
@@ -1990,38 +2010,6 @@ enum : int {
     kIdModelDownload,
     kIdModelStatus,
     kIdServerApiKey,
-    // The rewriter (normalizer.h). On the compose-buffer page rather than the server one, even
-    // though it is an address the user types: it rewrites **the pill** and nothing else, and its
-    // one hard precondition — the end-of-session cadence — is the same one that page already
-    // spends a paragraph explaining. A user who has just read why the pill exists is the user
-    // who can decide whether they want it rewritten.
-    //
-    // **One check box and one line of status, on the Server page.** That is the whole surface,
-    // and it is a decision rather than an omission.
-    //
-    // This started as its own tab with the address, `styling`, `structure`, `context` and
-    // `timeout_ms` on it, which is what the settings block contains — and every one of those
-    // controls was another paragraph standing between the user and the only question they
-    // actually have, which is *clean it up or not*. The address in particular was asking them to
-    // go and look up something they had already typed into the box directly above.
-    //
-    // So: a tick box, and one address that fills itself in. `styling`, `structure`, `context`,
-    // `timeout_ms` and `max_bytes` keep their defaults, stay in `settings.json` for the
-    // deployment that needs them, and round-trip untouched through the working copy this dialog
-    // edits. docs/setup.md §1.1 says where they are. A dialog that has to be read is a dialog
-    // that does not get used.
-    //
-    // The address **follows the speech service** — `normalizer_url_from_server`, the same host
-    // and port with `/v1/text/normalize` on the end, which is how the reference deployment runs
-    // — and keeps following it while the user leaves it alone, so moving the service moves this
-    // with it and there is nothing to notice. Typing in the box stops it following, permanently
-    // and for that address only: the text model on a different machine from the recogniser is a
-    // real deployment, it is just not the common one, and it should cost one edit rather than a
-    // page. `DialogState::normalizer_url_follows` is where "left it alone" is remembered.
-    kIdNormalizerEnabled,
-    kIdNormalizerUrl,
-    kIdNormalizerTest,
-    kIdNormalizerStatus,
     // Beside "Restore defaults": a copy of the whole dialog to a file, and back. For trying one
     // speech service after another and being able to return to the one that worked.
     kIdSaveSnapshot,
@@ -2034,10 +2022,6 @@ constexpr int kPageCount = 5;
 // issued under, so a reply for a URL the user has since edited is discarded instead of
 // overwriting the newer one.
 constexpr UINT kMsgProbeDone = WM_APP + 41;
-
-// The same shape for the rewriter's own Test button, on its own generation counter so the two
-// cannot answer into each other's status line.
-constexpr UINT kMsgNormalizeTestDone = WM_APP + 42;
 
 // The model download: progress (wParam MB done, lParam MB in all), and the end (wParam 1 when the
 // model is there and checked, lParam a heap std::wstring for the status line).
@@ -2062,8 +2046,6 @@ struct DialogState {
     // it never touches this struct, because the dialog may have been destroyed by then.
     uint32_t probe_generation = 0;
     bool probe_running = false;
-    uint32_t normalize_test_generation = 0;
-    bool normalize_test_running = false;
 
     // The model download. Shared with its worker, which outlives nothing it does not own: closing
     // the dialog sets this, and the worker stops after the read it is in.
@@ -2370,7 +2352,7 @@ bool policies_from_text(const std::wstring& text, std::vector<AppPolicy>& out, s
 
         const size_t eq = line.find(L'=');
         if (eq == std::wstring::npos) {
-            err = L"Per-app policy line " + std::to_wstring(lineno) +
+            err = L"Rules for particular apps, line " + std::to_wstring(lineno) +
                   L": expected \"process.exe = sendinput\" or \"process.exe = clipboard\".";
             return false;
         }
@@ -2379,7 +2361,7 @@ bool policies_from_text(const std::wstring& text, std::vector<AppPolicy>& out, s
         std::wstring name = line.substr(0, eq);
         while (!name.empty() && (name.back() == L' ' || name.back() == L'\t')) name.pop_back();
         if (name.empty()) {
-            err = L"Per-app policy line " + std::to_wstring(lineno) + L": no process name.";
+            err = L"Rules for particular apps, line " + std::to_wstring(lineno) + L": no process name.";
             return false;
         }
         std::transform(name.begin(), name.end(), name.begin(),
@@ -2407,7 +2389,7 @@ bool policies_from_text(const std::wstring& text, std::vector<AppPolicy>& out, s
                     p.supported = false;
                 } else if (!token.empty()) {
                     if (!inject_method_from_string(narrow(token), p.method)) {
-                        err = L"Per-app policy line " + std::to_wstring(lineno) +
+                        err = L"Rules for particular apps, line " + std::to_wstring(lineno) +
                               L": \"" + token + L"\" is not an injection method.";
                         return false;
                     }
@@ -2418,7 +2400,7 @@ bool policies_from_text(const std::wstring& text, std::vector<AppPolicy>& out, s
             pos = comma + 1;
         }
         if (!method_seen) {
-            err = L"Per-app policy line " + std::to_wstring(lineno) +
+            err = L"Rules for particular apps, line " + std::to_wstring(lineno) +
                   L": no injection method given.";
             return false;
         }
@@ -2568,8 +2550,8 @@ void refresh_model_ui(HWND dlg, const DialogState& st) {
     const bool have = nemotron_model_present();
     const std::wstring size = megabytes(nemotron_en_catalog_model().total_bytes());
     HWND button = GetDlgItem(dlg, kIdModelDownload);
-    SetWindowTextW(button, have ? L"Nemotron model downloaded"
-                                : (L"Download Nemotron model (" + size + L")").c_str());
+    SetWindowTextW(button, have ? L"Speech model downloaded"
+                                : (L"Download speech model (" + size + L")").c_str());
     EnableWindow(button, have ? FALSE : TRUE);
     SetWindowTextW(GetDlgItem(dlg, kIdModelStatus),
                    have ? L"Ready for \"This PC\". Nothing you say leaves this computer."
@@ -2656,8 +2638,8 @@ void start_server_test(HWND dlg, DialogState& st) {
         // left to the translator, whose refusal would arrive after a launch and a handshake.
         if (!nemotron_model_present()) {
             SetWindowTextW(GetDlgItem(dlg, kIdServerStatus),
-                           L"The Nemotron model is not downloaded yet. Press \"Download "
-                           L"Nemotron model\" first.");
+                           L"The speech model is not downloaded yet. Press \"Download "
+                           L"speech model\" first.");
             return;
         }
     } else if (mode == ServerMode::Local) {
@@ -2678,7 +2660,7 @@ void start_server_test(HWND dlg, DialogState& st) {
     const uint32_t generation = ++st.probe_generation;
     SetWindowTextW(GetDlgItem(dlg, kIdServerStatus),
                    mode == ServerMode::ThisPc
-                       ? L"Loading the Nemotron model on this PC…"
+                       ? L"Loading the speech model on this PC…"
                        : L"Connecting… (a service loading a model for the first time can take a "
                          L"while; this waits up to a minute)");
     EnableWindow(GetDlgItem(dlg, kIdServerTest), FALSE);
@@ -2746,7 +2728,7 @@ void start_server_test(HWND dlg, DialogState& st) {
             if (const Result<ServerProbe> r = probe_server(ep, probe_ms); r) {
                 text += describe_probe(*r);
                 if (mode == ServerMode::ThisPc) {
-                    text += L"\r\nThe Nemotron model on this PC answered. Nothing you say "
+                    text += L"\r\nThe speech model on this PC answered. Nothing you say "
                             L"leaves this computer.";
                 } else if (mode == ServerMode::Local) {
                     text += L"\r\nThe translator and your speech service both answered. "
@@ -2758,7 +2740,7 @@ void start_server_test(HWND dlg, DialogState& st) {
                 if (mode == ServerMode::ThisPc) {
                     // The translator's own refusal, above, names what is wrong: a missing DLL,
                     // a model that does not load. This only says where to look for more.
-                    text += L"\r\nThe Nemotron model did not answer. Its diagnostics are in "
+                    text += L"\r\nThe speech model on this PC did not answer. Its diagnostics are in "
                             L"this app's log, prefixed \"asrd:\".";
                 } else if (mode == ServerMode::Local) {
                     text += L"\r\nThe translator started but did not become ready, which "
@@ -2805,13 +2787,13 @@ void refresh_editing_page(HWND dlg) {
 
     SetWindowTextW(GetDlgItem(dlg, kIdEditingStatus),
                    eos ? L""
-                       : L"Ticking this also sets the cadence, on the Dictation tab, to "
-                         L"\"end-of-session\": what you say then waits in the pill until you "
+                       : L"Ticking this also sets \"Send text\", on the Dictation tab, to "
+                         L"\"when I finish\": what you say then waits in the pill until you "
                          L"finish, instead of going into your document as you speak.");
 }
 
-// The cadence the two features above and below need, chosen on the user's behalf because they
-// just asked for one of those features. True when it was not already selected, so the caller
+// The cadence the compose buffer above needs, chosen on the user's behalf because they just
+// asked for that feature. True when it was not already selected, so the caller
 // can say that it moved: a setting on another tab that changes without a word is the kind of
 // thing a user finds out about a week later.
 bool select_end_of_session(HWND dlg) {
@@ -2826,148 +2808,41 @@ bool select_end_of_session(HWND dlg) {
 }
 
 constexpr wchar_t kCadenceMovedNote[] =
-    L"The cadence, on the Dictation tab, is now \"end-of-session\": what you say waits in the "
-    L"pill until you finish.";
+    L"\"Send text\", on the Dictation tab, is now \"when I finish\": what you say waits in "
+    L"the pill until you finish.";
 
-// ─── The rewriter (normalizer.h), in two controls ───────────────────────────────────────────
+// ─── The two silence lists (settings.h, kSentencePausePresetsMs) ────────────────────────────
+//
+// Each item carries its value in milliseconds as item data, so reading one back is a lookup and
+// not a parse of the text. The stop-listening list ends with "never", whose item data is
+// kNeverItem: no duration in that list can be zero, because validate() floors it at one second.
+constexpr LPARAM kNeverItem = 0;
 
-// The normalize route on whatever machine the user already named as their speech service.
-//
-// Asking a second time for an address the user typed into the box directly above is asking them
-// to go and look it up, and the answer is the same host and port with a different route on the
-// end — that is how the reference deployment runs (docs/setup.md §1.1: one box serving
-// `/v1/audio/transcriptions` and `/v1/text/normalize`). So there is no address field: this
-// derives it, and a deployment that really does split the two models across machines writes
-// `normalizer.url` in the file, which is honoured ahead of this.
-//
-// Empty under This PC, which has no speech service, and when the box holds no HTTP address.
-std::wstring normalizer_url_from_server(HWND dlg) {
-    if (mode_of(dlg) != ServerMode::Local) return {};
-    std::wstring url = get_text(GetDlgItem(dlg, kIdServerUrl));
-    while (!url.empty() && (url.front() == L' ' || url.front() == L'	')) url.erase(0, 1);
-    while (!url.empty() && (url.back() == L' ' || url.back() == L'	' || url.back() == L'/')) {
-        url.pop_back();
+void fill_duration_combo(HWND combo, const uint32_t* presets, size_t count, uint32_t current,
+                         uint32_t fallback, bool offer_never, bool never_selected) {
+    SendMessageW(combo, CB_RESETCONTENT, 0, 0);
+    int select = -1;
+    for (const uint32_t ms : duration_choices(presets, count, current)) {
+        std::wstring label = wide(describe_duration_ms(ms));
+        if (ms == fallback) label += L" (default)";
+        const LRESULT i = SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
+        SendMessageW(combo, CB_SETITEMDATA, static_cast<WPARAM>(i), static_cast<LPARAM>(ms));
+        if (ms == current && !never_selected) select = static_cast<int>(i);
     }
-    if (url.rfind(L"http://", 0) != 0 && url.rfind(L"https://", 0) != 0) return {};
-    return url + L"/v1/text/normalize";
+    if (offer_never) {
+        const LRESULT i = SendMessageW(combo, CB_ADDSTRING, 0,
+                                       reinterpret_cast<LPARAM>(L"never — only when I stop it"));
+        SendMessageW(combo, CB_SETITEMDATA, static_cast<WPARAM>(i), kNeverItem);
+        if (never_selected) select = static_cast<int>(i);
+    }
+    SendMessageW(combo, CB_SETCURSEL, static_cast<WPARAM>(select < 0 ? 0 : select), 0);
 }
 
-// True when `normalizer.url` in the file is something the user chose rather than something a
-// previous OK derived from the speech service. The test is that it is not what the *stored*
-// speech-service address derives to; anything else is theirs and is never overwritten.
-bool stored_normalizer_url_is_custom(const DialogState& st) {
-    if (st.settings.normalizer.url.empty()) return false;
-    std::string server = st.settings.server.url;
-    while (!server.empty() && server.back() == '/') server.pop_back();
-    if (server.empty()) return true;
-    return st.settings.normalizer.url != server + "/v1/text/normalize";
-}
-
-// The same rule as refresh_editing_page above, for the same reason and with the same shape: a
-// box the user can tick, whose value the loader then quietly reverts, is worse than a box that
-// says why it is greyed.
-//
-// `normalizer.enabled` has one hard precondition — Cadence::EndOfSession — enforced in three
-// places that must agree: NormalizerConfig::validate() refuses the file, Settings::normalise()
-// forces the flag off, and App::pump_normalize() refuses to send. Here, as on the compose-buffer
-// page, ticking the box selects that cadence rather than the cadence greying the box.
-//
-// It has one soft one: there has to be an address, which means an HTTP speech service to derive
-// one from, or one typed into the box. That box used to be enabled only while the feature was
-// on, and the feature only while there was an address — so with no HTTP speech service (this
-// PC) neither could ever be enabled. The box is now open
-// whenever it is the only place an address can come from.
-void refresh_normalizer_controls(HWND dlg) {
-    const bool eos = SendMessageW(GetDlgItem(dlg, kIdCadence), CB_GETCURSEL, 0, 0) ==
-                     cadence_index(Cadence::EndOfSession);
-    const std::wstring derived = normalizer_url_from_server(dlg);
-    // Which address this would actually use: the one in the file when the user put it there by
-    // hand, otherwise the one derived from whatever is in the server box *now*. Same test as
-    // read_controls, so the line the user reads and the value that gets written agree.
-    const bool have_url =
-        !derived.empty() || !get_text(GetDlgItem(dlg, kIdNormalizerUrl)).empty();
-    EnableWindow(GetDlgItem(dlg, kIdNormalizerEnabled), have_url ? TRUE : FALSE);
-
-    const bool on =
-        have_url && eos && IsDlgButtonChecked(dlg, kIdNormalizerEnabled) == BST_CHECKED;
-    HWND url_box = GetDlgItem(dlg, kIdNormalizerUrl);
-    EnableWindow(url_box, (on || derived.empty()) ? TRUE : FALSE);
-    EnableWindow(GetDlgItem(dlg, kIdNormalizerTest), on ? TRUE : FALSE);
-    // An empty box means "the speech service above", and the cue banner is what says so — it
-    // shows the address that resolves to, and follows that address as it is edited. No flag to
-    // keep, nothing written into the box behind the user, and clearing the box is how you go
-    // back to following. With nothing to follow, the cue is an example instead.
-    set_cue(url_box, derived.empty() ? L"http://your-text-service:10301/v1/text/normalize"
-                                     : derived.c_str());
-
-    // Only ever the reason it is greyed, or what ticking it will also do. When it is available
-    // and on there is nothing to say that the box and the address above it do not already say.
-    std::wstring status;
-    if (!have_url) {
-        status = mode_of(dlg) == ServerMode::ThisPc
-                     ? L"This PC has no text service. To use one, type its address in the box."
-                     : L"Needs a text service: an http:// speech service above, or an address "
-                       L"in the box.";
-    } else if (!eos) {
-        status = L"Ticking this also sets the cadence, on the Dictation tab, to "
-                 L"\"end-of-session\".";
-    }
-    SetWindowTextW(GetDlgItem(dlg, kIdNormalizerStatus), status.c_str());
-}
-
-// The rewriter's Test button.
-//
-// It sends one short sentence with a filler and a spoken date in it and shows what comes back,
-// because that answers the question the user actually has — *is this thing going to do what I
-// want to my text* — in a way that "connected OK" does not. `normalize_once` is the worker's own
-// POST, so a green answer here is the same call dictation will make.
-//
-// Same worker-thread shape as start_server_test: everything it touches is copied in, it reads no
-// DialogState, and it hands back one heap-allocated string that whoever wins frees.
-void start_normalize_test(HWND dlg, DialogState& st) {
-    if (st.normalize_test_running) return;
-
-    NormalizerConfig cfg = st.settings.normalizer;
-    const std::wstring typed = get_text(GetDlgItem(dlg, kIdNormalizerUrl));
-    cfg.url = narrow(typed.empty() ? normalizer_url_from_server(dlg) : typed);
-    cfg.enabled = true;
-    if (cfg.url.rfind("http://", 0) != 0 && cfg.url.rfind("https://", 0) != 0) {
-        SetWindowTextW(GetDlgItem(dlg, kIdNormalizerStatus),
-                       cfg.url.empty()
-                           ? L"No address: give the speech service above an http:// address, or "
-                             L"type one here."
-                           : L"The address must begin with http:// or https://.");
-        return;
-    }
-
-    st.normalize_test_running = true;
-    const uint32_t generation = ++st.normalize_test_generation;
-    SetWindowTextW(GetDlgItem(dlg, kIdNormalizerStatus), L"Sending a test sentence…");
-    EnableWindow(GetDlgItem(dlg, kIdNormalizerTest), FALSE);
-
-    std::thread([dlg, generation, cfg]() {
-        static constexpr char kProbeText[] =
-            "um so i think we should uh ship it on friday the third";
-        const uint64_t began = SteadyClock::instance().now_ms();
-        const Result<std::string> answer = normalize_once(cfg, kProbeText);
-        const uint64_t elapsed = SteadyClock::instance().now_ms() - began;
-
-        std::wstring text;
-        if (answer) {
-            text = L"Answered in " + std::to_wstring(elapsed) + L" ms.\r\n\r\n\x201c" +
-                   wide(kProbeText) + L"\x201d\r\nbecomes\r\n\x201c" + wide(*answer) +
-                   L"\x201d";
-        } else {
-            text = L"No answer from " + wide(cfg.url) + L"\r\n" +
-                   wide(answer.status().message());
-        }
-
-        auto* payload = new std::wstring(std::move(text));
-        if (!PostMessageW(dlg, kMsgNormalizeTestDone, static_cast<WPARAM>(generation),
-                          reinterpret_cast<LPARAM>(payload))) {
-            delete payload;
-        }
-    }).detach();
+// The selected item's milliseconds, or kNeverItem.
+LPARAM selected_duration(HWND combo) {
+    const LRESULT i = SendMessageW(combo, CB_GETCURSEL, 0, 0);
+    if (i == CB_ERR) return kNeverItem;
+    return static_cast<LPARAM>(SendMessageW(combo, CB_GETITEMDATA, static_cast<WPARAM>(i), 0));
 }
 
 // The three colour fields belong to the "custom colours" scheme and to nothing else, so they are
@@ -3353,11 +3228,17 @@ void load_controls(HWND dlg, DialogState& st) {
     SendMessageW(hk, CB_SETCURSEL, static_cast<WPARAM>(hk_sel), 0);
     CheckDlgButton(dlg, kIdPushToTalk, s.hotkey.push_to_talk ? BST_CHECKED : BST_UNCHECKED);
 
-    set_int(GetDlgItem(dlg, kIdEndpointMs), s.session.endpoint_silence_ms);
-    set_int(GetDlgItem(dlg, kIdSessionMs), s.session.session_silence_ms);
-    CheckDlgButton(dlg, kIdSessionNever, s.session.session_silence_never ? BST_CHECKED
-                                                                        : BST_UNCHECKED);
-    EnableWindow(GetDlgItem(dlg, kIdSessionMs), !s.session.session_silence_never);
+    {
+        const SessionConfig fallback;
+        fill_duration_combo(GetDlgItem(dlg, kIdEndpointMs), kSentencePausePresetsMs,
+                            std::size(kSentencePausePresetsMs), s.session.endpoint_silence_ms,
+                            fallback.endpoint_silence_ms, /*offer_never=*/false,
+                            /*never_selected=*/false);
+        fill_duration_combo(GetDlgItem(dlg, kIdSessionMs), kStopListeningPresetsMs,
+                            std::size(kStopListeningPresetsMs), s.session.session_silence_ms,
+                            fallback.session_silence_ms, /*offer_never=*/true,
+                            s.session.session_silence_never);
+    }
 
     set_int(GetDlgItem(dlg, kIdStabN), s.stability.hypotheses_n);
     set_int(GetDlgItem(dlg, kIdStabM), s.stability.retract_clusters_m);
@@ -3365,9 +3246,9 @@ void load_controls(HWND dlg, DialogState& st) {
 
     HWND cad = GetDlgItem(dlg, kIdCadence);
     SendMessageW(cad, CB_RESETCONTENT, 0, 0);
-    combo_add(cad, L"immediate — flush as soon as a prefix is eligible");
-    combo_add(cad, L"periodic — delay the flush, never widen it");
-    combo_add(cad, L"end-of-session — accumulate, then type it all once");
+    combo_add(cad, L"as I speak — each word once it is final");
+    combo_add(cad, L"in batches — as I speak, every so often");
+    combo_add(cad, L"when I finish — it waits in the pill until then");
     SendMessageW(cad, CB_SETCURSEL, static_cast<WPARAM>(cadence_index(s.stability.cadence)), 0);
     set_int(GetDlgItem(dlg, kIdCadenceMs), s.stability.cadence_ms);
     EnableWindow(GetDlgItem(dlg, kIdCadenceMs), s.stability.cadence == Cadence::Periodic);
@@ -3384,26 +3265,16 @@ void load_controls(HWND dlg, DialogState& st) {
     // After the cadence combo above has been filled in and selected: this reads it.
     refresh_editing_page(dlg);
 
-    // The rewriter (docs/normalizer.md). Also after the cadence combo, and for the same reason.
-    CheckDlgButton(dlg, kIdNormalizerEnabled, s.normalizer.enabled ? BST_CHECKED : BST_UNCHECKED);
-    SetWindowTextW(GetDlgItem(dlg, kIdNormalizerUrl),
-                   stored_normalizer_url_is_custom(st) ? wide(s.normalizer.url).c_str() : L"");
-    refresh_normalizer_controls(dlg);
-
     // Injection.
     HWND im = GetDlgItem(dlg, kIdInjectMethod);
     SendMessageW(im, CB_RESETCONTENT, 0, 0);
-    combo_add(im, L"SendInput (KEYEVENTF_UNICODE) — universal, slower");
-    combo_add(im, L"Clipboard + paste — fast, clobbers the clipboard");
+    combo_add(im, L"simulated typing — slower, works in more places");
+    combo_add(im, L"paste — fast; your clipboard is put back afterwards");
     SendMessageW(im, CB_SETCURSEL, s.inject.method == InjectMethod::Clipboard ? 1u : 0u, 0);
     set_int(GetDlgItem(dlg, kIdCharsBatch), s.inject.chars_per_batch);
     set_int(GetDlgItem(dlg, kIdBatchDelay), s.inject.inter_batch_delay_us);
     set_int(GetDlgItem(dlg, kIdPasteSettle), s.inject.paste_settle_ms);
     CheckDlgButton(dlg, kIdPasteChord, s.paste_ctrl_shift_v_default ? BST_CHECKED : BST_UNCHECKED);
-    CheckDlgButton(dlg, kIdRefusePassword,
-                   s.inject.refuse_password_fields ? BST_CHECKED : BST_UNCHECKED);
-    CheckDlgButton(dlg, kIdRefuseElevated,
-                   s.inject.refuse_elevated_targets ? BST_CHECKED : BST_UNCHECKED);
     SetWindowTextW(GetDlgItem(dlg, kIdAppPolicies), policies_to_text(s.app_policies).c_str());
 
     // Server.
@@ -3421,18 +3292,19 @@ void load_controls(HWND dlg, DialogState& st) {
     SetWindowTextW(GetDlgItem(dlg, kIdServerStatus),
                    s.server.mode == ServerMode::ThisPc
                        ? (nemotron_model_present()
-                              ? L"Press Test to load the Nemotron model on this PC."
-                              : L"Press \"Download Nemotron model\" first, then Test.")
+                              ? L"Press Test to load the speech model on this PC."
+                              : L"Press \"Download speech model\" first, then Test.")
                    : s.server.configured()
                        ? L"Press Test to check that this address answers."
-                       : L"No server is configured yet, so dictation is switched off. Type an "
-                         L"address above and press Test.");
+                       : L"Nothing is chosen yet, so dictation is off. Download the speech model "
+                         L"and choose This PC, or type a speech service's address. Then press "
+                         L"Test.");
     update_server_warning(dlg);
 
     // Audio.
     HWND dev = GetDlgItem(dlg, kIdAudioDevice);
     SendMessageW(dev, CB_RESETCONTENT, 0, 0);
-    combo_add(dev, L"(follow the default capture device)");
+    combo_add(dev, L"Windows default microphone");
     int dev_sel = 0;
     for (size_t i = 0; i < st.devices.size(); ++i) {
         std::wstring label = wide(st.devices[i].friendly_name);
@@ -3445,21 +3317,23 @@ void load_controls(HWND dlg, DialogState& st) {
     // Overlay.
     HWND om = GetDlgItem(dlg, kIdOverlayMode);
     SendMessageW(om, CB_RESETCONTENT, 0, 0);
-    for (const EnumName& e : kOverlayModes) combo_add(om, wide(e.text).c_str());
+    // In the order of kOverlayModes, whose own names are the settings file's spelling and stay
+    // out of this window.
+    static const wchar_t* const kOverlayModeLabels[] = {
+        L"nothing",
+        L"in the text, at the cursor (its place is guessed)",
+        L"a pill beside the cursor",
+        L"only a small listening sign",
+    };
+    static_assert(std::size(kOverlayModeLabels) == std::size(kOverlayModes));
+    for (const wchar_t* label : kOverlayModeLabels) combo_add(om, label);
     for (size_t i = 0; i < std::size(kOverlayModes); ++i) {
         if (kOverlayModes[i].value == static_cast<int>(s.overlay_mode)) {
             SendMessageW(om, CB_SETCURSEL, i, 0);
         }
     }
-    HWND fb = GetDlgItem(dlg, kIdFallback);
-    SendMessageW(fb, CB_RESETCONTENT, 0, 0);
-    combo_add(fb, L"floating pill near the target");
-    combo_add(fb, L"no preview at all");
-    SendMessageW(fb, CB_SETCURSEL,
-                 s.anchor.below_threshold == anchor::Fallback::NoPreview ? 1u : 0u, 0);
     CheckDlgButton(dlg, kIdHideFromCapture,
                    s.overlay_hide_from_capture ? BST_CHECKED : BST_UNCHECKED);
-    set_float(GetDlgItem(dlg, kIdMinConfidence), s.anchor.min_confidence);
     HWND th = GetDlgItem(dlg, kIdTheme);
     SendMessageW(th, CB_RESETCONTENT, 0, 0);
     // Prose, not the enum's spelling: "system" in a settings file is unambiguous, and "system"
@@ -3489,11 +3363,6 @@ void load_controls(HWND dlg, DialogState& st) {
         if (kLevels[i] == s.log_level) SendMessageW(lvl, CB_SETCURSEL, i, 0);
     }
     CheckDlgButton(dlg, kIdDiagFile, s.diagnostics_file_enabled ? BST_CHECKED : BST_UNCHECKED);
-    CheckDlgButton(dlg, kIdTranscript, s.transcript.enabled ? BST_CHECKED : BST_UNCHECKED);
-    set_int(GetDlgItem(dlg, kIdTranscriptKb), s.transcript.max_bytes / 1024u);
-    set_int(GetDlgItem(dlg, kIdTranscriptDays), s.transcript.max_age_days);
-    EnableWindow(GetDlgItem(dlg, kIdTranscriptKb), s.transcript.enabled);
-    EnableWindow(GetDlgItem(dlg, kIdTranscriptDays), s.transcript.enabled);
     CheckDlgButton(dlg, kIdStartup, s.start_with_windows ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(dlg, kIdUpdateCheck, s.check_for_updates ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(dlg, kIdKeepLast,
@@ -3567,28 +3436,27 @@ bool read_controls(HWND dlg, DialogState& st, Settings& out) {
     // the mode is the checkbox's to decide whichever branch above ran.
     s.hotkey.push_to_talk = IsDlgButtonChecked(dlg, kIdPushToTalk) == BST_CHECKED;
 
-    if (!read_uint(dlg, kIdEndpointMs, L"Endpoint silence", 100, 10000, n)) return false;
-    s.session.endpoint_silence_ms = static_cast<uint32_t>(n);
-    s.session.session_silence_never = IsDlgButtonChecked(dlg, kIdSessionNever) == BST_CHECKED;
-    if (!s.session.session_silence_never) {
-        if (!read_uint(dlg, kIdSessionMs, L"Session silence", 1000, 24u * 3600u * 1000u, n)) {
-            return false;
-        }
-        s.session.session_silence_ms = static_cast<uint32_t>(n);
+    if (const LPARAM ms = selected_duration(GetDlgItem(dlg, kIdEndpointMs)); ms != kNeverItem) {
+        s.session.endpoint_silence_ms = static_cast<uint32_t>(ms);
+    }
+    {
+        const LPARAM ms = selected_duration(GetDlgItem(dlg, kIdSessionMs));
+        s.session.session_silence_never = ms == kNeverItem;
+        if (ms != kNeverItem) s.session.session_silence_ms = static_cast<uint32_t>(ms);
     }
 
-    if (!read_uint(dlg, kIdStabN, L"Hypotheses (N)", 1, 8, n)) return false;
+    if (!read_uint(dlg, kIdStabN, L"Guesses that must agree", 1, 8, n)) return false;
     s.stability.hypotheses_n = static_cast<uint32_t>(n);
-    if (!read_uint(dlg, kIdStabM, L"Retraction (M)", 0, 64, n)) return false;
+    if (!read_uint(dlg, kIdStabM, L"Characters held back", 0, 64, n)) return false;
     s.stability.retract_clusters_m = static_cast<uint32_t>(n);
-    if (!read_uint(dlg, kIdStabT, L"Hold time (T)", 0, 5000, n)) return false;
+    if (!read_uint(dlg, kIdStabT, L"Time a word must stay unchanged", 0, 5000, n)) return false;
     s.stability.hold_ms_t = static_cast<uint32_t>(n);
 
     s.stability.cadence =
         cadence_at(SendMessageW(GetDlgItem(dlg, kIdCadence), CB_GETCURSEL, 0, 0));
     const bool periodic = s.stability.cadence == Cadence::Periodic;
     if (periodic) {
-        if (!read_uint(dlg, kIdCadenceMs, L"Cadence interval", 50, 5000, n)) return false;
+        if (!read_uint(dlg, kIdCadenceMs, L"Batch interval", 50, 5000, n)) return false;
         s.stability.cadence_ms = static_cast<uint32_t>(n);
     }
 
@@ -3602,54 +3470,16 @@ bool read_controls(HWND dlg, DialogState& st, Settings& out) {
             ? ForeignKeyAction::EndSession
             : ForeignKeyAction::Ignore;
 
-    // The rewriter. `enabled` as the user left it, forced off by normalise() if the cadence
-    // does not permit it — the same division of labour as the compose buffer above.
-    //
-    // The address is derived rather than asked for, and re-derived here so that moving the
-    // speech service moves the rewriter with it. It is only overwritten when it is empty or
-    // when it is still exactly what the *old* speech-service address derived to: an address the
-    // user put in the file by hand is theirs, and following the server box would silently throw
-    // it away. `styling`, `structure`, `context`, `timeout_ms` and `max_bytes` have no controls
-    // and survive untouched, because this function starts from the working copy.
-    {
-        s.normalizer.enabled = IsDlgButtonChecked(dlg, kIdNormalizerEnabled) == BST_CHECKED;
-        std::wstring typed = get_text(GetDlgItem(dlg, kIdNormalizerUrl));
-        while (!typed.empty() && (typed.front() == L' ' || typed.front() == L'	')) {
-            typed.erase(0, 1);
-        }
-        while (!typed.empty() && (typed.back() == L' ' || typed.back() == L'	')) typed.pop_back();
-        // Empty means the speech service above, which is what the cue banner has been showing.
-        s.normalizer.url = narrow(typed.empty() ? normalizer_url_from_server(dlg) : typed);
-
-        if (s.normalizer.enabled && s.stability.cadence == Cadence::EndOfSession) {
-            const bool http = s.normalizer.url.rfind("http://", 0) == 0 ||
-                              s.normalizer.url.rfind("https://", 0) == 0;
-            if (!http) {
-                MessageBoxW(dlg,
-                            s.normalizer.url.empty()
-                                ? L"Cleaning the text up needs a service to do it. Either give "
-                                  L"the speech service above an http:// address, or type one for "
-                                  L"the text service."
-                                : L"The text service address must begin with http:// or https://.",
-                            L"kvit-dictate settings", MB_OK | MB_ICONWARNING);
-                SetFocus(GetDlgItem(dlg, kIdNormalizerUrl));
-                return false;
-            }
-        }
-    }
-
     s.inject.method = SendMessageW(GetDlgItem(dlg, kIdInjectMethod), CB_GETCURSEL, 0, 0) == 1
                           ? InjectMethod::Clipboard
                           : InjectMethod::SendInput;
-    if (!read_uint(dlg, kIdCharsBatch, L"Characters per batch", 1, 4096, n)) return false;
+    if (!read_uint(dlg, kIdCharsBatch, L"Characters at a time", 1, 4096, n)) return false;
     s.inject.chars_per_batch = static_cast<uint32_t>(n);
-    if (!read_uint(dlg, kIdBatchDelay, L"Inter-batch delay", 0, 100000, n)) return false;
+    if (!read_uint(dlg, kIdBatchDelay, L"Pause between characters", 0, 100000, n)) return false;
     s.inject.inter_batch_delay_us = static_cast<uint32_t>(n);
-    if (!read_uint(dlg, kIdPasteSettle, L"Paste settle time", 0, 5000, n)) return false;
+    if (!read_uint(dlg, kIdPasteSettle, L"Wait before the clipboard is put back", 0, 5000, n)) return false;
     s.inject.paste_settle_ms = static_cast<uint32_t>(n);
     s.paste_ctrl_shift_v_default = IsDlgButtonChecked(dlg, kIdPasteChord) == BST_CHECKED;
-    s.inject.refuse_password_fields = IsDlgButtonChecked(dlg, kIdRefusePassword) == BST_CHECKED;
-    s.inject.refuse_elevated_targets = IsDlgButtonChecked(dlg, kIdRefuseElevated) == BST_CHECKED;
 
     {
         std::wstring err;
@@ -3675,28 +3505,20 @@ bool read_controls(HWND dlg, DialogState& st, Settings& out) {
         }
     }
     s.overlay_hide_from_capture = IsDlgButtonChecked(dlg, kIdHideFromCapture) == BST_CHECKED;
-    s.anchor.below_threshold =
-        SendMessageW(GetDlgItem(dlg, kIdFallback), CB_GETCURSEL, 0, 0) == 1
-            ? anchor::Fallback::NoPreview
-            : anchor::Fallback::FloatingPill;
-    if (!read_float(dlg, kIdMinConfidence, L"Minimum anchor confidence", 0.0f, 1.0f,
-                    s.anchor.min_confidence)) {
-        return false;
-    }
     s.overlay_style.theme = theme_at(SendMessageW(GetDlgItem(dlg, kIdTheme), CB_GETCURSEL, 0, 0));
     s.overlay_style.font_family = narrow(get_text(GetDlgItem(dlg, kIdFontFamily)));
-    if (!read_float(dlg, kIdFontSize, L"Overlay font size", 6.0f, 96.0f,
+    if (!read_float(dlg, kIdFontSize, L"Pill font size", 6.0f, 96.0f,
                     s.overlay_style.font_size_dip)) {
         return false;
     }
-    if (!read_color(dlg, kIdColorPending, L"Pending-text colour", s.overlay_style.color_pending)) {
+    if (!read_color(dlg, kIdColorPending, L"Text colour", s.overlay_style.color_pending)) {
         return false;
     }
-    if (!read_color(dlg, kIdColorUnstable, L"Unstable-text colour",
+    if (!read_color(dlg, kIdColorUnstable, L"Colour of words that may still change",
                     s.overlay_style.color_unstable)) {
         return false;
     }
-    if (!read_color(dlg, kIdColorBackground, L"Overlay background colour",
+    if (!read_color(dlg, kIdColorBackground, L"Pill background colour",
                     s.overlay_style.color_background)) {
         return false;
     }
@@ -3710,15 +3532,6 @@ bool read_controls(HWND dlg, DialogState& st, Settings& out) {
         if (sel >= 0 && static_cast<size_t>(sel) < std::size(kLevels)) s.log_level = kLevels[sel];
     }
     s.diagnostics_file_enabled = IsDlgButtonChecked(dlg, kIdDiagFile) == BST_CHECKED;
-    s.transcript.enabled = IsDlgButtonChecked(dlg, kIdTranscript) == BST_CHECKED;
-    if (s.transcript.enabled) {
-        if (!read_uint(dlg, kIdTranscriptKb, L"Transcript size limit", 1, 1024u * 1024u, n)) {
-            return false;
-        }
-        s.transcript.max_bytes = n * 1024u;
-        if (!read_uint(dlg, kIdTranscriptDays, L"Transcript age limit", 1, 3650, n)) return false;
-        s.transcript.max_age_days = static_cast<uint32_t>(n);
-    }
     s.start_with_windows = IsDlgButtonChecked(dlg, kIdStartup) == BST_CHECKED;
     s.check_for_updates = IsDlgButtonChecked(dlg, kIdUpdateCheck) == BST_CHECKED;
     s.keep_last_submission = IsDlgButtonChecked(dlg, kIdKeepLast) == BST_CHECKED;
@@ -3843,7 +3656,7 @@ void restore_snapshot(HWND dlg, DialogState& st) {
         MessageBoxW(dlg,
                     L"This file's API key was saved by another Windows user or on another "
                     L"machine, so it cannot be read here. Everything else was restored; type the "
-                    L"key again on the Server page.",
+                    L"key again on the Speech tab.",
                     L"kvit-dictate settings", MB_OK | MB_ICONINFORMATION);
     }
     st.settings = std::move(s);
@@ -3903,8 +3716,8 @@ void build_controls(HWND dlg, DialogState& st) {
               WS_EX_CLIENTEDGE);
         c.gap(8);
 
-        c.radio(L"OpenAI-compatible speech service", kIdServerModeLocal, true);
-        c.radio(L"This PC: Nemotron, no server", kIdServerModeThisPc, false);
+        c.radio(L"A speech service (OpenAI-compatible)", kIdServerModeLocal, true);
+        c.radio(L"This PC — private, no server needed", kIdServerModeThisPc, false);
         c.gap(6);
 
         set_cue(c.label_edit(L"Model (optional)", kIdServerModel),
@@ -3926,7 +3739,7 @@ void build_controls(HWND dlg, DialogState& st) {
         // the left column already carries the address, the model, the key and Test's seven
         // lines, and the tallest column on any page sets the dialog's height for all five.
         c.section(L"Speech model on this PC");
-        c.add(L"BUTTON", L"Download Nemotron model", WS_TABSTOP | BS_PUSHBUTTON, 26,
+        c.add(L"BUTTON", L"Download speech model", WS_TABSTOP | BS_PUSHBUTTON, 26,
               kIdModelDownload);
         c.gap(4);
         const int status_y = c.y;
@@ -3941,20 +3754,10 @@ void build_controls(HWND dlg, DialogState& st) {
         c.check(L"Show words as they are recognised", kIdServerLivePreview);
         c.add(L"STATIC", L"", 0, st.line_h * 2, kIdServerLivePreviewNote);
 
-        // ── The rewriter (docs/normalizer.md) ───────────────────────────────────────────────
-        //
-        // One check box, next to the other thing that service does for you, because that is the
-        // whole decision. Everything else about it — the route, the styling, the timeout — is
-        // derived or defaulted (see kIdNormalizerEnabled).
-        c.section(L"Clean-up");
-        c.check(L"Remove filler words and add punctuation", kIdNormalizerEnabled);
-        // Empty means "use the speech service above", and the cue banner shows the address that
-        // resolves to, so the common case is a box nobody has to touch and the split-machine
-        // deployment costs one edit.
-        c.label_edit(L"Text service (optional)", kIdNormalizerUrl);
-        c.add(L"BUTTON", L"Test", WS_TABSTOP | BS_PUSHBUTTON, 26, kIdNormalizerTest);
-        c.gap(6);
-        c.add(L"STATIC", L"", 0, st.line_h * 4, kIdNormalizerStatus);
+        // The text rewriter (docs/normalizer.md) had a "Clean-up" section here. It was taken out
+        // of the dialog for the first public release: it needs a `/v1/text/normalize` route that
+        // no speech service but the author's own serves, and it had never been used for a real
+        // dictation (docs/settings-review.md §4). The settings-file block still works.
         c.gap(6);
 
         // No heading and no prose: it is empty unless the address is one worth warning about,
@@ -3965,7 +3768,7 @@ void build_controls(HWND dlg, DialogState& st) {
     // ── Page 1: the compose buffer (docs/editing.md) ────────────────────────────────────────
     {
         Cursor c{dlg, inst, &st, 1, col1_x, top, top, col_w};
-        c.section(L"Compose buffer");
+        c.section(L"Edit before it goes in");
         c.check(L"Let me edit the pill before it is typed in", kIdEditingEnabled);
         c.note(L"Enter types it in, Esc throws it away.", 1);
         c.add(L"STATIC", L"", 0, st.line_h * 3, kIdEditingStatus);
@@ -3973,7 +3776,7 @@ void build_controls(HWND dlg, DialogState& st) {
     {
         Cursor c{dlg, inst, &st, 1, col2_x, top, top, col_w};
         c.section(L"Keyboard");
-        c.label_combo(L"Any other key (Ctrl+S, F5, Alt+Tab)", kIdEditingForeign);
+        c.label_combo(L"Other keys while the pill is open (Ctrl+S, F5, Alt+Tab)", kIdEditingForeign);
 
         c.section(L"Mouse");
         c.check(L"Let me click and scroll inside the pill", kIdEditingMouse);
@@ -3987,44 +3790,46 @@ void build_controls(HWND dlg, DialogState& st) {
         c.check(L"Push to talk — hold the hotkey, release to type it in", kIdPushToTalk);
 
         c.section(L"Silence");
-        c.label_edit(L"Ends a sentence after (ms, default 800)", kIdEndpointMs, ES_NUMBER);
-        c.label_edit(L"Ends the session after (ms, default 120000)", kIdSessionMs, ES_NUMBER);
-        c.check(L"Never end the session on silence", kIdSessionNever);
+        c.label_combo(L"A pause this long ends a sentence", kIdEndpointMs);
+        c.label_combo(L"Stop listening after this much silence", kIdSessionMs);
     }
     {
         Cursor c{dlg, inst, &st, 2, col2_x, top, top, col_w};
-        c.section(L"Stability");
-        c.label_edit(L"N — hypotheses compared (default 2)", kIdStabN, ES_NUMBER);
-        c.label_edit(L"M — clusters retracted from the decode head (default 3)", kIdStabM,
-                     ES_NUMBER);
-        c.label_edit(L"T — milliseconds unchanged before committing (default 200)", kIdStabT,
-                     ES_NUMBER);
+        c.section(L"When a word is final (best left alone)");
+        c.label_edit(L"Guesses that must agree (default 2)", kIdStabN, ES_NUMBER);
+        c.label_edit(L"Characters held back at the end (default 3)", kIdStabM, ES_NUMBER);
+        c.label_edit(L"Time a word must stay unchanged (ms, default 200)", kIdStabT, ES_NUMBER);
 
-        c.section(L"Cadence");
-        c.label_combo(L"Mode", kIdCadence);
-        c.label_edit(L"Interval (ms, used only by \"periodic\")", kIdCadenceMs, ES_NUMBER);
+        c.section(L"Sending text");
+        c.label_combo(L"Send text", kIdCadence);
+        c.label_edit(L"Batch interval (ms, \"in batches\" only)", kIdCadenceMs, ES_NUMBER);
     }
 
     // ── Page 2: injection, audio, model ─────────────────────────────────────────────────────
     {
         Cursor c{dlg, inst, &st, 3, col1_x, top, top, col_w};
-        c.section(L"Text injection");
-        c.label_combo(L"Default method", kIdInjectMethod);
-        c.label_edit(L"SendInput: characters per batch (0 = one batch)", kIdCharsBatch, ES_NUMBER);
-        c.label_edit(L"SendInput: delay between batches (microseconds)", kIdBatchDelay, ES_NUMBER);
-        c.label_edit(L"Clipboard: settle time before restoring (ms)", kIdPasteSettle, ES_NUMBER);
-        c.check(L"Paste with Ctrl+Shift+V everywhere, not only in detected terminals",
+        c.section(L"How text goes in");
+        c.label_combo(L"Method", kIdInjectMethod);
+        c.label_edit(L"Simulated typing: characters at a time (0 = all at once)", kIdCharsBatch,
+                     ES_NUMBER);
+        c.label_edit(L"Simulated typing: pause between those (microseconds)", kIdBatchDelay,
+                     ES_NUMBER);
+        c.label_edit(L"Paste: wait before your clipboard is put back (ms)", kIdPasteSettle,
+                     ES_NUMBER);
+        c.check(L"Paste with Ctrl+Shift+V in every app, not only terminals",
                 kIdPasteChord);
-        c.check(L"Refuse to type into password fields", kIdRefusePassword);
-        c.check(L"Refuse elevated targets (UIPI cannot be worked around)", kIdRefuseElevated);
+        // "Refuse to type into password fields" and "Refuse elevated targets" were check boxes
+        // here. A safety rule is not a preference to offer a new user, and Windows refuses the
+        // elevated case anyway (UIPI). Both stay on by default and stay in the settings file.
 
         c.section(L"Audio");
-        c.label_combo(L"Capture device", kIdAudioDevice);
+        c.label_combo(L"Microphone", kIdAudioDevice);
     }
     {
         Cursor c{dlg, inst, &st, 3, col2_x, top, top, col_w};
-        c.section(L"Per-app injection policy");
-        c.note(L"process.exe = sendinput | clipboard [, ctrl-shift-v] [, unsupported]", 2);
+        c.section(L"Rules for particular apps");
+        c.note(L"One app per line: name.exe = sendinput | clipboard [, ctrl-shift-v] "
+               L"[, unsupported]", 2);
         c.multiline(kIdAppPolicies, 110, /*wrap=*/false);
 
         // Here rather than on the compose-buffer page, which is the other place it could
@@ -4041,10 +3846,11 @@ void build_controls(HWND dlg, DialogState& st) {
     // ── Page 3: overlay, privacy, vocabulary ────────────────────────────────────────────────
     {
         Cursor c{dlg, inst, &st, 4, col1_x, top, top, col_w};
-        c.section(L"Overlay");
-        c.label_combo(L"Presentation", kIdOverlayMode);
-        c.label_combo(L"When the anchor is not confident enough", kIdFallback);
-        c.label_edit(L"Minimum anchor confidence (0.0 - 1.0)", kIdMinConfidence);
+        c.section(L"The pill");
+        c.label_combo(L"Show", kIdOverlayMode);
+        // The anchor-confidence fallback and threshold had controls here, and nothing in the
+        // product reads them yet (main.cpp, the `overlay_mode_for` note). They stay in the
+        // settings file for when that gate is switched on.
         // The scheme sits above the three colours it governs, and the colours name it in their
         // labels, because a greyed-out field says "not now" and never says "why".
         //
@@ -4054,12 +3860,13 @@ void build_controls(HWND dlg, DialogState& st) {
         // measured `line_h`, so at line_h = 17 it is 451 and the last control was already under
         // the buttons. `fit_page_height` grows the dialog instead, so prose here costs height
         // rather than correctness.
-        c.label_combo(L"Colour scheme (this dialog follows it too)", kIdTheme);
+        c.label_combo(L"Colours (this window follows them too)", kIdTheme);
         c.label_edit(L"Font family", kIdFontFamily);
-        c.label_edit(L"Font size (DIP)", kIdFontSize);
-        c.label_edit(L"Pending text, custom scheme only (#AARRGGBB)", kIdColorPending);
-        c.label_edit(L"Unstable text, custom scheme only (#AARRGGBB)", kIdColorUnstable);
-        c.label_edit(L"Background, custom scheme only (#AARRGGBB)", kIdColorBackground);
+        c.label_edit(L"Font size (pixels at 100% scaling)", kIdFontSize);
+        c.note(L"Custom colours are #AARRGGBB: opacity, red, green, blue, in hex.", 2);
+        c.label_edit(L"Text, custom colours only", kIdColorPending);
+        c.label_edit(L"Words that may still change, custom colours only", kIdColorUnstable);
+        c.label_edit(L"Background, custom colours only", kIdColorBackground);
 
         // Here because this column had the room, and because the version is the one fact about
         // this program the other pages never state.
@@ -4074,21 +3881,23 @@ void build_controls(HWND dlg, DialogState& st) {
     {
         Cursor c{dlg, inst, &st, 4, col2_x, top, top, col_w};
         c.section(L"Privacy and diagnostics");
-        c.label_combo(L"Diagnostic log level", kIdLogLevel);
-        c.check(L"Write diagnostics to a file (shapes and timings, never text)", kIdDiagFile);
-        c.check(L"Log recognised text to a transcript file (off by default)", kIdTranscript);
-        c.label_edit(L"Transcript retention: size (KB)", kIdTranscriptKb, ES_NUMBER);
-        c.label_edit(L"Transcript retention: age (days)", kIdTranscriptDays, ES_NUMBER);
-        c.check(L"Keep the last dictation so it can be recovered (tray → Copy the last dictation)",
+        c.label_combo(L"How much the log records", kIdLogLevel);
+        c.check(L"Save the log to a file (timings only, never what you said)", kIdDiagFile);
+        // The transcript switch and its two retention limits are not here: a release build
+        // cannot write a transcript at all (KD_ENABLE_TRANSCRIPT_LOG, util/log.h), so in the
+        // build people install they were three controls that did nothing. A debug build still
+        // reads `privacy.transcript` from the settings file.
+        c.check(L"Keep the last dictation to copy again from the tray",
                 kIdKeepLast);
         c.check(L"Start kvit-dictate with Windows", kIdStartup);
         c.check(L"Hide the pill from screenshots and screen sharing", kIdHideFromCapture);
         c.note(L"Turn this off if you see this PC through Citrix, a remote-desktop app or a "
                L"USB display dock: they copy the screen, so a hidden pill never reaches you.", 3);
 
-        c.section(L"Vocabulary context");
-        c.check(L"Send vocabulary context to the model", kIdSendContext);
-        c.note(L"One term per line.", 1);
+        c.section(L"Your words");
+        c.check(L"Send these words to the speech service", kIdSendContext);
+        c.note(L"Names and terms to spell your way, one per line. The model on this PC ignores "
+               L"them.", 2);
         c.multiline(kIdContextTerms, 90);
     }
 
@@ -4100,8 +3909,8 @@ void build_controls(HWND dlg, DialogState& st) {
                                 nullptr);
     if (tabs) {
         SendMessageW(tabs, WM_SETFONT, reinterpret_cast<WPARAM>(st.font), TRUE);
-        const wchar_t* names[kPageCount] = {L"Server", L"Compose buffer", L"Dictation",
-                                            L"Injection", L"Overlay && privacy"};
+        const wchar_t* names[kPageCount] = {L"Speech", L"Editing", L"Dictation", L"Typing",
+                                            L"Appearance && privacy"};
         for (int i = 0; i < kPageCount; ++i) {
             TCITEMW item{};
             item.mask = TCIF_TEXT;
@@ -4332,28 +4141,11 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     CheckDlgButton(hwnd, kIdServerModeThisPc, BST_CHECKED);
                     update_server_mode_ui(hwnd);
                     update_server_warning(hwnd);
-                    refresh_normalizer_controls(hwnd);
                 }
                 // The Test hint under the radios was written before there was a model.
                 if (wp == 1 && mode_of(hwnd) == ServerMode::ThisPc && !st->probe_running) {
                     SetWindowTextW(GetDlgItem(hwnd, kIdServerStatus),
-                                   L"Press Test to load the Nemotron model on this PC.");
-                }
-            }
-            delete text;
-            return 0;
-        }
-
-        case kMsgNormalizeTestDone: {
-            auto* text = reinterpret_cast<std::wstring*>(lp);
-            if (st) {
-                st->normalize_test_running = false;
-                // Through refresh, not EnableWindow: by the time an answer lands the user may
-                // have unticked the feature, and the button follows the feature.
-                refresh_normalizer_controls(hwnd);
-                if (static_cast<uint32_t>(wp) == st->normalize_test_generation &&
-                    text != nullptr) {
-                    SetWindowTextW(GetDlgItem(hwnd, kIdNormalizerStatus), text->c_str());
+                                   L"Press Test to load the speech model on this PC.");
                 }
             }
             delete text;
@@ -4409,34 +4201,20 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 case kIdRestoreSnapshot:
                     restore_snapshot(hwnd, *st);
                     return 0;
-                case kIdSessionNever:
-                    EnableWindow(GetDlgItem(hwnd, kIdSessionMs),
-                                 IsDlgButtonChecked(hwnd, kIdSessionNever) != BST_CHECKED);
-                    return 0;
-                case kIdTranscript: {
-                    const BOOL on = IsDlgButtonChecked(hwnd, kIdTranscript) == BST_CHECKED;
-                    EnableWindow(GetDlgItem(hwnd, kIdTranscriptKb), on);
-                    EnableWindow(GetDlgItem(hwnd, kIdTranscriptDays), on);
-                    return 0;
-                }
                 case kIdCadence:
                     if (code == CBN_SELCHANGE) {
                         EnableWindow(GetDlgItem(hwnd, kIdCadenceMs),
                                      SendMessageW(GetDlgItem(hwnd, kIdCadence), CB_GETCURSEL, 0,
                                                   0) == 1);
-                        // The compose buffer and the rewriter both need end-of-session, and
-                        // ticking either selects it. Choosing another cadence here is the
-                        // converse, so it unticks them: neither box may say "on" under a
-                        // cadence that normalise() will turn it off for (docs/editing.md §12).
+                        // The compose buffer needs end-of-session, and ticking it selects
+                        // that. Choosing another cadence here is the converse, so it unticks
+                        // the box: it may not say "on" under a cadence that normalise() will
+                        // turn it off for (docs/editing.md §12).
                         if (SendMessageW(GetDlgItem(hwnd, kIdCadence), CB_GETCURSEL, 0, 0) !=
                             cadence_index(Cadence::EndOfSession)) {
                             CheckDlgButton(hwnd, kIdEditingEnabled, BST_UNCHECKED);
-                            CheckDlgButton(hwnd, kIdNormalizerEnabled, BST_UNCHECKED);
                         }
-                        // Both pages are told at once rather than each finding out when it is
-                        // next shown.
                         refresh_editing_page(hwnd);
-                        refresh_normalizer_controls(hwnd);
                     }
                     return 0;
                 case kIdEditingEnabled: {
@@ -4444,20 +4222,8 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                         IsDlgButtonChecked(hwnd, kIdEditingEnabled) == BST_CHECKED &&
                         select_end_of_session(hwnd);
                     refresh_editing_page(hwnd);
-                    refresh_normalizer_controls(hwnd);
                     if (moved) {
                         SetWindowTextW(GetDlgItem(hwnd, kIdEditingStatus), kCadenceMovedNote);
-                    }
-                    return 0;
-                }
-                case kIdNormalizerEnabled: {
-                    const bool moved =
-                        IsDlgButtonChecked(hwnd, kIdNormalizerEnabled) == BST_CHECKED &&
-                        select_end_of_session(hwnd);
-                    refresh_editing_page(hwnd);
-                    refresh_normalizer_controls(hwnd);
-                    if (moved) {
-                        SetWindowTextW(GetDlgItem(hwnd, kIdNormalizerStatus), kCadenceMovedNote);
                     }
                     return 0;
                 }
@@ -4467,11 +4233,6 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     // on this PC.
                     st->live_preview_choice =
                         IsDlgButtonChecked(hwnd, kIdServerLivePreview) == BST_CHECKED;
-                    return 0;
-                case kIdNormalizerUrl:
-                    // Whether there is an address at all is what decides if the check box above
-                    // is available, and that can change with every keystroke here.
-                    if (code == EN_CHANGE) refresh_normalizer_controls(hwnd);
                     return 0;
                 case kIdServerTest:
                     start_server_test(hwnd, *st);
@@ -4486,17 +4247,11 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                         PostMessageW(st->owner, WM_COMMAND, kCommandCheckForUpdates, 0);
                     }
                     return 0;
-                case kIdNormalizerTest:
-                    start_normalize_test(hwnd, *st);
-                    return 0;
                 case kIdServerUrl:
                     if (code == EN_CHANGE) {
                         // Live, because the warning is about the address being typed and a
                         // warning that only appears after OK is a warning nobody reads.
                         update_server_warning(hwnd);
-                        // The rewriter's address is derived from this box, and whether there is
-                        // one at all decides if its check box is available at all.
-                        refresh_normalizer_controls(hwnd);
                     }
                     return 0;
                 case kIdServerModeLocal:
@@ -4506,7 +4261,6 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     // recomputed here rather than only on the next keystroke.
                     update_server_mode_ui(hwnd);
                     update_server_warning(hwnd);
-                    refresh_normalizer_controls(hwnd);
                     return 0;
                 case kIdTheme:
                     if (code == CBN_SELCHANGE) {
@@ -4658,7 +4412,7 @@ bool show_settings_dialog(uintptr_t instance, uintptr_t owner, Settings& s,
 
     // The device list is a snapshot taken when the dialog opens. It does not follow a device
     // arriving while the dialog is up; that is a known limit of the no-data-binding approach and
-    // is why the "(follow the default capture device)" entry is first and is the default.
+    // is why the "Windows default microphone" entry is first and is the default.
     if (Result<std::vector<audio::DeviceInfo>> devices = audio::enumerate_capture_devices()) {
         st.devices = std::move(*devices);
     } else {

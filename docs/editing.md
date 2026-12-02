@@ -503,8 +503,9 @@ pill is not the document.
 
 Under `Cadence::Immediate` the text is already in the document as it is spoken, and there is
 nothing in the pill to edit. **The feature must be refused, and the setting disabled in the UI,
-unless the cadence is `end-of-session`.** `Cadence::Immediate` is still the default in code
-(`commit_engine.h`), so this is a live trap, not a hypothetical one — see §16.
+unless the cadence is `end-of-session`.** `Cadence::Immediate` is still the default in
+`commit_engine.h`, but since 2026-12-01 `Settings` starts from `end-of-session`
+(`first_run_stability` in `settings.h`), so a fresh install has the compose buffer on.
 
 ### 6.2 What it does to ICER
 

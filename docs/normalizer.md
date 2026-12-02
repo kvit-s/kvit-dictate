@@ -5,8 +5,8 @@ its settings block are in the tree and tested; the first measurement against the
 in `bench/results/normalizer/2026-08-24-s1-mini.md` and it is a damage test, not a quality test.
 No one has yet dictated a real sentence through it.
 
-Implemented by `src/normalizer.{h,cpp}`, wired in `src/main.cpp`, switched on from **Settings →
-Server** (`src/settings.cpp`; `docs/setup.md` §1.1), measured by `bench/normalize.py`. Depends on `docs/editing.md` §2 (compose-then-commit) and is bounded by
+Implemented by `src/normalizer.{h,cpp}`, wired in `src/main.cpp`, switched on from the settings file only (`docs/setup.md` §1.1;
+the check box in **Settings → Server** was removed on 2026-12-01), measured by `bench/normalize.py`. Depends on `docs/editing.md` §2 (compose-then-commit) and is bounded by
 `plan.md` §1.4 (the committed-prefix invariant).
 
 ---

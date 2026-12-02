@@ -3,12 +3,12 @@
 kvit-dictate does not recognise speech. It captures your voice, sends it somewhere, and types
 back what comes out. This page is about the "somewhere".
 
-**Settings → Server** offers two answers:
+**Settings → Speech** offers two answers:
 
-| You have | Settings → Server | What you run |
+| You have | Settings → Speech | What you run |
 |---|---|---|
 | An **OpenAI-compatible speech service** — anything serving `/v1/audio/transcriptions` | Type its address. Leave the first radio selected. | Nothing. kvit-dictate starts and supervises `kvit-asrd.exe` for you. |
-| **Nothing** | Pick **This PC: Nemotron, no server**, press **Download Nemotron model** once (728 MB), then **Test**. | Nothing. The model runs on this PC's CPU, and nothing you say leaves the computer. |
+| **Nothing** | Pick **This PC — private, no server needed**, press **Download speech model** once (728 MB), then **Test**. | Nothing. The model runs on this PC's CPU, and nothing you say leaves the computer. |
 
 Either way you are two minutes from working, and the rest of this page is background.
 
@@ -24,7 +24,7 @@ one as on a first run.)
 If something on your network already serves `/v1/audio/transcriptions` — a llama.cpp-style ASR
 server, a Qwen3-ASR box, a vLLM deployment, anything OpenAI-compatible — then:
 
-1. Open **Settings → Server**.
+1. Open **Settings → Speech**.
 2. Type its address into **Speech service**: for example `http://your-gpu-box.lan:10301`.
 3. Press **Test**.
 
@@ -54,7 +54,7 @@ it yourself unless you want to (§2).
 
 ### A hosted service that wants an API key (OpenRouter)
 
-Settings → Server has an **API key** box. Leave it empty for a LAN box. Fill it in and the
+Settings → Speech has an **API key** box. Leave it empty for a LAN box. Fill it in and the
 translator sends it as `Authorization: Bearer` on every request. For
 [OpenRouter's Qwen3-ASR](https://openrouter.ai/qwen/qwen3-asr-1.7b):
 
@@ -82,8 +82,6 @@ What a hosted service costs you, compared with your own box:
 * **Money, but not much.** $0.0000075 per second of audio in September 2026, about 3¢ per hour.
   Live preview re-sends the whole utterance every second, so you pay for several times the audio
   you speak.
-* **Clean-up has nowhere to go.** The text service defaults to the speech service's address, and
-  OpenRouter has no `/v1/text/normalize`. Leave Clean-up off, or give it your own box's address.
 
 ### Trying one service after another
 
@@ -121,11 +119,11 @@ tests run. The app no longer connects to it; `server/README.md` is for working o
 
 ## 1. Pointing the app at it
 
-**Settings → Server**, which is the first tab and the one a fresh install opens on.
+**Settings → Speech**, which is the first tab and the one a fresh install opens on.
 
 | Field | What to put in it |
 |---|---|
-| Which radio | **"OpenAI-compatible speech service"** for §0's case, **"This PC: Nemotron, no server"** for the model on this machine. |
+| Which radio | **"A speech service (OpenAI-compatible)"** for §0's case, **"This PC — private, no server needed"** for the model on this machine. |
 | Speech service (first radio) | `http://your-gpu-box.lan:10301` — an OpenAI-compatible service. `http://` or `https://` only. |
 | Model | Leave empty unless your server hosts several. If you name one it does not have, it says so — it never quietly substitutes another. |
 
@@ -137,7 +135,7 @@ a hang.
 
 ### Vocabulary hints
 
-**Settings → Server → Vocabulary.** A list of terms — project names, tools, file extensions —
+**Settings → Appearance & privacy → Your words.** A list of terms — project names, tools, file extensions —
 sent with every transcription so the recogniser is biased toward them. Against the speech
 service they go on the wire as the endpoint's `prompt` field, and Test reports
 `Vocabulary hints: supported` once it can see a service that takes them. **This PC** (Nemotron)
@@ -171,20 +169,20 @@ cannot collide.
 
 ---
 
-## 1.1 Cleaning the text up afterwards (optional, off by default)
+## 1.1 Cleaning the text up afterwards (settings file only, off by default)
 
-**Settings → Server → When you finish → "Clean the text up before typing it in."** One tick box.
-When a session ends, what is in the pill goes to a small text model that writes it as prose:
+**Not in the Settings window.** The check box was taken out for the first public release
+(`docs/settings-review.md` §4): it needs a `/v1/text/normalize` route that only a server of your
+own provides. Set `"enabled": true` in the `normalizer` block of
+`%LOCALAPPDATA%\kvit-dictate\settings.json` to use it; the cadence must be `end-of-session`,
+which is the default. When a session ends, what is in the pill goes to a small text model that writes it as prose:
 fillers dropped, false starts resolved to whatever you landed on, punctuation and capitalisation
 applied, spoken numbers and dates and email addresses in written form. `docs/normalizer.md` is
 the whole story.
 
-There is no address to type. The route is your speech service with `/v1/text/normalize` on the
-end, derived from the box above it, and it follows that box if you move the service. The tick box
-is greyed, with the reason under it, when there is nothing to derive an address from
-(This PC, unless you type one into the box) or when **Settings → Dictation → Cadence** is not `end-of-session` —
-a rewrite can change a word you have already said, and under any other cadence that word is
-already in your document.
+The address is `url` in the same block — your speech service with `/v1/text/normalize` on the
+end. The cadence must be `end-of-session` because a rewrite can change a word you have already
+said, and under any other cadence that word is already in your document.
 
 Nothing about it can cost you a word. A service that is missing, slow or broken leaves the raw
 text exactly as it was and logs why, and so does a rewrite that drops one of your **vocabulary
@@ -199,7 +197,7 @@ page and every one of them stands between you and the only question you actually
 
 | Field | Default | What it is |
 |---|---|---|
-| `url` | derived | Set it by hand and it is yours: the dialog then never overwrites it, and the status line says it is in use. This is how you run the text model on a different machine from the recogniser. |
+| `url` | empty | The text service's address, for example `http://your-gpu-box.lan:10301/v1/text/normalize`. |
 | `styling` | `semi-formal` | `casual`, `semi-formal`, `formal`. |
 | `structure` | `prose` | `prose`, or `lists` to have it broken into bullet points. |
 | `context` | `general` | `general`, or `email`. |
@@ -213,7 +211,7 @@ than guessing, and the settings file is refused at load with the field named.
 
 ## 1.2 Marking the text as dictated (optional, off by default)
 
-**Settings → Injection → Wrap the dictated text.** Two boxes, `Before` and `After`, both empty by
+**Settings → Typing → Wrap the dictated text.** Two boxes, `Before` and `After`, both empty by
 default. Whatever is in them goes around what you said on its way into the document:
 
 | Before | After | You say | The document gets |
@@ -292,5 +290,5 @@ That is why the two defaults differ, and neither is an oversight:
   a client it knows nothing about should promise the least it can.
 * **kvit-dictate turns it on** for the translator it launches itself, because it is the thing
   drawing the overlay and it knows the feedback is the point. The checkbox is
-  *Settings → Server → "Show words as they are recognised"*, still labelled experimental, and
+  *Settings → Speech → "Show words as they are recognised"*, still labelled experimental, and
   turning it off gives you the finalize-only behaviour described above.

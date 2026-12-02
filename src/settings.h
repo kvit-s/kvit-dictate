@@ -325,6 +325,28 @@ struct TextAffix {
 // settings file that carried a megabyte of it would type a megabyte.
 inline constexpr size_t kMaxAffixBytes = 512;
 
+// ─── What a fresh install gets (docs/settings-review.md §2) ─────────────────────────────────
+//
+// The modules' own defaults (commit_engine.h, injector.h) are the ones the bench and the unit
+// tests were written against, and they stay. A new user gets the combination the author
+// dictates with every day instead: what you say waits in the pill, where it can be edited, and
+// is pasted in once when you finish. The old first-run combination — typed as you speak, by
+// simulated keystrokes — was one nobody used daily, and simulated keystrokes garble Windows 11
+// Notepad (a policy note from 2026-08-17), which is the first place a new user tries.
+//
+// These are defaults only: a settings file that names a cadence or a method keeps it.
+inline StabilityParams first_run_stability() {
+    StabilityParams p;
+    p.cadence = Cadence::EndOfSession;
+    return p;
+}
+
+inline InjectConfig first_run_inject() {
+    InjectConfig c;
+    c.method = InjectMethod::Clipboard;
+    return c;
+}
+
 struct Settings {
     int schema = kSettingsSchema;
 
@@ -341,11 +363,13 @@ struct Settings {
     // plan.md §1.6 — two unrelated timers a naive implementation merges.
     SessionConfig session;
 
-    // plan.md §1.4 — eligibility and cadence, separated.
-    StabilityParams stability;
+    // plan.md §1.4 — eligibility and cadence, separated. End-of-session by default; see
+    // first_run_stability().
+    StabilityParams stability = first_run_stability();
 
-    // plan.md §1.7 — global default plus per-app overrides.
-    InjectConfig inject;
+    // plan.md §1.7 — global default plus per-app overrides. Paste by default; see
+    // first_run_inject().
+    InjectConfig inject = first_run_inject();
     std::vector<AppPolicy> app_policies;
 
     // plan.md §1.7: "terminals want Ctrl+Shift+V". The paste chord is a per-target property, so
@@ -361,9 +385,8 @@ struct Settings {
     // docs/editing.md §12 — the pill as a compose buffer. `editing.enabled` is forced off by
     // normalise() unless the cadence is `end-of-session`, because under Cadence::Immediate the
     // text is already in the document as it is spoken and there is nothing in the pill to edit
-    // (docs/editing.md §6.1). That is a live trap rather than a hypothetical one: Immediate is
-    // still the default in commit_engine.h, so a user who has changed nothing would otherwise
-    // get a feature that parses, validates, round-trips and does nothing.
+    // (docs/editing.md §6.1). Settings defaults to end-of-session (first_run_stability), so a
+    // fresh install has it on; a file that chose `immediate` gets it forced off.
     EditingConfig editing;
 
     // The remote text rewriter (normalizer.h). Forced off by normalise() under any cadence but
@@ -376,7 +399,9 @@ struct Settings {
     // plan.md §1.5 / §1.3.
     anchor::AnchorConfig anchor;
     OverlayStyle overlay_style;
-    OverlayMode overlay_mode = OverlayMode::Inline;
+    // The floating pill, not Inline: Inline places the preview at an estimated caret, and
+    // plan.md §1.5 lists where that estimate fails. docs/settings-review.md §2.
+    OverlayMode overlay_mode = OverlayMode::FloatingPill;
 
     // Keep the pill out of screen capture (overlay.h, `set_capture_excluded`). On by default,
     // because the anchor estimator's commit differencing (source C) captures the screen around
@@ -507,6 +532,23 @@ std::string serialize_settings(const Settings& s);
 // `openrouter.ai qwen3-asr-1.7b`, `your-gpu-box.lan`. `settings` when there is no server.
 // Characters Windows refuses in a file name become `_`.
 std::string suggested_settings_file_name(const Settings& s);
+
+// ─── The two silence timers, as the Settings window offers them ─────────────────────────────
+//
+// The window offers a short list of durations rather than a box for milliseconds, which is not
+// a unit anyone thinks in (docs/settings-review.md §4). The file still holds milliseconds, and
+// any value it holds is offered too, so a hand-set 1200 survives a visit to the window.
+inline constexpr uint32_t kSentencePausePresetsMs[] = {500, 800, 1000, 1500, 2000, 3000};
+inline constexpr uint32_t kStopListeningPresetsMs[] = {30000,  60000,  120000,
+                                                       300000, 600000, 1800000};
+
+// "0.8 seconds", "1 second", "90 seconds", "2 minutes", "1 hour". Exact: a value that is not a
+// whole number of the larger unit is written in the smaller one, so what the list shows is
+// always what the file holds.
+std::string describe_duration_ms(uint32_t ms);
+
+// `presets` with `current` added in order when it is not already one of them.
+std::vector<uint32_t> duration_choices(const uint32_t* presets, size_t count, uint32_t current);
 
 // ─── The settings dialog ────────────────────────────────────────────────────────────────────
 //

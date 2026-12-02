@@ -16,6 +16,9 @@
 
 #include "settings.h"
 
+#include <algorithm>
+#include <iterator>
+
 #include "kd_test.h"
 
 namespace {
@@ -195,6 +198,84 @@ KD_TEST(settings, defaults_round_trip_and_validate) {
     KD_REQUIRE(ok);
     KD_CHECK(out.validate().is_ok());
     KD_CHECK_EQ(kd::serialize_settings(out), kd::serialize_settings(s));
+}
+
+KD_TEST(settings, a_first_run_gets_the_pill_then_paste_setup) {
+    // docs/settings-review.md §2: a fresh install gets the combination the author dictates with
+    // daily — the text waits in an editable floating pill and is pasted in once at the end —
+    // not the modules' own defaults (typed while speaking, by simulated keystrokes, at a guessed
+    // caret). Parsed from "{}" because that is what a first run reads.
+    kd::Result<kd::Settings> parsed = kd::parse_settings("{}");
+    KD_REQUIRE(parsed.is_ok());
+    const kd::Settings& s = parsed.value();
+    KD_CHECK_EQ(static_cast<int>(s.stability.cadence),
+                static_cast<int>(kd::Cadence::EndOfSession));
+    KD_CHECK(s.editing.enabled);  // survives normalise() because the cadence allows it
+    KD_CHECK_EQ(static_cast<int>(s.inject.method), static_cast<int>(kd::InjectMethod::Clipboard));
+    KD_CHECK_EQ(static_cast<int>(s.overlay_mode),
+                static_cast<int>(kd::OverlayMode::FloatingPill));
+    KD_CHECK(s.inject.refuse_password_fields);
+    KD_CHECK(s.inject.refuse_elevated_targets);
+    KD_CHECK(!s.normalizer.enabled);
+
+    // The modules keep theirs: the bench and the commit-engine tests are written against them.
+    KD_CHECK_EQ(static_cast<int>(kd::StabilityParams{}.cadence),
+                static_cast<int>(kd::Cadence::Immediate));
+    KD_CHECK_EQ(static_cast<int>(kd::InjectConfig{}.method),
+                static_cast<int>(kd::InjectMethod::SendInput));
+}
+
+KD_TEST(settings, a_duration_is_written_in_the_largest_exact_unit) {
+    // The silence lists in the Settings window: what a person reads, and never a rounding of
+    // what the file holds.
+    KD_CHECK_EQ(kd::describe_duration_ms(800), std::string("0.8 seconds"));
+    KD_CHECK_EQ(kd::describe_duration_ms(1000), std::string("1 second"));
+    KD_CHECK_EQ(kd::describe_duration_ms(1500), std::string("1.5 seconds"));
+    KD_CHECK_EQ(kd::describe_duration_ms(1250), std::string("1.25 seconds"));
+    KD_CHECK_EQ(kd::describe_duration_ms(1), std::string("0.001 seconds"));
+    KD_CHECK_EQ(kd::describe_duration_ms(30000), std::string("30 seconds"));
+    KD_CHECK_EQ(kd::describe_duration_ms(90000), std::string("90 seconds"));
+    KD_CHECK_EQ(kd::describe_duration_ms(60000), std::string("1 minute"));
+    KD_CHECK_EQ(kd::describe_duration_ms(120000), std::string("2 minutes"));
+    KD_CHECK_EQ(kd::describe_duration_ms(5400000), std::string("90 minutes"));
+    KD_CHECK_EQ(kd::describe_duration_ms(3600000), std::string("1 hour"));
+    KD_CHECK_EQ(kd::describe_duration_ms(86400000), std::string("24 hours"));
+}
+
+KD_TEST(settings, a_hand_set_duration_is_offered_in_its_place_among_the_presets) {
+    const std::vector<uint32_t> preset_only = kd::duration_choices(
+        kd::kSentencePausePresetsMs, std::size(kd::kSentencePausePresetsMs), 800);
+    KD_CHECK_EQ(preset_only.size(), std::size(kd::kSentencePausePresetsMs));
+
+    const std::vector<uint32_t> with_own = kd::duration_choices(
+        kd::kSentencePausePresetsMs, std::size(kd::kSentencePausePresetsMs), 1200);
+    KD_REQUIRE(with_own.size() == std::size(kd::kSentencePausePresetsMs) + 1);
+    KD_CHECK(std::is_sorted(with_own.begin(), with_own.end()));
+    KD_CHECK(std::find(with_own.begin(), with_own.end(), 1200u) != with_own.end());
+
+    // The defaults are on the lists, so a fresh install shows "(default)" selected.
+    const kd::SessionConfig fallback;
+    const auto has = [](const auto& list, uint32_t v) {
+        return std::find(std::begin(list), std::end(list), v) != std::end(list);
+    };
+    KD_CHECK(has(kd::kSentencePausePresetsMs, fallback.endpoint_silence_ms));
+    KD_CHECK(has(kd::kStopListeningPresetsMs, fallback.session_silence_ms));
+}
+
+KD_TEST(settings, a_file_that_chose_the_old_defaults_keeps_them) {
+    // The new defaults are defaults: a settings file that names a cadence, a method and a
+    // presentation is read as written, so nobody's existing setup moves under them.
+    kd::Result<kd::Settings> parsed = kd::parse_settings(R"({
+        "cadence": { "mode": "immediate", "ms": 0 },
+        "inject":  { "method": "sendinput" },
+        "overlay": { "mode": "inline" }
+    })");
+    KD_REQUIRE(parsed.is_ok());
+    const kd::Settings& s = parsed.value();
+    KD_CHECK_EQ(static_cast<int>(s.stability.cadence), static_cast<int>(kd::Cadence::Immediate));
+    KD_CHECK(!s.editing.enabled);
+    KD_CHECK_EQ(static_cast<int>(s.inject.method), static_cast<int>(kd::InjectMethod::SendInput));
+    KD_CHECK_EQ(static_cast<int>(s.overlay_mode), static_cast<int>(kd::OverlayMode::Inline));
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════════════════
