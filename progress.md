@@ -73,16 +73,26 @@ strixhalo's ≈550 ms) and its API is experimental. §3d has the whole thing.
 ```
 cmake --preset windows-msvc-debug
 cmake --build build-windows-msvc-debug --config Debug
-build-windows-msvc-debug\bin\Debug\kd_tests.exe        # 648 tests / 39116 checks
-cd build-windows-msvc-debug && ctest -C Debug          # 27 suites, none disabled
+build-windows-msvc-debug\bin\Debug\kd_tests.exe        # 747 tests / 39839 checks
+cd build-windows-msvc-debug && ctest -C Debug          # 29 suites, none disabled
 
-python -m unittest discover -s server/tests -t server  # 419 tests   (from the repo root)
-python -m unittest discover -s bench/tests  -t .       # 129 tests   (from the repo root)
+python -m unittest discover -s server/tests -t server  # 449 tests   (from the repo root)
+python -m unittest discover -s bench/tests  -t .       # 149 tests   (from the repo root)
 ```
 
-Use `C:\Python312\python.exe`. The `python` on PATH in Git Bash is a conda 3.9 and will fail.
-`kd_tests.asrd_session` flakes under load — `partials.size() > 1` in the live-preview test — and
-a rerun clears it. Seen once on 2026-09-09; it is a race in the test, not the product.
+Counts as of 2026-12-04. Use `C:\Python312\python.exe`. The `python` on PATH in Git Bash is a
+conda 3.9 and will fail. `C:\Python312` has no `pytest`, so `server/tests/test_stability_fixtures.py`
+is reported as one import error there; the other 448 run.
+
+Three tests race against the machine rather than the product, and a rerun clears each:
+
+* `asrd_session`'s live-preview test, `partials.size() > 1`, under load. Seen once on 2026-09-09.
+* `asrd_session.a_failed_flush_closes_the_utterance_with_the_last_partial`, `partials.size() > 0`
+  — how the hops coalesce depends on timing. Failed in two consecutive Release `ctest` runs inside
+  `build-release.ps1` on 2026-12-04, passed alone five times and in a direct full run, then
+  passed on the third script run.
+* `injector.the_restore_does_not_run_in_the_window_that_broke` uses the real clipboard, so
+  anything else writing to it mid-test fails it. Seen once in Debug `ctest` on 2026-12-04.
 
 The installed build is rebuilt and reinstalled with `packaging/windows/build-release.ps1`
 (**pwsh 7 only** — `powershell.exe` mangles its UTF-8 and reports parse errors that are not

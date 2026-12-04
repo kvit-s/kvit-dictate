@@ -1666,3 +1666,190 @@ KD_TEST(hotkey, an_edit_key_closes_the_microphone_and_the_release_still_finalise
     KD_CHECK(o.toggle_finalize);
     KD_CHECK(o.swallow);
 }
+
+// ═══════════════════════════════════════════════════════════════════════════════════════════
+//  A modifier whose key-up never arrived (InputFilter::set_key_down_probe)
+// ═══════════════════════════════════════════════════════════════════════════════════════════
+//
+// Remote Desktop can swallow a modifier's release, so the filter's own table of held keys keeps
+// the modifier for ever and every later press of the binding looks like Shift+Win+Y. These
+// tests stand in for the system's keyboard state with FakeKeyboard: the filter sees the
+// key-down, the release goes missing, and the "keyboard" says the key is up.
+
+namespace {
+
+struct FakeKeyboard {
+    bool down[kd::vk::kCount] = {};
+    int asked = 0;
+    uint32_t asked_about = 0;  // the last key the filter asked about
+
+    static bool probe(void* ctx, uint32_t v) {
+        auto* k = static_cast<FakeKeyboard*>(ctx);
+        ++k->asked;
+        k->asked_about = v;
+        return v < kd::vk::kCount && k->down[v];
+    }
+    void attach(kd::InputFilter& f) { f.set_key_down_probe(&FakeKeyboard::probe, this); }
+
+    // A key the user pressed and still holds: the filter sees the press, the keyboard agrees.
+    void press(kd::InputFilter& f, uint32_t v, uint64_t t) {
+        down[v] = true;
+        f.on_event(kdown(v, t));
+    }
+    // A key the user let go of whose key-up the hook never saw.
+    void lose_release(uint32_t v) { down[v] = false; }
+};
+
+}  // namespace
+
+KD_TEST(hotkey, a_modifier_whose_key_up_never_arrived_no_longer_blocks_the_binding) {
+    kd::InputFilter f;
+    FakeKeyboard kb;
+    kb.attach(f);
+
+    kb.press(f, kd::vk::kLShift, 100);
+    kb.lose_release(kd::vk::kLShift);   // e.g. released inside a Remote Desktop window
+    KD_REQUIRE(f.is_key_down(kd::vk::kLShift));
+
+    kb.press(f, kd::vk::kLWin, 200);
+    kb.down[kd::vk::kY] = true;
+    const kd::FilterOutcome o = f.on_event(kdown(kd::vk::kY, 210));
+    KD_CHECK(o.activate);
+    KD_CHECK(o.swallow);
+    KD_CHECK(o.suppress_start_menu);
+    KD_CHECK(f.session_active());
+
+    // Dropped, reported for the log, and the only key asked about: the binding's own Win is not
+    // what blocked it, so it was not questioned.
+    KD_CHECK_EQ(o.stale_modifiers, kd::modifier_vk_bit(kd::vk::kLShift));
+    KD_CHECK_EQ(kd::modifier_vk_names(o.stale_modifiers), std::string("LShift"));
+    KD_CHECK(!f.is_key_down(kd::vk::kLShift));
+    KD_CHECK_EQ(kb.asked, 1);
+    KD_CHECK_EQ(kb.asked_about, kd::vk::kLShift);
+
+    // The next press is clean: nothing stale, nothing asked, and it finalises as the toggle does.
+    release_win_y(f, 300);
+    kb.press(f, kd::vk::kLWin, 400);
+    const kd::FilterOutcome again = f.on_event(kdown(kd::vk::kY, 410));
+    KD_CHECK(again.toggle_finalize);
+    KD_CHECK_EQ(again.stale_modifiers, 0u);
+    KD_CHECK_EQ(kb.asked, 1);
+}
+
+KD_TEST(hotkey, a_stale_modifier_also_unblocks_a_binding_that_is_itself_a_modifier) {
+    // Right Ctrl as the whole binding: a stuck left Shift made it read as Shift+RCtrl.
+    kd::InputFilter f;
+    FakeKeyboard kb;
+    kb.attach(f);
+    kd::HotkeySpec spec{};
+    spec.vk = kd::vk::kRControl;
+    spec.mods = kd::kModNone;
+    f.set_hotkey(spec);
+
+    kb.press(f, kd::vk::kLShift, 100);
+    kb.lose_release(kd::vk::kLShift);
+
+    const kd::FilterOutcome o = f.on_event(kdown(kd::vk::kRControl, 200));
+    KD_CHECK(o.activate);
+    KD_CHECK(o.swallow);
+    KD_CHECK_EQ(o.stale_modifiers, kd::modifier_vk_bit(kd::vk::kLShift));
+}
+
+KD_TEST(hotkey, a_modifier_really_held_still_blocks_the_binding) {
+    // Win+Shift+Y belongs to somebody else, and asking the keyboard must not change that.
+    kd::InputFilter f;
+    FakeKeyboard kb;
+    kb.attach(f);
+
+    kb.press(f, kd::vk::kLShift, 100);
+    kb.press(f, kd::vk::kLWin, 110);
+    const kd::FilterOutcome o = f.on_event(kdown(kd::vk::kY, 120));
+    KD_CHECK(!o.activate);
+    KD_CHECK(!o.swallow);
+    KD_CHECK_EQ(o.stale_modifiers, 0u);
+    KD_CHECK(!f.session_active());
+    KD_CHECK(f.is_key_down(kd::vk::kLShift));
+    KD_CHECK_EQ(kb.asked, 1);  // it was asked, and it said yes
+}
+
+KD_TEST(hotkey, only_the_stale_modifiers_are_dropped_when_a_real_one_is_also_held) {
+    // A stuck Ctrl and a Shift the user is really holding: the Ctrl goes, the Shift stays, and
+    // Win+Shift+Y is still refused. The log names exactly the key that was dropped.
+    kd::InputFilter f;
+    FakeKeyboard kb;
+    kb.attach(f);
+
+    kb.press(f, kd::vk::kRControl, 100);
+    kb.lose_release(kd::vk::kRControl);
+    kb.press(f, kd::vk::kLShift, 110);
+    kb.press(f, kd::vk::kLWin, 120);
+
+    const kd::FilterOutcome o = f.on_event(kdown(kd::vk::kY, 130));
+    KD_CHECK(!o.activate);
+    KD_CHECK(!o.swallow);
+    KD_CHECK_EQ(o.stale_modifiers, kd::modifier_vk_bit(kd::vk::kRControl));
+    KD_CHECK_EQ(kd::modifier_vk_names(o.stale_modifiers), std::string("RCtrl"));
+    KD_CHECK(!f.is_key_down(kd::vk::kRControl));
+    KD_CHECK(f.is_key_down(kd::vk::kLShift));
+}
+
+KD_TEST(hotkey, a_missing_binding_modifier_is_not_a_stale_modifier) {
+    // Shift+Y with no Win at all: dropping keys cannot make that Win+Y, so nobody is asked.
+    kd::InputFilter f;
+    FakeKeyboard kb;
+    kb.attach(f);
+
+    kb.press(f, kd::vk::kLShift, 100);
+    kb.lose_release(kd::vk::kLShift);
+    const kd::FilterOutcome o = f.on_event(kdown(kd::vk::kY, 110));
+    KD_CHECK(!o.activate);
+    KD_CHECK_EQ(o.stale_modifiers, 0u);
+    KD_CHECK_EQ(kb.asked, 0);
+    KD_CHECK(f.is_key_down(kd::vk::kLShift));
+}
+
+KD_TEST(hotkey, without_a_probe_the_key_table_is_trusted) {
+    // The default, and what every other test in this file runs under: a filter nobody gave a
+    // keyboard to behaves exactly as it did before the probe existed.
+    kd::InputFilter f;
+    f.on_event(kdown(kd::vk::kLShift, 100));  // its release never arrives
+    f.on_event(kdown(kd::vk::kLWin, 110));
+    const kd::FilterOutcome o = f.on_event(kdown(kd::vk::kY, 120));
+    KD_CHECK(!o.activate);
+    KD_CHECK_EQ(o.stale_modifiers, 0u);
+}
+
+KD_TEST(hotkey, push_to_talk_with_a_stale_modifier_still_ends_on_the_release) {
+    kd::InputFilter f;
+    FakeKeyboard kb;
+    kb.attach(f);
+    f.set_hotkey(ptt_win_y());
+
+    kb.press(f, kd::vk::kLShift, 100);
+    kb.lose_release(kd::vk::kLShift);
+
+    kb.press(f, kd::vk::kLWin, 200);
+    const kd::FilterOutcome start = f.on_event(kdown(kd::vk::kY, 210));
+    KD_REQUIRE(start.activate);
+    KD_CHECK_EQ(start.stale_modifiers, kd::modifier_vk_bit(kd::vk::kLShift));
+
+    const kd::FilterOutcome repeat = f.on_event(kdown(kd::vk::kY, 300));  // held: auto-repeat
+    KD_CHECK(repeat.swallow);
+    KD_CHECK(!repeat.toggle_finalize);
+
+    const kd::FilterOutcome up = f.on_event(kup(kd::vk::kY, 400));
+    KD_CHECK(up.toggle_finalize);
+    KD_CHECK(up.swallow);
+
+    const kd::FilterOutcome win_up = f.on_event(kup(kd::vk::kLWin, 410));
+    KD_CHECK(!win_up.toggle_finalize);  // once, not once per key of the chord
+}
+
+KD_TEST(hotkey, modifier_vk_names_lists_every_key_in_the_set) {
+    KD_CHECK_EQ(kd::modifier_vk_bit(kd::vk::kY), 0u);
+    const uint32_t bits = kd::modifier_vk_bit(kd::vk::kLShift) |
+                          kd::modifier_vk_bit(kd::vk::kRControl) |
+                          kd::modifier_vk_bit(kd::vk::kRWin);
+    KD_CHECK_EQ(kd::modifier_vk_names(bits), std::string("LShift, RCtrl, RWin"));
+    KD_CHECK_EQ(kd::modifier_vk_names(0), std::string());
+}

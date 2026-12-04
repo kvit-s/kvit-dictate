@@ -41,6 +41,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <future>
+#include <iterator>
 #include <thread>
 #include <utility>
 
@@ -386,7 +387,34 @@ constexpr void bit_clear(uint64_t* words, uint32_t v) noexcept {
     if (v < vk::kCount) words[v >> 6] &= ~(uint64_t{1} << (v & 63u));
 }
 
+constexpr size_t kModifierVkCount = std::size(kModifierVks);
+static_assert(kModifierVkCount <= 32, "a stale_modifiers set is one uint32_t");
+
 }  // namespace
+
+uint32_t modifier_vk_bit(uint32_t v) noexcept {
+    for (size_t i = 0; i < kModifierVkCount; ++i) {
+        if (kModifierVks[i] == v) return uint32_t{1} << i;
+    }
+    return 0;
+}
+
+std::string modifier_vk_names(uint32_t bits) {
+    // Indexed like kModifierVks. Not vk_display_name(): that one spells settings-file identifiers
+    // ("LWinKey", "VK_0x10"), and this is a log line.
+    static constexpr const char* kNames[] = {
+        "LShift", "RShift", "Shift", "LCtrl", "RCtrl", "Ctrl", "LAlt", "RAlt", "Alt", "LWin", "RWin",
+    };
+    static_assert(std::size(kNames) == kModifierVkCount, "one name per kModifierVks entry");
+
+    std::string s;
+    for (size_t i = 0; i < kModifierVkCount; ++i) {
+        if ((bits & (uint32_t{1} << i)) == 0) continue;
+        if (!s.empty()) s += ", ";
+        s += kNames[i];
+    }
+    return s;
+}
 
 InputFilter::InputFilter() {
     // See the member's comment in hotkey.h. An unconfigured filter classifies exactly as it did
@@ -416,6 +444,11 @@ void InputFilter::set_editing(const EditingConfig& cfg) noexcept { editing_ = cf
 const EditingConfig& InputFilter::editing() const noexcept { return editing_; }
 
 void InputFilter::set_injection_mark(uintptr_t extra_info) noexcept { injection_mark_ = extra_info; }
+
+void InputFilter::set_key_down_probe(KeyDownProbe probe, void* ctx) noexcept {
+    key_down_probe_ = probe;
+    key_down_probe_ctx_ = ctx;
+}
 
 void InputFilter::begin_session_state(uint64_t now_ms) noexcept {
     for (size_t i = 0; i < kVkWords; ++i) down_at_activation_[i] = down_[i];
@@ -509,6 +542,44 @@ bool InputFilter::chord_matches(const InputEvent& e) const noexcept {
     // EXACT match, not "at least these". Win+Shift+Y is somebody else's shortcut and must not
     // fire a Win+Y binding; likewise the AltGr case noted in hotkey_presets().
     return current_mods(spec_.vk) == spec_.mods;
+}
+
+uint32_t InputFilter::drop_stale_modifiers() noexcept {
+    if (key_down_probe_ == nullptr) return 0;
+
+    const uint32_t held = current_mods(spec_.vk);
+    // A modifier the binding needs is missing: dropping keys cannot make that match, and none of
+    // the held ones is in the way. Only "more than the binding's modifiers" is this failure.
+    if ((held & spec_.mods) != spec_.mods) return 0;
+    const uint32_t extra = held & ~spec_.mods;
+    if (extra == 0) return 0;
+
+    // The same classes current_mods() assigns, so that exactly the keys producing `extra` are
+    // asked about. The binding's own modifiers are never asked: they are not what is blocking
+    // it, and a wrong answer about them could only turn a match into a miss.
+    const auto mod_of = [this](uint32_t v) noexcept -> uint32_t {
+        switch (v) {
+            case vk::kLControl: case vk::kRControl: case vk::kControl: return kModCtrl;
+            case vk::kLMenu: case vk::kRMenu: case vk::kMenu: return kModAlt;
+            case vk::kLShift: case vk::kRShift: case vk::kShift: return kModShift;
+            case vk::kLWin: return kModWin;
+            case vk::kRWin: return spec_.require_left_win ? kModNone : kModWin;
+            default: return kModNone;
+        }
+    };
+
+    uint32_t dropped = 0;
+    for (size_t i = 0; i < kModifierVkCount; ++i) {
+        const uint32_t v = kModifierVks[i];
+        if (v == spec_.vk || !bit_test(down_, v) || (mod_of(v) & extra) == 0) continue;
+        if (key_down_probe_(key_down_probe_ctx_, v)) continue;  // really held: it stays, and blocks
+        bit_clear(down_, v);
+        // Out of the activation snapshot too, or a later real press of it would be read as the
+        // auto-repeat of a key held since activation and ignored.
+        bit_clear(down_at_activation_, v);
+        dropped |= uint32_t{1} << i;
+    }
+    return dropped;
 }
 
 bool InputFilter::is_passthrough(uint32_t v) const noexcept {
@@ -764,6 +835,15 @@ FilterOutcome InputFilter::on_key_event(const InputEvent& e, bool down) {
 
     const bool was_down = bit_test(down_, e.vk);
     bit_set(down_, e.vk);
+
+    // ── A modifier whose key-up never arrived ────────────────────────────────────────────────
+    //
+    // Remote Desktop can swallow a modifier's release, and the table above then holds it for ever:
+    // every later press of the binding reads as Shift+Win+Y and is refused, while Windows shows
+    // nothing held. So when the binding key goes down and the chord fails on modifiers alone,
+    // the keyboard is asked about those modifiers and the ones not really down are dropped.
+    // See InputFilter::set_key_down_probe in hotkey.h.
+    if (e.vk == spec_.vk && !chord_matches(e)) out.stale_modifiers = drop_stale_modifiers();
 
     // ── The chord ────────────────────────────────────────────────────────────────────────────
     if (chord_matches(e)) {
@@ -1326,6 +1406,12 @@ bool read_click(HookRuntime* rt, int32_t& x, int32_t& y, uint64_t& t) noexcept {
 void deliver(HookRuntime* rt, const FilterOutcome& o, const InputEvent& e) noexcept {
     if (o.swallow) rt->swallowed.fetch_add(1, std::memory_order_relaxed);
 
+    // Before Activate, so the log reads in the order it happened: the stuck modifier was dropped,
+    // and then the hotkey fired. A post and not a log call — logging is forbidden on this thread.
+    if (o.stale_modifiers != 0) {
+        post_to_owner(rt, HotkeyPost::StaleModifiers, static_cast<intptr_t>(o.stale_modifiers));
+    }
+
     if (o.suppress_start_menu) {
         // To our own message loop, not SendInput here. See suppress_start_menu().
         PostThreadMessageW(rt->thread_id.load(std::memory_order_relaxed), kHookMsgSuppressStart, 0, 0);
@@ -1506,6 +1592,18 @@ LRESULT CALLBACK mouse_proc(int code, WPARAM wparam, LPARAM lparam) {
     return CallNextHookEx(rt->mouse.get(), code, wparam, lparam);
 }
 
+// InputFilter's key-down probe: the system's own answer to "is this key down right now?",
+// for the stale-modifier check (InputFilter::set_key_down_probe in hotkey.h).
+//
+// GetAsyncKeyState reads the system's asynchronous key state without waiting on anything, and it
+// is called on one rare path only — the binding key pressed while the filter's table holds
+// modifiers beyond the binding's — so it costs nothing against the callback budget. Inside a
+// low-level hook the async state does not yet include the event being processed; that is the
+// binding key, which is never asked about.
+bool key_is_down_now(void* /*ctx*/, uint32_t v) {
+    return (static_cast<uint16_t>(GetAsyncKeyState(static_cast<int>(v))) & 0x8000u) != 0;
+}
+
 bool install_hooks(HookRuntime* rt) {
     return rt->kbd.install(WH_KEYBOARD_LL, keyboard_proc) &&
            rt->mouse.install(WH_MOUSE_LL, mouse_proc);
@@ -1637,6 +1735,7 @@ Status HotkeyManager::start(const HotkeySpec& spec, uintptr_t owner_window,
     rt->listener = listener;
     rt->filter.set_hotkey(spec);
     rt->filter.set_injection_mark(rt->injection_mark);
+    rt->filter.set_key_down_probe(&key_is_down_now, nullptr);
 
     // The hook procedures are plain C callbacks with no user parameter, so they find their state
     // through this single global. One HotkeyManager per process, enforced rather than assumed.
@@ -1809,6 +1908,13 @@ bool dispatch_hotkey_message(uint32_t msg, uintptr_t wparam, intptr_t lparam) {
                 "back to the application for the rest of this session — Enter will reach the "
                 "target instead of committing (docs/editing.md 10.1)",
                 static_cast<long>(lparam));
+            break;
+        case HotkeyPost::StaleModifiers:
+            KD_LOG_WARN(
+                "stale modifier dropped: %s — held in the hook's key table but not down on the "
+                "keyboard, so its key-up was lost (Remote Desktop does this); the hotkey was "
+                "checked again without it",
+                modifier_vk_names(static_cast<uint32_t>(lparam)).c_str());
             break;
         case HotkeyPost::EditingBegan: rt->listener->on_editing_began(); break;
         case HotkeyPost::PillPointer:

@@ -355,7 +355,28 @@ struct FilterOutcome {
     bool click_captured = false;  // a left click worth caching as anchor source B
     bool click_invalidated = false;  // wheel: scrolling moves the caret with no click
     bool suppress_start_menu = false;  // inject the VK_CONTROL tap before the Win key-up
+
+    // Modifiers the filter believed held, dropped from its table at this key-down because the
+    // keyboard says they are not down: their key-up never reached the hook. One bit per entry of
+    // kModifierVks (modifier_vk_bit()); zero almost always. See InputFilter::set_key_down_probe.
+    uint32_t stale_modifiers = 0;
 };
+
+// ─── Modifier keys, as a bit set ────────────────────────────────────────────────────────────
+//
+// Every key code that current_mods() counts as a modifier: the sided codes a real keystroke
+// reports and the neutral ones SendInput carries. FilterOutcome::stale_modifiers has one bit per
+// entry, in this order, so that a set of them fits in one message parameter.
+inline constexpr uint32_t kModifierVks[] = {
+    vk::kLShift, vk::kRShift, vk::kShift, vk::kLControl, vk::kRControl, vk::kControl,
+    vk::kLMenu,  vk::kRMenu,  vk::kMenu,  vk::kLWin,     vk::kRWin,
+};
+
+// The bit for `vk` in a stale_modifiers set; zero for a key that is not a modifier.
+[[nodiscard]] uint32_t modifier_vk_bit(uint32_t vk) noexcept;
+
+// "LShift, RCtrl" — the keys in a stale_modifiers set, for the log. Allocates; UI thread only.
+[[nodiscard]] std::string modifier_vk_names(uint32_t bits);
 
 // ─── The Edit post's payload ────────────────────────────────────────────────────────────────
 //
@@ -468,7 +489,30 @@ public:
     void set_review_open(bool open) noexcept;
     [[nodiscard]] bool point_in_pill(int32_t x, int32_t y) const noexcept;
 
-    // Pure decision. No allocation, no syscall, bounded work — safe to call from the hook.
+    // ── A modifier whose key-up never arrived ─────────────────────────────────────────────────
+    //
+    // The filter keeps its own table of held keys, built from the key-downs and key-ups the hook
+    // sees. Remote Desktop can swallow a modifier's key-up (diagnosed 28 October 2026: leave an
+    // RDP window with Shift or Ctrl down and the release goes to the remote session), and the
+    // table then holds that modifier for ever. Every later press of the binding looks like
+    // Shift+Win+Y, the exact-modifier rule refuses it, and the hotkey is dead until the user
+    // happens to tap the stuck modifier — while Windows itself shows nothing held.
+    //
+    // The probe answers "is this key physically down right now?" from the system's keyboard
+    // state. It is consulted at one moment only: the binding key goes down and the chord fails
+    // solely because of modifiers the table holds beyond the binding's own. Each of those is
+    // asked about; the ones the system says are up are dropped from the table, reported in
+    // FilterOutcome::stale_modifiers, and the chord is matched again. A modifier that really is
+    // held still blocks the binding — Win+Shift+Y is somebody else's shortcut.
+    //
+    // A function pointer rather than a call to Windows, so the filter stays pure and the tests
+    // can supply a keyboard. HotkeyManager installs one over GetAsyncKeyState. With no probe
+    // (the default) the table is trusted, exactly as before.
+    using KeyDownProbe = bool (*)(void* ctx, uint32_t vk);
+    void set_key_down_probe(KeyDownProbe probe, void* ctx = nullptr) noexcept;
+
+    // Pure decision. No allocation, no syscall, bounded work — safe to call from the hook. (The
+    // key-down probe above is the one exception, and only on the stale-modifier path it describes.)
     FilterOutcome on_event(const InputEvent& e);
 
     // docs/editing.md §12. With `enabled` false the filter behaves exactly as it did before the
@@ -502,6 +546,11 @@ private:
     // bound key would put kModCtrl into the current mask and never match a spec of kModNone.
     [[nodiscard]] uint32_t current_mods(uint32_t ignore_vk) const noexcept;
     [[nodiscard]] bool chord_matches(const InputEvent& e) const noexcept;
+
+    // The binding key is down and the chord failed. If it failed only because the table holds
+    // modifiers beyond the binding's, ask the probe about each of those, drop the ones that are
+    // not down, and return them as a stale_modifiers set. See set_key_down_probe().
+    uint32_t drop_stale_modifiers() noexcept;
 
     // True when `vk` is one of the modifier keys this binding uses — either side, plus the
     // neutral code SendInput produces. It is what stops the first half of the finalising chord
@@ -538,6 +587,8 @@ private:
     bool review_open_ = false;
     bool pill_dragging_ = false;  // a button-down landed in the pill and has not been released
     uintptr_t injection_mark_ = 0;
+    KeyDownProbe key_down_probe_ = nullptr;
+    void* key_down_probe_ctx_ = nullptr;
     bool session_active_ = false;
     uint64_t session_started_ms_ = 0;
     bool hotkey_chord_consumed_ = false;  // one activation per physical chord press
@@ -636,6 +687,7 @@ enum class HotkeyPost : uint32_t {
     PillPointer,     // lParam: pack_pill_post()
     FailedOpen,      // the fail-open latch tripped; lParam: how many ms behind the UI thread was
     DismissReview,   // any real input while the post-submission pill is up (overlay.h)
+    StaleModifiers,  // modifiers whose key-up was lost were dropped; lParam: a stale_modifiers set
 };
 
 
