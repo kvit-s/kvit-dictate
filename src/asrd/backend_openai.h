@@ -327,6 +327,10 @@ private:
     bool vad_says_speech(const std::vector<int16_t>& pcm);
     Status transcribe_batch(const std::vector<int16_t>& pcm, std::string& out,
                             std::vector<Segment>& segments);
+    // `why`, said as "the speech service at <url> cannot be reached (<why>)", with
+    // StatusCode::Unreachable so the session sends `service_unreachable` rather than
+    // `decode_failed`.
+    [[nodiscard]] Status unreachable(const Status& why) const;
 
     OpenAiBackendConfig cfg_;
     std::string prompt_;  // joined `start.context`; empty means the field is omitted

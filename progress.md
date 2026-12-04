@@ -712,7 +712,11 @@ Actually next:
    counts: `publish_stable_partials=False` means commit-at-the-endpoint is the permanent latency
    profile if the quality winner is a batch model, and §3b's numbers (34–55× realtime) invalidate
    the latency arithmetic the table's argument rests on.
-3. **Decide what the product does when the far end is unreachable** — half-answered, and the
+3. **~~Decide what the product does when the far end is unreachable~~ — decided 2026-12-04: no
+   fallback; the pill says *"Speech service cannot be reached (host)"*, a press retries at once,
+   and nothing needs restarting.** `docs/speech-service-down.md` has what happened before, the
+   options, and what was built. The text below is the history of the question.
+   Half-answered, and the
    remaining half is now a product decision rather than an engineering one. `windows-speech` (§3d)
    is a complete local path, so the dependency is no longer forced: plan.md §2 can be honoured by
    choosing that entry. What does *not* exist is any automatic behaviour. Selecting a model is a

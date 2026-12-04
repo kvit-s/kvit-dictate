@@ -143,6 +143,9 @@ class ErrorCode(str, Enum):
     stability_violation = "stability_violation"
     decode_failed = "decode_failed"
     audio_underrun = "audio_underrun"
+    # The Server's own speech service did not answer (§11.3). Only kvit-asrd sends it; named here
+    # so both implementations share one vocabulary.
+    service_unreachable = "service_unreachable"
     # Locally-detected only — never sent, because there is no peer to tell (§11.3, last
     # paragraph). Same spellings so a log reader learns one vocabulary.
     spawn_timeout = "spawn_timeout"
@@ -167,13 +170,16 @@ WIRE_ERROR_CODES = frozenset(
         ErrorCode.state_violation, ErrorCode.overload_audio, ErrorCode.overload_control,
         ErrorCode.model_load_failed, ErrorCode.internal_error, ErrorCode.server_busy,
         ErrorCode.model_unavailable, ErrorCode.stability_violation, ErrorCode.decode_failed,
-        ErrorCode.audio_underrun,
+        ErrorCode.audio_underrun, ErrorCode.service_unreachable,
     }
 )
 
-#: The three codes §11.3 marks `fatal: false`. Everything else defaults to fatal.
+#: The codes §11.3 marks `fatal: false`. Everything else defaults to fatal.
 NON_FATAL_ERROR_CODES = frozenset(
-    {ErrorCode.stability_violation, ErrorCode.decode_failed, ErrorCode.audio_underrun}
+    {
+        ErrorCode.stability_violation, ErrorCode.decode_failed, ErrorCode.audio_underrun,
+        ErrorCode.service_unreachable,
+    }
 )
 
 

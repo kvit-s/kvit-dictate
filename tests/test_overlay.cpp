@@ -681,3 +681,27 @@ KD_TEST(overlay, the_pill_can_be_shown_to_capture_and_hidden_again) {
     KD_CHECK_EQ(affinity_of(o), static_cast<DWORD>(WDA_EXCLUDEFROMCAPTURE));
     o.destroy();
 }
+
+// ─── The speech service not answering ──────────────────────────────────────────────────────
+//
+// docs/speech-service-down.md: the pill names the host the user typed, not the URL and not the
+// socket error, because the host is the thing they can go and look at.
+
+KD_TEST(overlay, the_unreachable_note_names_the_host_and_nothing_else) {
+    using kd::service_unreachable_note;
+    KD_CHECK_EQ(service_unreachable_note("http://strixhalo.lan:10301", false),
+                std::string("Speech service cannot be reached (strixhalo.lan:10301)"));
+    KD_CHECK_EQ(service_unreachable_note("https://api.example.com/v1/", false),
+                std::string("Speech service cannot be reached (api.example.com)"));
+    KD_CHECK_EQ(service_unreachable_note("http://10.0.0.5:8000?x=1", false),
+                std::string("Speech service cannot be reached (10.0.0.5:8000)"));
+    KD_CHECK_EQ(service_unreachable_note("", false),
+                std::string("Speech service cannot be reached"));
+}
+
+KD_TEST(overlay, the_unreachable_note_says_when_it_is_trying_again) {
+    const std::string line = kd::service_unreachable_note("http://strixhalo.lan:10301", true);
+    KD_CHECK(line.rfind("Speech service cannot be reached (strixhalo.lan:10301)", 0) == 0);
+    KD_CHECK(line.find("trying again") != std::string::npos);
+    KD_CHECK(kd::utf8::validate(line));
+}

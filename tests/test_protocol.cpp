@@ -699,6 +699,7 @@ KD_TEST(protocol, error_code_spellings_match_section_11_3) {
         {ErrorCode::stability_violation, "stability_violation"},
         {ErrorCode::decode_failed, "decode_failed"},
         {ErrorCode::audio_underrun, "audio_underrun"},
+        {ErrorCode::service_unreachable, "service_unreachable"},
         {ErrorCode::spawn_timeout, "spawn_timeout"},
         {ErrorCode::handshake_timeout, "handshake_timeout"},
         {ErrorCode::model_load_timeout, "model_load_timeout"},
@@ -718,12 +719,16 @@ KD_TEST(protocol, error_code_spellings_match_section_11_3) {
 }
 
 KD_TEST(protocol, fatal_defaults_and_the_local_only_set) {
-    // §11.1: exactly two levels, no third. Exactly three codes are non-fatal.
+    // §11.1: exactly two levels, no third. Four codes are non-fatal by default.
     KD_CHECK(kd::proto::default_fatal(ErrorCode::bad_frame));
     KD_CHECK(kd::proto::default_fatal(ErrorCode::overload_audio));
     KD_CHECK(!kd::proto::default_fatal(ErrorCode::stability_violation));
     KD_CHECK(!kd::proto::default_fatal(ErrorCode::decode_failed));
     KD_CHECK(!kd::proto::default_fatal(ErrorCode::audio_underrun));
+    // Non-fatal in a session; the Server sets `fatal:true` itself when it sends it instead of
+    // `ready`, and the receiver acts on the flag (§13).
+    KD_CHECK(!kd::proto::default_fatal(ErrorCode::service_unreachable));
+    KD_CHECK(kd::proto::is_wire_error_code(ErrorCode::service_unreachable));
 
     // §11.3's final paragraph: these are never wire messages, because there is no peer to tell.
     KD_CHECK(!kd::proto::is_wire_error_code(ErrorCode::spawn_timeout));

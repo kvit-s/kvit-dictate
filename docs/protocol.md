@@ -1172,6 +1172,7 @@ MUST NOT wait for a reply.
 | `stability_violation` | false | Client | Server violated §8.2 | Server: abort the session, emit `stopped`, keep the connection. Count against this backend's ICER. |
 | `decode_failed` | false | Server | Backend raised while decoding this session | Client: abort the session, preserve the document, surface a warning, allow a new session |
 | `audio_underrun` | false | Server | Not enough audio arrived to decode the session meaningfully | Client: abort the session, surface, allow a new session |
+| `service_unreachable` | false in a session; true instead of `ready` | Server | The Server turns audio into text with a service of its own, and that service did not answer: no connection, no reply in time, or a gateway saying the host behind it is down (HTTP 502/503/504). Sent with `fatal:false` and `session_id` when it ends a session, and with `fatal:true`, in place of `ready`, when the service is down at load. An answer the service did give (a refused key, an HTTP 500) is not this code. | Client: as `decode_failed` when non-fatal; tear down and reconnect with backoff when fatal. Either way, say in words that the speech service cannot be reached, naming its address, and do not substitute another recogniser without the user choosing it. |
 
 Locally-detected conditions that are **never** wire messages, because there is no peer to tell:
 `spawn_timeout`, `connect_timeout`, `connect_refused`, `tls_failed`, `no_server_configured`,
@@ -1353,6 +1354,13 @@ A new `proto` number is **not** required to: add an optional field that a confor
 ignores; add an error `code` (receivers already handle unknown codes by their `fatal` flag —
 see below); tighten a receiver's grapheme boundary check toward fuller UAX #29 conformance;
 change any constant in §1.1 marked as a recommendation rather than a limit.
+
+**2026-12-04, still proto 1:** the error code `service_unreachable` (§11.3), sent by kvit-asrd
+when the speech service behind it does not answer. Before it, that case went out as
+`decode_failed` in a session and as `connect_refused` — a code §11.3 lists as never sent — at
+load, so the Client could not tell "the service is down" from any other failure and said
+nothing useful. An older Client receives it as an unrecognised code and acts on `fatal`, as the
+rule below requires.
 
 Receivers MUST treat an unrecognised `error.code` as a well-formed error and act on `fatal`.
 This is the one place where forward tolerance is allowed, because the alternative — a fatal

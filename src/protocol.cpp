@@ -113,10 +113,14 @@ constexpr ErrorCodeRow kErrorCodes[] = {
     {ErrorCode::internal_error, "internal_error", true, true},
     {ErrorCode::server_busy, "server_busy", true, true},
     {ErrorCode::model_unavailable, "model_unavailable", true, true},
-    // The three non-fatal codes. §11.1 REQUIRES session_id on each of them.
+    // The non-fatal codes. §11.1 REQUIRES session_id on each of them when sent non-fatal.
     {ErrorCode::stability_violation, "stability_violation", true, false},
     {ErrorCode::decode_failed, "decode_failed", true, false},
     {ErrorCode::audio_underrun, "audio_underrun", true, false},
+    // Non-fatal by default because it is session-scoped once `ready` has gone out. A Server that
+    // cannot reach its service at load sends it with `fatal:true` instead of `ready`, and the
+    // receiver acts on the flag it got (§13), not on this column.
+    {ErrorCode::service_unreachable, "service_unreachable", true, false},
     // Locally-detected only: there is no peer to tell, because the peer is what failed. Same
     // spellings so a log reader learns one vocabulary (§11.3, final paragraph).
     {ErrorCode::spawn_timeout, "spawn_timeout", false, true},

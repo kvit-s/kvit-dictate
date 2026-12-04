@@ -161,11 +161,27 @@ Two things can fail, and the message says which:
 | Message | What it means |
 |---|---|
 | `Could not start the translator.` | `kvit-asrd.exe` is not beside `kvit-dictate.exe`. The message names the absolute path it looked at. Reinstall. |
-| `The translator started but did not become ready` | The translator is fine and your speech service is not: it could not open a TCP connection to the address you gave. Wrong host, wrong port, machine off, or a firewall. The translator's own diagnostics are in this app's log, on lines prefixed `asrd:`. |
+| `The translator started but did not become ready` | The translator is fine and your speech service is not. The line above it says which: *the speech service at … cannot be reached (host:port refused the connection)* means the machine answered and nothing listens on that port; *… did not answer within 10000 ms* means the machine is off, the address is wrong, or a firewall drops the connection. The translator's own diagnostics are in this app's log, on lines prefixed `asrd:`. |
 
 The port the translator is listening on is in the log too, on the `kvit-asrd pid … started; it
 will listen on ws://127.0.0.1:…` line. It is a fresh port each run — the client picks one so that two clients
 cannot collide.
+
+### If the speech service goes away while you work
+
+kvit-dictate does not switch to **This PC** by itself: a different model, chosen without asking,
+is a different kind of wrong. It stops, says so, and tries the service again the next time you
+ask. Nothing needs restarting.
+
+| When | What you see | What happens to your words |
+|---|---|---|
+| You press Win+Y and the service is down | The pill says *Speech service cannot be reached (your-gpu-box.lan:10301) — trying again…* while it checks, then *Speech service cannot be reached (…)* for ten seconds. The microphone is not opened. If the service is back, dictation simply starts. | Nothing was recorded, because nothing was listening. |
+| The service goes away in the middle of a dictation | The dictation ends a few seconds later, and the pill says *Speech service cannot be reached (…)* for ten seconds instead of disappearing. | Everything transcribed before that is typed into the document as usual. The sentence you were saying when it went is not — unless live preview had already shown its words in the pill, in which case those are kept. With the dictation corpus on, the whole recording is kept, with an `error` line in its `events.jsonl`, so it can be transcribed again later. |
+| Afterwards | The tray icon stays red, and its tooltip says *Speech service cannot be reached (…)* until the next dictation starts. When the app was connecting rather than dictating, it also says *retrying in N s* and tries again by itself, after 1, 2, 4 … up to 30 seconds. | — |
+
+"Cannot be reached" covers no connection, no answer within the time limit, and a gateway saying
+the machine behind it is down (HTTP 502, 503 or 504). An answer the service does give — a refused
+API key, an HTTP 500 — is reported as that, in its own words, and is not called unreachable.
 
 ---
 

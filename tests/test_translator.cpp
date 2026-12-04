@@ -31,6 +31,7 @@
 #include "util/utf8.h"
 
 #include <atomic>
+#include <chrono>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -68,11 +69,12 @@ public:
         WSACleanup();
     }
 
-    bool start() {
+    bool start(uint16_t port = 0) {
         listen_ = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
         if (listen_ == INVALID_SOCKET) return false;
         sockaddr_in addr{};
         addr.sin_family = AF_INET;
+        addr.sin_port = htons(port);
         ::inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
         if (::bind(listen_, reinterpret_cast<sockaddr*>(&addr), sizeof addr) != 0) return false;
         if (::listen(listen_, 8) != 0) return false;
@@ -338,6 +340,56 @@ KD_TEST(translator, the_client_chooses_a_free_loopback_port) {
 }
 
 // ─── The whole spawn, when a speech service is named ────────────────────────────────────────
+
+KD_TEST(translator, a_service_on_a_closed_port_is_refused_until_it_listens_without_a_relaunch) {
+    // The app's own path with a throwaway address: a real kvit-asrd, launched from the same
+    // TranslatorSpec the settings produce, pointed at a loopback port nothing listens on. Every
+    // connection is refused in words instead of earning `ready`; the child stays up; and the
+    // first connection after something starts listening on that port is ready, from the same
+    // child. That is what the app's reconnect relies on (docs/speech-service-down.md).
+    if (!kd::Translator::image_path()) {
+        KD_INFO("skipped: kvit-asrd.exe is not beside kd_tests.exe");
+        KD_CHECK(true);
+        return;
+    }
+    const kd::Result<uint16_t> closed = kd::pick_loopback_port();
+    KD_REQUIRE(closed.is_ok());
+    const std::string service_url = "http://127.0.0.1:" + std::to_string(*closed);
+
+    kd::Translator translator;
+    kd::TranslatorSpec spec;
+    spec.service_url = service_url;
+    spec.model = "stub-model";
+    const kd::Result<std::string> started = translator.start(spec);
+    KD_REQUIRE(started.is_ok());
+    const uint32_t pid = translator.pid();
+
+    kd::ServerEndpoint ep;
+    ep.url = kd::utf8::to_utf16_or_empty(*started);
+    ep.model = "stub-model";
+    ep.refused_retry_ms = kd::kTranslatorListenWaitMs;
+    for (int attempt = 1; attempt <= 2; ++attempt) {
+        const auto t0 = std::chrono::steady_clock::now();
+        const kd::Result<kd::ServerProbe> probe = kd::probe_server(ep, 30000);
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now() - t0)
+                            .count();
+        KD_REQUIRE(!probe);
+        KD_INFO("connection " + std::to_string(attempt) + " refused after " + std::to_string(ms) +
+                " ms: " + probe.status().message());
+        KD_CHECK(probe.status().message().find("the speech service at " + service_url +
+                                               " cannot be reached") != std::string::npos);
+        // Known at once: a refused port used to cost the whole 10 s probe timeout, every time.
+        KD_CHECK_LT(ms, 5000);
+        KD_CHECK(translator.running());
+    }
+
+    RecordingService service(200, R"({"text":"back"})");
+    KD_REQUIRE(service.start(*closed));
+    const kd::Result<kd::ServerProbe> probe = kd::probe_server(ep, 30000);
+    if (!probe) KD_FAIL("the translator did not become ready: " + probe.status().message());
+    KD_CHECK_EQ(translator.pid(), pid);  // the same child: no restart was needed
+}
 
 KD_TEST(translator, launches_and_supervises_a_real_child_when_a_service_is_named) {
     // openai-translator.md §7's T3 gate is "install from the installer, type an address, press

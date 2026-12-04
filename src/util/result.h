@@ -52,6 +52,11 @@ enum class StatusCode : uint8_t {
     Unsupported,      // a declared, deliberate "we do not do this" (e.g. elevated targets)
     Internal,         // a bug in this program; the message names the invariant that broke
     OsError,          // a Win32 call failed; `os_error` carries the GetLastError() value
+    // A remote host that did not answer: no connection, no reply in time, or a gateway saying
+    // the host behind it is down (HTTP 502/503/504). Kept apart from Unavailable because "the
+    // speech service cannot be reached" is something the user can act on, and an answer the
+    // service did give (a refused key, a 500) is a different thing to tell them.
+    Unreachable,
 };
 
 // Inline for the same reason Status::to_string() is: this header has no .cpp, so a declaration
@@ -70,6 +75,7 @@ inline const char* to_string(StatusCode c) noexcept {
         case StatusCode::Malformed:        return "Malformed";
         case StatusCode::Unsupported:      return "Unsupported";
         case StatusCode::Internal:         return "Internal";
+        case StatusCode::Unreachable:      return "Unreachable";
         case StatusCode::OsError:          return "OsError";
     }
     return "Unknown";

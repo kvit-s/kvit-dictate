@@ -122,6 +122,9 @@ enum class ErrorCode : uint8_t {
     stability_violation,
     decode_failed,
     audio_underrun,
+    // The Server's own speech service did not answer (docs/protocol.md §11.3). Non-fatal in a
+    // session; sent with `fatal:true` instead of `ready` when the service is down at load.
+    service_unreachable,
     // Locally-detected only — never sent, because there is no peer to tell (§11.3, final
     // paragraph). They use the same spellings so a log reader learns one vocabulary.
     spawn_timeout,

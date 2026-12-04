@@ -77,12 +77,14 @@ public:
         WSACleanup();
     }
 
-    bool start() {
+    // `port` 0 is ephemeral, so two tests can run back to back. A port is given only to bring a
+    // stopped service back where the translator already expects it.
+    bool start(uint16_t port = 0) {
         listen_ = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
         if (listen_ == INVALID_SOCKET) return false;
         sockaddr_in addr{};
         addr.sin_family = AF_INET;
-        addr.sin_port = 0;  // ephemeral: two tests must be able to run back to back
+        addr.sin_port = htons(port);
         ::inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
         if (::bind(listen_, reinterpret_cast<sockaddr*>(&addr), sizeof addr) != 0) return false;
         if (::listen(listen_, 8) != 0) return false;
@@ -677,19 +679,29 @@ KD_TEST(asrd_session, a_down_speech_host_fails_before_ready) {
     TranslatorConfig cfg;
     cfg.service = url;
     cfg.model = "stub-model";
-    cfg.http_timeout_ms = 3000;
+    cfg.http_timeout_ms = 6000;  // the probe's budget; a refusal must not need it
     TranslatorHarness harness(cfg);
     KD_REQUIRE(harness.start());
 
     Observed seen;
     kd::IpcClient client;
+    const auto t0 = std::chrono::steady_clock::now();
     KD_REQUIRE(attach(client, seen, harness.url()));
 
     KD_REQUIRE(seen.wait_for([&] { return seen.dead || seen.errors > 0; }));
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now() - t0)
+                        .count();
     const auto errors = seen.of<kd::proto::ErrorMsg>();
     KD_REQUIRE_GT(errors.size(), size_t{0});
-    KD_CHECK(errors[0].code == kd::proto::ErrorCode::connect_refused);
+    KD_CHECK(errors[0].code == kd::proto::ErrorCode::service_unreachable);
     KD_CHECK(errors[0].fatal);
+    KD_CHECK(errors[0].msg.find("cannot be reached") != std::string::npos);
+    // A refused port is known in about two seconds — Windows retries a refused SYN twice. It
+    // used to take the whole probe budget, because Windows reports a failed connect in
+    // select()'s exception set, which went unread.
+    KD_INFO("refused after " + std::to_string(ms) + " ms: " + errors[0].msg);
+    KD_CHECK_LT(ms, 4500);
     // The message names the address, because the fix is a settings change and the user needs to
     // see which address was tried.
     KD_CHECK(errors[0].msg.find("127.0.0.1") != std::string::npos);
@@ -697,6 +709,121 @@ KD_TEST(asrd_session, a_down_speech_host_fails_before_ready) {
         std::lock_guard<std::mutex> lock(seen.m);
         KD_CHECK(!seen.ready);  // `ready` is earned, and it was not earned
     }
+    client.stop();
+}
+
+KD_TEST(asrd_session, a_gateway_saying_the_service_is_down_is_service_unreachable) {
+    // A 503 from a proxy is the host behind it not being there, which for the user is the same
+    // as no answer. A 500 is the service answering that it broke, and stays `decode_failed`
+    // (a_500_on_transcription_is_decode_failed_and_keeps_the_connection).
+    StubSpeechService stub;
+    KD_REQUIRE(stub.start());
+    stub.set_transcribe({503, R"({"detail":"upstream is down"})"});
+
+    TranslatorHarness harness(config_for(stub));
+    KD_REQUIRE(harness.start());
+
+    Observed seen;
+    KD_REQUIRE(run_session(harness, seen, one_utterance()));
+
+    const auto errors = seen.of<kd::proto::ErrorMsg>();
+    KD_REQUIRE_EQ(errors.size(), size_t{1});
+    KD_CHECK(errors[0].code == kd::proto::ErrorCode::service_unreachable);
+    KD_CHECK(!errors[0].fatal);
+    KD_CHECK(errors[0].msg.find("HTTP 503") != std::string::npos);
+    // The session is closed with `stopped(error)`. run_session's own `stop` is answered with a
+    // `stopped` of its own (§6.1, idempotent), and that one can overtake it: fail_session marks
+    // the session ended before it sends the pair. So the check is that one of them says "error".
+    bool closed_with_error = false;
+    for (const kd::proto::StoppedMsg& m : seen.of<kd::proto::StoppedMsg>()) {
+        closed_with_error = closed_with_error || m.reason.value_or("") == "error";
+    }
+    KD_CHECK(closed_with_error);
+}
+
+KD_TEST(asrd_session, a_service_that_dies_mid_session_ends_it_and_the_next_one_works_when_it_returns) {
+    // The outage a user actually has: the connection earned `ready` long ago, and the speech
+    // host goes away between two utterances of one session. What the Client gets is the first
+    // utterance's `final`, then a non-fatal `decode_failed` and `stopped(error)` for the second;
+    // the connection survives, and once the host is back the next session on that same
+    // connection is transcribed again. No relaunch, no reconnect.
+    StubSpeechService stub;
+    KD_REQUIRE(stub.start());
+    const uint16_t service_port = stub.port();
+    stub.set_transcribe({200, R"({"text":"before the outage"})"});
+
+    TranslatorHarness harness(config_for(stub));
+    KD_REQUIRE(harness.start());
+
+    Observed seen;
+    kd::IpcClient client;
+    KD_REQUIRE(attach(client, seen, harness.url()));
+    KD_REQUIRE(seen.wait_for([&] { return seen.ready || seen.dead || seen.disconnected; }));
+    KD_REQUIRE(seen.ready);
+
+    const auto send_pcm = [&client](const std::vector<int16_t>& pcm) {
+        for (size_t at = 0; at < pcm.size(); at += 320) {
+            if (!client.send_audio(pcm.data() + at, (std::min)(size_t{320}, pcm.size() - at)).ok()) {
+                return false;
+            }
+            if ((at / 320) % 25 == 24 && !client.flush_audio(5000).ok()) return false;
+        }
+        return client.flush_audio(5000).ok();
+    };
+
+    kd::proto::StartMsg start;
+    start.session_id = "s1";
+    KD_REQUIRE(client.send_control(kd::proto::Message::of(start)).ok());
+    KD_REQUIRE(send_pcm(one_utterance(700, 1200)));
+    KD_REQUIRE(seen.wait_for([&] { return seen.finals > 0 || seen.errors > 0; }));
+    KD_REQUIRE_EQ(seen.finals, size_t{1});
+
+    stub.stop();  // the host goes away; the translator does not know yet
+    const auto failed_at = std::chrono::steady_clock::now();
+    KD_REQUIRE(send_pcm(one_utterance(700, 1200)));
+    KD_REQUIRE(seen.wait_for([&] { return seen.stopped; }));
+    const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - failed_at);
+    KD_INFO("the session ended " + std::to_string(took.count()) +
+            " ms after the second utterance's audio started");
+
+    const auto errors = seen.of<kd::proto::ErrorMsg>();
+    KD_REQUIRE_EQ(errors.size(), size_t{1});
+    KD_CHECK(errors[0].code == kd::proto::ErrorCode::service_unreachable);
+    KD_CHECK(!errors[0].fatal);
+    KD_CHECK_EQ(errors[0].session_id.value_or(""), std::string("s1"));
+    // In words, naming the address the user typed: this sentence is what the pill shows.
+    KD_CHECK(errors[0].msg.find("the speech service at " + stub.base_url() + " cannot be reached") ==
+             0);
+    KD_INFO("the error the Client gets: " + errors[0].msg);
+    const auto stopped = seen.of<kd::proto::StoppedMsg>();
+    KD_REQUIRE_EQ(stopped.size(), size_t{1});
+    KD_CHECK_EQ(stopped[0].reason.value_or(""), std::string("error"));
+    KD_CHECK_EQ(seen.of<kd::proto::FinalMsg>().size(), size_t{1});  // the first utterance only
+    {
+        std::lock_guard<std::mutex> lock(seen.m);
+        KD_CHECK(!seen.dead);
+        KD_CHECK(!seen.disconnected);
+        seen.stopped = false;
+    }
+
+    // The host comes back on the same address, and the next session simply works.
+    KD_REQUIRE(stub.start(service_port));
+    stub.set_transcribe({200, R"({"text":"after the outage"})"});
+    start.session_id = "s2";
+    KD_REQUIRE(client.send_control(kd::proto::Message::of(start)).ok());
+    KD_REQUIRE(send_pcm(one_utterance(700, 1200)));
+    KD_REQUIRE(seen.wait_for([&] { return seen.finals > 1 || seen.errors > 1; }));
+    kd::proto::StopMsg stop;
+    stop.session_id = "s2";
+    KD_REQUIRE(client.send_control(kd::proto::Message::of(stop)).ok());
+    KD_REQUIRE(seen.wait_for([&] { return seen.stopped; }));
+
+    const auto finals = seen.of<kd::proto::FinalMsg>();
+    KD_REQUIRE_EQ(finals.size(), size_t{2});
+    KD_CHECK_EQ(finals[1].session_id, std::string("s2"));
+    KD_CHECK_EQ(finals[1].text, std::string("after the outage"));
+    KD_CHECK_EQ(harness.served(), 0);  // still the first connection
     client.stop();
 }
 
@@ -882,10 +1009,14 @@ KD_TEST(asrd_session, a_json_body_without_a_text_field_is_decode_failed) {
     KD_CHECK(errors[0].msg.find("text") != std::string::npos);
 }
 
-KD_TEST(asrd_session, a_timeout_is_decode_failed_and_bounded) {
+KD_TEST(asrd_session, a_timeout_is_service_unreachable_and_bounded) {
     // The per-operation WinHTTP timeout is bounded again by hand between operations, so a
     // service that stalls at every step cannot take four times the configured budget. Asserted
     // as wall-clock, because that bound is what stops a `stop` sitting on a 30 s HTTP timeout.
+    //
+    // `service_unreachable` rather than `decode_failed`: a service that never answers is, for
+    // the user, one that cannot be reached, and a machine that is switched off looks exactly
+    // like this to WinHTTP.
     StubSpeechService stub;
     KD_REQUIRE(stub.start());
     stub.set_transcribe({200, R"({"text":"too late"})", "application/json", 0, /*hang_up=*/true});
@@ -902,7 +1033,7 @@ KD_TEST(asrd_session, a_timeout_is_decode_failed_and_bounded) {
 
     const auto errors = seen.of<kd::proto::ErrorMsg>();
     KD_REQUIRE_GT(errors.size(), size_t{0});
-    KD_CHECK(errors[0].code == kd::proto::ErrorCode::decode_failed);
+    KD_CHECK(errors[0].code == kd::proto::ErrorCode::service_unreachable);
     KD_CHECK(!errors[0].fatal);
     KD_INFO("session took " + std::to_string(elapsed) + " ms with a 2000 ms HTTP budget");
 }
@@ -954,9 +1085,11 @@ KD_TEST(asrd_session, an_answer_later_than_the_budget_still_times_out_in_it) {
     KD_REQUIRE(run_session(harness, seen, one_utterance(), false, /*settle_ms=*/8000));
     const auto errors = seen.of<kd::proto::ErrorMsg>();
     KD_REQUIRE_GT(errors.size(), size_t{0});
-    KD_CHECK(errors[0].code == kd::proto::ErrorCode::decode_failed);
-    // In words, not "WinHttpReceiveResponse failed", which is what the log said the first time.
-    KD_CHECK(errors[0].msg.find("did not answer within 1000 ms") != std::string::npos);
+    KD_CHECK(errors[0].code == kd::proto::ErrorCode::service_unreachable);
+    // In words, not "WinHttpReceiveResponse failed", which is what the log said the first time,
+    // and naming the address.
+    KD_CHECK(errors[0].msg.find("the speech service at " + stub.base_url() +
+                                " did not answer within 1000 ms") != std::string::npos);
 
     // And the bound itself, on one request rather than a whole session's wall clock — against a
     // fresh stub, because this one serves one request at a time and is still asleep on the
@@ -1540,6 +1673,158 @@ KD_TEST(asrd_session, a_failed_flush_closes_the_utterance_with_the_last_partial)
     // to make the Client empty a whole session's buffer into the document mid-sentence.
     KD_CHECK_EQ(seen.of<kd::proto::ErrorMsg>().size(), size_t{0});
     KD_CHECK_GT(stub.transcribe_requests(), 1);
+}
+
+// ─── The failure count belongs to one session ───────────────────────────────────────────────
+//
+// Driven through `SessionServer` with a recogniser that fails on cue, because how many requests
+// a real service sees depends on how hops coalesce against a request in flight, and this rule is
+// about counting.
+
+namespace {
+
+// Answers the first request of a session when asked to, so a partial is on screen and a failed
+// flush is survivable, and fails every other request as a service that cannot be reached would.
+class FailingAfterOneBackend final : public Backend {
+public:
+    void begin_session(bool answer_first) {
+        std::lock_guard<std::mutex> lock(m_);
+        answer_next_ = answer_first;
+        hop_failures_ = 0;
+        flush_failures_ = 0;
+    }
+    // Failures as the session counts them: one per failed hop, and one per failed flush however
+    // many attempts the flush made (kFlushAttempts, session_server.cpp).
+    int failures() const {
+        std::lock_guard<std::mutex> lock(m_);
+        return hop_failures_ + (flush_failures_ + 2) / 3;
+    }
+
+    kd::Status load() override { return kd::Status::success(); }
+    void reset() override {
+        std::lock_guard<std::mutex> lock(m_);
+        since_hop_ = 0;
+    }
+    void set_context(const std::vector<std::string>&) override {}
+    const std::string& context_prompt() const noexcept override { return prompt_; }
+    bool feed(const int16_t*, size_t count) override {
+        std::lock_guard<std::mutex> lock(m_);
+        since_hop_ += count;
+        if (since_hop_ < 8000) return false;  // a hop per half second, as live preview asks
+        since_hop_ = 0;
+        return true;
+    }
+    kd::Status transcribe(bool force, Transcription& out) override {
+        std::lock_guard<std::mutex> lock(m_);
+        if (answer_next_) {
+            answer_next_ = false;
+            out.text = "some words";
+            out.have_text = true;
+            return kd::Status::success();
+        }
+        ++(force ? flush_failures_ : hop_failures_);
+        return kd::Status{kd::StatusCode::Unreachable,
+                      "the speech service at http://127.0.0.1:1 cannot be reached (test)"};
+    }
+    void cancel() override {}
+    void reset_cancel() override {}
+    void retain_tail(size_t) override {}
+    void set_capture_window(bool) override {}
+    const std::vector<int16_t>& last_window() const noexcept override { return window_; }
+
+private:
+    mutable std::mutex m_;
+    bool answer_next_ = true;
+    int hop_failures_ = 0;
+    int flush_failures_ = 0;
+    size_t since_hop_ = 0;
+    std::string prompt_;
+    std::vector<int16_t> window_;
+};
+
+class CollectingSink final : public MessageSink {
+public:
+    bool send(const kd::proto::Message& m) override {
+        std::lock_guard<std::mutex> lock(m_);
+        messages_.push_back(m);
+        cv_.notify_all();
+        return true;
+    }
+    template <typename T>
+    size_t count() {
+        std::lock_guard<std::mutex> lock(m_);
+        size_t n = 0;
+        for (const kd::proto::Message& m : messages_) n += m.get_if<T>() != nullptr ? 1 : 0;
+        return n;
+    }
+    bool wait_for_stopped(size_t n) {
+        std::unique_lock<std::mutex> lock(m_);
+        return cv_.wait_for(lock, std::chrono::seconds(15), [&] {
+            size_t got = 0;
+            for (const kd::proto::Message& m : messages_) {
+                got += m.get_if<kd::proto::StoppedMsg>() != nullptr ? 1 : 0;
+            }
+            return got >= n;
+        });
+    }
+
+private:
+    std::mutex m_;
+    std::condition_variable cv_;
+    std::vector<kd::proto::Message> messages_;
+};
+
+}  // namespace
+
+KD_TEST(asrd_session, the_failure_count_starts_again_with_each_session) {
+    // The 2026-11-03 outage, in order: a session that saw words and then failures, stopped by
+    // the user; then a session in which the service never answered at all. The second may run
+    // to its own eight failed hops before it ends. It used to inherit the first one's count and
+    // end after two.
+    FailingAfterOneBackend backend;
+    CollectingSink sink;
+    SessionServerConfig cfg;
+    cfg.vad.endpoint_silence_ms = 400;
+    cfg.stability.hold_ms_t = 0;
+    cfg.emit_partials = true;
+    cfg.publish_stable_partials = false;
+    SessionServer server(backend, cfg, sink);
+
+    // Fed a tenth of a second at a time with a pause, so each hop is its own request rather than
+    // several folded into one, and the count is the count of hops.
+    const auto talk = [&server](const std::vector<int16_t>& pcm) {
+        for (size_t at = 0; at < pcm.size(); at += 1600) {
+            server.on_audio(pcm.data() + at, (std::min)(size_t{1600}, pcm.size() - at));
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        }
+    };
+
+    backend.begin_session(/*answer_first=*/true);
+    kd::proto::StartMsg start;
+    start.session_id = "s1";
+    KD_REQUIRE(server.on_start(start));
+    talk(one_utterance(2500, 1200));
+    kd::proto::StopMsg stop;
+    stop.session_id = "s1";
+    KD_REQUIRE(server.on_stop(stop));
+    KD_REQUIRE(sink.wait_for_stopped(1));
+    const int first = backend.failures();
+    KD_INFO("session 1: " + std::to_string(first) + " failures counted, then stopped by the user");
+    KD_REQUIRE_GT(first, 2);  // enough left over to have ended the next session early
+    KD_REQUIRE_LT(first, 8);
+    KD_REQUIRE_EQ(sink.count<kd::proto::ErrorMsg>(), size_t{0});
+
+    backend.begin_session(/*answer_first=*/false);
+    start.session_id = "s2";
+    KD_REQUIRE(server.on_start(start));
+    talk(one_utterance(6000, 0));  // twelve hops' worth, and no endpoint before them
+    KD_REQUIRE(sink.wait_for_stopped(2));
+    server.close();
+
+    const int second = backend.failures();
+    KD_INFO("session 2: ended after " + std::to_string(second) + " failures");
+    KD_CHECK_EQ(second, 8);
+    KD_CHECK_EQ(sink.count<kd::proto::ErrorMsg>(), size_t{1});
 }
 
 // ─── keeps_published_words: which revisions are worth recording ─────────────────────────────

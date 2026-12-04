@@ -148,7 +148,9 @@ somewhere else still ends it.
 | What you see | What it means |
 |---|---|
 | Tray says *no server configured* | Settings → Speech. Nothing works until this is set. |
-| Tray says *the server is not answering; retrying in N s* | The server box is off, or the address changed. It keeps trying, backing off; it does not hammer. |
+| Pill says *Speech service cannot be reached (your-gpu-box.lan:10301)* | Your speech service did not answer: the machine is off, the service stopped, or the address changed. What was transcribed before it went has been typed; the words you were saying when it went have not, and with the corpus on their audio is kept. There is nothing to restart — the next Win+Y tries again — and kvit-dictate does not switch to **This PC** on its own. [`docs/setup.md`](docs/setup.md) §1 has the details. |
+| Tray says *Speech service cannot be reached (…); retrying in N s* | The same, found while connecting. It retries by itself, waiting 1, 2, 4 … up to 30 s between attempts, and Win+Y retries at once: if the service is back, dictation starts. |
+| Tray says *the server is not answering; retrying in N s* | The translator itself stopped answering. It is restarted and retried the same way; the log says why. |
 | **Test** says `connect_timeout` | Nothing answered: wrong address, machine off, or a firewall. |
 | **Test** says `connect_refused` | Something answered and said no: the server is not running, or not on that port. |
 | **Test** says *answered HTTP 200 instead of upgrading* | The URL points at an HTTP API, not the WebSocket endpoint. |

@@ -251,7 +251,11 @@ int serve_connection(WsConnection& conn, const TranslatorConfig& cfg) {
 
     const ULONGLONG load_started = GetTickCount64();
     if (const Status st = backend->load(); !st.ok()) {
-        send_error(load_error, true, st.message(), nullptr);
+        // A service that did not answer gets its own code, so the client can say "cannot be
+        // reached" and retry, rather than a generic refusal (docs/protocol.md §11.3).
+        send_error(st.code() == StatusCode::Unreachable ? proto::ErrorCode::service_unreachable
+                                                        : load_error,
+                   true, st.message(), nullptr);
         KD_LOG_ERROR("load failed: %s", st.to_string().c_str());
         return kExitProtocolError;
     }

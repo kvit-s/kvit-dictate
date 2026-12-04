@@ -49,6 +49,11 @@ std::string squash_ws(const std::string& s) {
     return out;
 }
 
+// A proxy or gateway saying the machine behind it is not there: the same thing, for the user,
+// as no answer at all. A 500 is the service itself answering that it broke, and stays an error
+// of its own.
+bool is_gateway_down(int status) { return status == 502 || status == 503 || status == 504; }
+
 std::string strip(const std::string& s) {
     size_t begin = 0;
     while (begin < s.size() && std::isspace(static_cast<unsigned char>(s[begin])) != 0) ++begin;
@@ -130,6 +135,23 @@ OpenAiBackend::OpenAiBackend(OpenAiBackendConfig cfg)
 
 OpenAiBackend::~OpenAiBackend() { http_.cancel(); }
 
+// One sentence for every way the service can fail to answer, naming the address the user typed,
+// so the pill, the tray and the Test button all say the same thing (docs/speech-service-down.md).
+Status OpenAiBackend::unreachable(const Status& why) const {
+    // The HTTP client already says "the speech service did not answer within N ms"; that only
+    // needs the address, not a second clause around it.
+    static constexpr std::string_view kSaid = "the speech service ";
+    const std::string& m = why.message();
+    if (m.rfind(kSaid, 0) == 0) {
+        return Status{StatusCode::Unreachable,
+                      "the speech service at " + cfg_.base_url + " " + m.substr(kSaid.size()),
+                      why.os_error()};
+    }
+    return Status{StatusCode::Unreachable,
+                  "the speech service at " + cfg_.base_url + " cannot be reached (" + m + ")",
+                  why.os_error()};
+}
+
 Status OpenAiBackend::load() {
     if (transcribe_url_.host.empty()) {
         return Status{StatusCode::InvalidArgument, "--service is not a usable URL: " +
@@ -137,14 +159,7 @@ Status OpenAiBackend::load() {
     }
     const Status st = HttpClient::probe_tcp(transcribe_url_.host, transcribe_url_.port,
                                             std::min<uint32_t>(cfg_.timeout_ms, 10000));
-    if (!st.ok()) {
-        return Status{StatusCode::Unavailable,
-                      "cannot reach the transcription endpoint at " + cfg_.base_url +
-                          " (" + st.message() +
-                          "). This translator needs that host to be up; there is no local "
-                          "fallback.",
-                      st.os_error()};
-    }
+    if (!st.ok()) return unreachable(st);
     if (!cfg_.api_key.empty()) {
         // See the header: a form with no file, so the service can refuse the key without any
         // model being asked anything.
@@ -153,11 +168,9 @@ Status OpenAiBackend::load() {
             encode_multipart({{"model", cfg_.model}}, {}, {}, {}, {}, content_type);
         const Result<HttpResponse> r = http_.post(transcribe_url_, content_type, body,
                                                   std::min<uint32_t>(cfg_.timeout_ms, 10000));
-        if (!r) {
-            return Status{StatusCode::Unavailable,
-                          "cannot reach the transcription endpoint at " + cfg_.base_url + " (" +
-                              r.status().message() + ")",
-                          r.status().os_error()};
+        if (!r) return unreachable(r.status());
+        if (is_gateway_down(r->status)) {
+            return unreachable(Status{StatusCode::Unavailable, "HTTP " + std::to_string(r->status)});
         }
         if (r->status == 401 || r->status == 403) {
             return Status{StatusCode::Unavailable,
@@ -276,7 +289,16 @@ Status OpenAiBackend::transcribe_batch(const std::vector<int16_t>& pcm, std::str
     ++requests_;
     const Result<HttpResponse> r = http_.post(transcribe_url_, content_type, body,
                                               cfg_.timeout_ms);
-    if (!r) return r.status();
+    if (!r) {
+        // A `cancel` closes the request handle, and that is not the service's doing.
+        if (http_.cancelled()) return r.status();
+        return unreachable(r.status());
+    }
+    if (is_gateway_down(r->status)) {
+        return unreachable(Status{StatusCode::Unavailable,
+                                  "HTTP " + std::to_string(r->status) + ": " +
+                                      r->body.substr(0, 200)});
+    }
     if (r->status == 401 || r->status == 403) {
         // Said in words, because "HTTP 401" is a support question and "the key" is a settings
         // change. `load` checked the key once; this is the key being revoked, or running out of

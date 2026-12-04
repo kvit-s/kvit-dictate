@@ -648,6 +648,25 @@ std::string state_note(OverlayMode mode, OverlayState state, bool has_text) {
     return state_label(state);
 }
 
+std::string service_unreachable_note(std::string_view service_url, bool retrying) {
+    std::string_view host = service_url;
+    for (const std::string_view scheme : {std::string_view("http://"), std::string_view("https://")}) {
+        if (host.size() >= scheme.size() && host.substr(0, scheme.size()) == scheme) {
+            host.remove_prefix(scheme.size());
+            break;
+        }
+    }
+    host = host.substr(0, host.find_first_of("/?#"));
+    std::string line = "Speech service cannot be reached";
+    if (!host.empty()) {
+        line += " (";
+        line += host;
+        line += ")";
+    }
+    if (retrying) line += " \xE2\x80\x94 trying again\xE2\x80\xA6";  // U+2014, U+2026
+    return line;
+}
+
 const char* to_string(OverlayState s) noexcept {
     switch (s) {
         case OverlayState::Idle: return "Idle";

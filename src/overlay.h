@@ -464,6 +464,15 @@ private:
 // and Speaking are named until the first words arrive and then give way to them.
 [[nodiscard]] std::string state_note(OverlayMode mode, OverlayState state, bool has_text);
 
+// ─── The speech service not answering, in words ─────────────────────────────────────────────
+//
+// The one line the pill shows when the speech service cannot be reached
+// (docs/speech-service-down.md): "Speech service cannot be reached (strixhalo.lan:10301)", with
+// " — trying again…" while a retry the user asked for by pressing the hotkey is under
+// way. `service_url` is the address from Settings; the scheme and any path are left out, because
+// the host is what the user recognises and what they would go and look at.
+[[nodiscard]] std::string service_unreachable_note(std::string_view service_url, bool retrying);
+
 // ─── Pure layout helper ─────────────────────────────────────────────────────────────────────
 //
 // Given an anchor, a measured text size and the work area of the monitor the anchor is on,

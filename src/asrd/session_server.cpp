@@ -176,6 +176,11 @@ bool SessionServer::on_start(const proto::StartMsg& m) {
         pending_hop_ = false;
         pending_finalize_ = false;
         pending_stop_ = false;
+        // Each session gets its own eight. The worker is idle here (wait_for_idle above), so
+        // nothing is counting while this is reset. Carried over, a session after an outage
+        // started part-way to the limit: on 2026-11-03 the next one's first failure was
+        // counted as the sixth, and it ended after 5.5 s.
+        decode_failures_ = 0;
     }
     // `context` goes to the backend as the endpoint's `prompt` field, which is what
     // context_supported = true in `ready` now promises. Until 2026-09-20 this was accepted and
@@ -796,7 +801,12 @@ void SessionServer::worker() {
                     fallback = last_text_;
                 }
                 if (on_decode_failure(finalize, published, st)) {
-                    fail_session(proto::ErrorCode::decode_failed, st.message());
+                    // The service not answering is said as such, so the Client can tell the
+                    // user to look at the service rather than at their words.
+                    fail_session(st.code() == StatusCode::Unreachable
+                                     ? proto::ErrorCode::service_unreachable
+                                     : proto::ErrorCode::decode_failed,
+                                 st.message());
                 } else if (finalize) {
                     // The utterance still owes the Client exactly one `final` (§6.2), because a
                     // `partial` went out under this id — that is what `published` said. The last

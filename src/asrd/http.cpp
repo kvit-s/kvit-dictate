@@ -267,19 +267,32 @@ Status HttpClient::probe_tcp(const std::string& host, uint16_t port, uint32_t ti
         ::ioctlsocket(fd, FIONBIO, &nonblocking);
         const int rc = ::connect(fd, ai->ai_addr, static_cast<int>(ai->ai_addrlen));
         bool ok = rc == 0;
-        if (!ok && WSAGetLastError() == WSAEWOULDBLOCK) {
+        int err = ok ? 0 : WSAGetLastError();
+        if (!ok && err == WSAEWOULDBLOCK) {
+            // Both sets, because Windows reports a connect that *failed* — refused, or
+            // unreachable — in the exception set and never makes the socket writable. Watching
+            // only the write set turned every refused port into a wait for the whole timeout:
+            // measured 10.0 s against a closed loopback port, on every reconnect.
             fd_set write_set;
+            fd_set except_set;
             FD_ZERO(&write_set);
+            FD_ZERO(&except_set);
             FD_SET(fd, &write_set);
+            FD_SET(fd, &except_set);
             timeval tv{};
             tv.tv_sec = static_cast<long>(timeout_ms / 1000);
             tv.tv_usec = static_cast<long>((timeout_ms % 1000) * 1000);
-            if (::select(0, nullptr, &write_set, nullptr, &tv) > 0) {
-                int err = 0;
-                int len = sizeof err;
-                ok = ::getsockopt(fd, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&err),
-                                  &len) == 0 &&
-                     err == 0;
+            const int ready = ::select(0, nullptr, &write_set, &except_set, &tv);
+            if (ready > 0) {
+                int so_error = 0;
+                int len = sizeof so_error;
+                const bool read = ::getsockopt(fd, SOL_SOCKET, SO_ERROR,
+                                               reinterpret_cast<char*>(&so_error), &len) == 0;
+                ok = read && so_error == 0 && FD_ISSET(fd, &write_set) &&
+                     !FD_ISSET(fd, &except_set);
+                err = !read ? WSAGetLastError() : (so_error != 0 ? so_error : WSAECONNREFUSED);
+            } else {
+                err = ready == 0 ? WSAETIMEDOUT : WSAGetLastError();
             }
         }
         ::closesocket(fd);
@@ -287,9 +300,16 @@ Status HttpClient::probe_tcp(const std::string& host, uint16_t port, uint32_t ti
             ::freeaddrinfo(result);
             return Status::success();
         }
-        last = Status{StatusCode::Unavailable,
-                      "cannot reach " + host + ":" + std::to_string(port),
-                      static_cast<uint32_t>(WSAGetLastError())};
+        // Said in words, because the two common cases need different things from the user:
+        // refused means the machine is up and nothing listens on that port; no answer means the
+        // machine is off, the address is wrong, or a firewall drops the connection.
+        const std::string where = host + ":" + std::to_string(port);
+        const std::string why =
+            err == WSAECONNREFUSED ? where + " refused the connection"
+            : err == WSAETIMEDOUT
+                ? where + " did not answer within " + std::to_string(timeout_ms) + " ms"
+                : "cannot connect to " + where + " (socket error " + std::to_string(err) + ")";
+        last = Status{StatusCode::Unavailable, why, static_cast<uint32_t>(err)};
     }
     ::freeaddrinfo(result);
     return last;

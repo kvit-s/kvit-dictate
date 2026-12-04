@@ -189,6 +189,12 @@ constexpr uint64_t kActivationWaitMs = 30000;
 // which is a persistent mark on text that may be wrong (plan.md §1.4).
 constexpr uint64_t kHintMs = 2500;
 
+// How long the pill keeps saying that dictation could not happen — "Speech service cannot be
+// reached (strixhalo.lan:10301)" — once nothing else needs it (docs/speech-service-down.md). Long
+// enough to be read by somebody who looked back at the document first; the next hotkey press
+// clears it sooner, and the tray keeps saying it until the next session starts.
+constexpr uint64_t kNoticeMs = 10000;
+
 // Is this connection state one that still reaches IDLE on its own? The four states of a child
 // coming up are; the three that mean a session is already in flight are handled before this is
 // asked; DEAD is not, and waiting in it would be waiting for nothing.
@@ -513,6 +519,28 @@ private:
     // failure must never be silent — but a notification on every hotkey press would be its own
     // kind of broken.
     void show_no_server_notice();
+
+    // ── When dictation could not happen (docs/speech-service-down.md) ───────────────────────
+    //
+    // The pill used to say nothing in three of these cases: a press while the connection was
+    // down opened no pill at all, a session the service cut short hid its pill in the same
+    // millisecond that it named the failure, and a held press that was dropped left "Loading
+    // model…" on screen. All three now go through show_notice(), which says it in one line and
+    // goes away on its own.
+    //
+    // `line` empty means the Error state's own label, "Dictation stopped".
+    void show_notice(const std::string& line);
+    void expire_notice();
+    // The line for the current problem: the speech service's, when that is what failed, else
+    // empty (the Error state's label).
+    [[nodiscard]] std::string notice_line(bool retrying) const;
+    uint64_t notice_expires_ms_ = 0;
+    // The translator's last `service_unreachable`, verbatim, for the log and the tray. Cleared
+    // when the service answers again: `ready`, or words in a `partial` or `final`.
+    std::string service_problem_;
+    // A session ended because the service did not answer; finish_dictation() shows the notice
+    // once it has torn the session down, instead of hiding the pill.
+    bool notice_after_session_ = false;
     bool no_server_notice_shown_ = false;
 
     // ─── Updates (updater.h) ────────────────────────────────────────────────────────────────
@@ -1229,6 +1257,12 @@ bool App::connect_server() {
 // "reconnecting" rather than pretend to be idle.
 void App::schedule_reconnect() {
     if (quitting_ || !settings_.server.configured()) return;
+    // Once per failure. A translator that refuses a connection does two things — it sends a
+    // fatal `error`, and then it closes the socket — and each of them reaches here: the error
+    // through the session machine's RespawnChild, the close through on_sidecar_lost(). Both used
+    // to advance the backoff, so it went 2, 8, 30 s instead of 1, 2, 4 (the 2026-08-28 log has
+    // "in 1000 ms" and "in 2000 ms" 133 ms apart).
+    if (reconnect_at_ms_ != 0) return;
     const kd::ServerSettings& cfg = settings_.server;
     reconnect_delay_ms_ = reconnect_delay_ms_ == 0
                               ? cfg.reconnect_initial_ms
@@ -1236,8 +1270,11 @@ void App::schedule_reconnect() {
                                      ? cfg.reconnect_max_ms
                                      : reconnect_delay_ms_ * 2);
     reconnect_at_ms_ = clock_.now_ms() + reconnect_delay_ms_;
-    tray_reason_ = L"kvit-dictate — the server is not answering; retrying in " +
-                   std::to_wstring(reconnect_delay_ms_ / 1000) + L" s";
+    const std::wstring what = service_problem_.empty()
+                                  ? std::wstring(L"the server is not answering")
+                                  : widen(kd::service_unreachable_note(settings_.server.url, false));
+    tray_reason_ = L"kvit-dictate — " + what + L"; retrying in " +
+                   std::to_wstring((reconnect_delay_ms_ + 999) / 1000) + L" s";
     set_tray_state(kd::OverlayState::Error);
     update_tray();
     KD_LOG_INFO("reconnecting to %s in %u ms", server_label().c_str(),
@@ -1466,7 +1503,9 @@ LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp) {
                                 session_ != nullptr ? kd::proto::to_string(session_->state())
                                                     : "(no session machine)");
                     set_tray_state(kd::OverlayState::Error);
-                    if (overlay_ != nullptr) overlay_->set_state(kd::OverlayState::Error);
+                    // Said on the pill and then taken down. Setting the Error state alone left
+                    // "Dictation stopped" on screen for good: nothing else ever hid it.
+                    show_notice(notice_line(false));
                 }
                 // The reconnect backoff (docs/protocol.md §10.3 step 5), on the tick that
                 // already exists rather than on a timer of its own.
@@ -1487,6 +1526,9 @@ LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp) {
                 if (hint_expires_ms_ != 0 && clock_.now_ms() >= hint_expires_ms_) {
                     hint_expires_ms_ = 0;
                     if (overlay_ != nullptr) overlay_->clear_hint();
+                }
+                if (notice_expires_ms_ != 0 && clock_.now_ms() >= notice_expires_ms_) {
+                    expire_notice();
                 }
                 // The recovery copy, on the tick so that a burst of edits or a fast passage of
                 // speech costs one write rather than one write each. A second is the most speech
@@ -1795,6 +1837,14 @@ void App::drain_ipc_queue() {
             reconnect_delay_ms_ = 0;
             tray_reason_.clear();
             set_tray_state(kd::OverlayState::Idle);
+            // The service answered the translator's check, so "cannot be reached" is no longer
+            // true. A press held for this retry takes the pill over on the next tick; without
+            // one, the notice is out of date and goes now.
+            if (!service_problem_.empty()) {
+                KD_LOG_INFO("the speech service answers again");
+                service_problem_.clear();
+            }
+            if (notice_expires_ms_ != 0 && !activation_pending_) expire_notice();
         } else if (m.get_if<kd::proto::LoadingMsg>() != nullptr) {
             set_tray_state(kd::OverlayState::ModelLoading);
         }
@@ -1831,6 +1881,10 @@ void App::drain_ipc_queue() {
                 // text arriving rather than on any message: a `stopped` or an `error` is not
                 // something the speaker can read.
                 last_text_ms_ = clock_.now_ms();
+                if (!service_problem_.empty()) {
+                    KD_LOG_INFO("the speech service answers again");
+                    service_problem_.clear();
+                }
             }
         }
 
@@ -1891,6 +1945,23 @@ void App::apply(const kd::SessionMachine::Outcome& o, const kd::proto::Message* 
         KD_LOG_ERROR("session error: code=%s fatal=%d at_offset=%llu %s",
                      kd::proto::to_string(o.error->code), o.error->fatal ? 1 : 0,
                      static_cast<unsigned long long>(o.error->at_offset), o.error->msg.c_str());
+        // In the recording too, so a session the service cut short says so beside its audio
+        // rather than ending with an unexplained "stopped". Not a transcript: the message is the
+        // translator's own words about the failure.
+        if (corpus_.active()) {
+            kd::json::Value e = kd::json::Value::object();
+            e.set("code",
+                  kd::json::Value::string(std::string(kd::proto::to_string(o.error->code))));
+            e.set("fatal", kd::json::Value::boolean(o.error->fatal));
+            e.set("msg", kd::json::Value::string(o.error->msg));
+            corpus_.event("error", std::move(e));
+        }
+        // docs/speech-service-down.md. Before the effects below, which read it: the tray's
+        // retry line names the service, and a session it ended shows the notice when it closes.
+        if (o.error->code == kd::proto::ErrorCode::service_unreachable) {
+            service_problem_ = o.error->msg;
+            if (!o.error->fatal) notice_after_session_ = true;
+        }
     }
 
     for (const kd::proto::Message& m : o.to_send) {
@@ -1940,6 +2011,13 @@ void App::apply(const kd::SessionMachine::Outcome& o, const kd::proto::Message* 
                 // it set where it did not, and its own comment in session.h says it exists so the
                 // user is not left guessing. Neither is a transcript, so both may be logged
                 // (util/log.h).
+                if (o.error.has_value() &&
+                    o.error->code == kd::proto::ErrorCode::service_unreachable) {
+                    // Not a mark on the text: nothing the user said is suspect, the service just
+                    // did not answer. finish_dictation() says so once the session is down, in
+                    // the notice, where it stays long enough to be read.
+                    break;
+                }
                 set_tray_state(kd::OverlayState::Warning);
                 if (overlay_ != nullptr) {
                     if (o.error.has_value()) {
@@ -2644,6 +2722,13 @@ void App::begin_dictation() {
         return;
     }
 
+    // A new press is the user's next attempt, so a notice about the last one has done its job.
+    // Whatever this press leads to sets the pill itself below.
+    if (notice_expires_ms_ != 0) {
+        notice_expires_ms_ = 0;
+        if (overlay_ != nullptr) overlay_->clear_hint();
+    }
+
     // A second press while one is already waiting means "never mind" — the same toggle the hotkey
     // has everywhere else. The filter never learned a session started, so this press arrives as
     // another Activate rather than as a Finalize, and without this it would silently re-arm.
@@ -2680,10 +2765,36 @@ void App::begin_dictation() {
     // during a model load left the mic running, the overlay saying "Listening" and the log saying
     // "dictation started" for a session that was never started at all.
     if (session_->state() != kd::proto::ConnState::Idle) {
+        if (session_->state() == kd::proto::ConnState::Dead && reconnect_at_ms_ != 0) {
+            // Down, and waiting out the backoff — which can be 30 s. The press is the best
+            // evidence there is that somebody wants the service *now*, so the retry happens on
+            // the next tick and the press is held for it, as it is for a model still loading.
+            // If the service is back, dictation starts; if not, on_sidecar_lost() drops the
+            // press and the notice says why. The microphone stays closed until then.
+            reconnect_at_ms_ = clock_.now_ms();
+            activation_pending_ = true;
+            activation_deadline_ms_ = clock_.now_ms() + kActivationWaitMs;
+            KD_LOG_INFO("hotkey pressed while disconnected from %s; trying again now and holding "
+                        "the activation",
+                        server_label().c_str());
+            if (overlay_ != nullptr) {
+                overlay_->set_state(kd::OverlayState::ModelLoading);
+                const std::string line = notice_line(true);
+                if (line.empty()) {
+                    overlay_->clear_hint();
+                } else {
+                    overlay_->set_hint(line);
+                }
+                overlay_->show();
+            }
+            return;
+        }
         if (!connection_can_become_idle(session_->state())) {
             KD_LOG_WARN("hotkey pressed while the connection is %s; nothing to wait for",
                         kd::proto::to_string(session_->state()));
             set_tray_state(kd::OverlayState::Error);
+            // Not silence: the pill says dictation is not happening, and the tray says why.
+            show_notice(notice_line(false));
             return;
         }
         activation_pending_ = true;
@@ -2845,6 +2956,11 @@ void App::begin_dictation() {
     }
     push_edit_view();
 
+    // A session is starting, so whatever the tray was explaining about the connection is over;
+    // left set, it would replace "LISTENING (mic open)" in the tooltip with an old failure.
+    tray_reason_.clear();
+    notice_expires_ms_ = 0;
+    notice_after_session_ = false;
     set_tray_state(kd::OverlayState::Listening);
     if (overlay_ != nullptr) {
         overlay_->set_state(kd::OverlayState::Listening);
@@ -3924,6 +4040,15 @@ void App::finish_dictation(const char* why) {
     // point of view — the session would not end on a click in that region.
     publish_pill_rect();
     set_tray_state(kd::OverlayState::Idle);
+
+    // The session ended because the speech service stopped answering. The pill comes back up
+    // and says so, instead of vanishing in the same millisecond it named the failure — which
+    // is what it did on 2026-11-03. What was already transcribed has been delivered above; the
+    // utterance in flight is in the recording, if the corpus is on.
+    if (notice_after_session_) {
+        notice_after_session_ = false;
+        show_notice(notice_line(false));
+    }
 }
 
 void App::on_conn_state(kd::proto::ConnState s) {
@@ -3990,6 +4115,10 @@ void App::on_sidecar_lost() {
         activation_pending_ = false;
         activation_deadline_ms_ = 0;
         KD_LOG_WARN("queued activation dropped: the sidecar was lost before the model was ready");
+        // Said on the pill, which was showing "Loading model…" for this press and used to be
+        // left showing it. Most often this is a retry the press asked for, failing because the
+        // speech service is still down.
+        show_notice(notice_line(false));
     }
     if (target_.has_value() && !finalizing_ && hotkey_ != nullptr) hotkey_->note_session_ended();
     // Committed text stays in the document — it was correct when it was written and the
@@ -3999,6 +4128,54 @@ void App::on_sidecar_lost() {
 }
 
 // ─── Settings ───────────────────────────────────────────────────────────────────────────────
+
+// ─── When dictation could not happen (docs/speech-service-down.md) ────────────────────────────
+
+std::string App::notice_line(bool retrying) const {
+    // Only the speech service's failure has a line of its own. Anything else — a translator that
+    // crashed, a connection that would not open — shows the Error state's own "Dictation
+    // stopped", and the tray, which already words those, says which.
+    if (service_problem_.empty() || settings_.server.mode == kd::ServerMode::ThisPc) return {};
+    return kd::service_unreachable_note(settings_.server.url, retrying);
+}
+
+void App::show_notice(const std::string& line) {
+    if (quitting_) return;
+    set_tray_state(kd::OverlayState::Error);
+    // The tray says the same and keeps saying it after the pill has gone, until the next
+    // session starts. A scheduled retry already put "…; retrying in N s" there, which says more.
+    if (!line.empty() && reconnect_at_ms_ == 0) {
+        tray_reason_ = L"kvit-dictate — " + widen(line);
+        update_tray();
+    }
+    KD_LOG_INFO("pill notice: %s", line.empty() ? "Dictation stopped" : line.c_str());
+    if (overlay_ == nullptr) return;
+    // The post-submission buttons ask "Text didn't arrive?" on this same line. Which session
+    // they belong to is the one the service has just cut short, and the line that matters now is
+    // why it stopped; the delivered text is still in last-dictation.txt.
+    if (review_.has_value()) end_review("a notice took the pill");
+    hint_expires_ms_ = 0;  // that timer must not clear this line after 2.5 s
+    overlay_->set_state(kd::OverlayState::Error);
+    if (line.empty()) {
+        overlay_->clear_hint();
+    } else {
+        overlay_->set_hint(line);
+    }
+    overlay_->show();
+    notice_expires_ms_ = clock_.now_ms() + kNoticeMs;
+}
+
+void App::expire_notice() {
+    notice_expires_ms_ = 0;
+    if (overlay_ == nullptr) return;
+    // Only while the pill is still the notice. A session, a held press or a review that has
+    // taken it since owns it now, and each of those takes it down on its own path.
+    if (target_.has_value() || activation_pending_ || review_.has_value()) return;
+    overlay_->clear_hint();
+    overlay_->set_state(kd::OverlayState::Idle);
+    overlay_->hide();
+    publish_pill_rect();
+}
 
 void App::show_no_server_notice() {
     if (no_server_notice_shown_ || quitting_) return;
