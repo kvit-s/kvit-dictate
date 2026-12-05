@@ -1015,3 +1015,272 @@ KD_TEST(settings, hiding_the_pill_from_capture_defaults_on_and_off_survives_the_
     KD_REQUIRE(ok);
     KD_CHECK(!out.overlay_hide_from_capture);
 }
+
+// ═══════════════════════════════════════════════════════════════════════════════════════════
+//  The one-page Settings window (docs/settings-review.md §3–§5)
+// ═══════════════════════════════════════════════════════════════════════════════════════════
+//
+// The window has about eighteen inputs where the file has some sixty keys. These are the places
+// where one control stands for several keys, and the promise that goes with them: every key still
+// loads, and a file holding something the window has no words for comes back out unchanged.
+
+namespace {
+
+// A settings file that sets every key the one-page window no longer shows, each away from its
+// default, in the spelling a hand-edited file would use.
+constexpr const char* kEveryKeyFile = R"({
+  "schema": 1,
+  "model_id": "parakeet-tdt-0.6b-v3",
+  "hotkey": "F17",
+  "push_to_talk": true,
+  "server": { "mode": "local", "url": "http://asr.example.lan:10301", "model": "some-model",
+              "live_preview": false, "connect_timeout_ms": 9000,
+              "reconnect_initial_ms": 500, "reconnect_max_ms": 20000 },
+  "session": { "endpoint_silence_ms": 1200, "session_silence_ms": 90000,
+               "session_silence_never": false, "activation_grace_ms": 400 },
+  "stability": { "hypotheses_n": 3, "retract_clusters_m": 5, "hold_ms_t": 275,
+                 "honour_server_stable_bytes": false },
+  "cadence": { "mode": "periodic", "ms": 750 },
+  "inject": { "method": "sendinput", "chars_per_batch": 17, "inter_batch_delay_us": 2500,
+              "paste_settle_ms": 120, "refuse_password_fields": true,
+              "refuse_elevated_targets": false, "paste_ctrl_shift_v_default": true },
+  "app_policies": [ { "process_name": "windowsterminal.exe", "method": "clipboard",
+                      "use_ctrl_shift_v": true, "supported": true,
+                      "note": "learned from the pill" } ],
+  "anchor": { "min_confidence": 0.37, "below_threshold": "no-preview" },
+  "editing": { "enabled": false, "mouse": false, "on_foreign_key": "end-session",
+               "commit_key": "enter" },
+  "overlay": { "mode": "inline", "hide_from_capture": false, "theme": "custom",
+               "font_family": "Cascadia Code", "font_size_dip": 17.5,
+               "color_pending": "#FF102030", "color_unstable": "#80405060",
+               "color_background": "#F0202020" },
+  "audio_device_id": "{0.0.1.00000000}.{deadbeef}",
+  "privacy": { "log_level": "debug", "diagnostics_file_enabled": true, "crash_recovery": false,
+               "keep_last_submission": false,
+               "transcript": { "enabled": false, "max_bytes": 2048, "max_age_days": 3 } },
+  "start_with_windows": true,
+  "check_for_updates": false,
+  "context": { "send": false, "terms": [ "llama.cpp", "Qwen3" ] },
+  "affix": { "prefix": "[dictated: ", "suffix": "]" },
+  "normalizer": { "enabled": false, "url": "http://strixhalo.lan:10301/v1/text/normalize",
+                  "timeout_ms": 2500 }
+})";
+
+kd::Settings parsed_or_default(const char* text, bool& ok) {
+    kd::Result<kd::Settings> r = kd::parse_settings(text);
+    ok = r.is_ok();
+    if (!ok) {
+        KD_INFO(("parse_settings refused the fixture: " + r.status().message()).c_str());
+        return kd::Settings{};
+    }
+    return r.value();
+}
+
+// What OK does with the controls the user did not touch, for the keys a folded control stands
+// for: each control is read back as it was loaded.
+kd::Settings through_the_window_untouched(const kd::Settings& in) {
+    kd::Settings s = in;
+    kd::apply_speak_choice(s, kd::speak_choice_of(in));
+    kd::set_diagnostic_log(s, in.diagnostics_file_enabled);
+    s.normalise();
+    return s;
+}
+
+}  // namespace
+
+KD_TEST(settings, every_key_the_window_no_longer_shows_still_loads) {
+    bool ok = false;
+    const kd::Settings s = parsed_or_default(kEveryKeyFile, ok);
+    KD_REQUIRE(ok);
+    KD_CHECK(s.validate().ok());
+
+    KD_CHECK_EQ(s.stability.hypotheses_n, 3u);
+    KD_CHECK_EQ(s.stability.retract_clusters_m, 5u);
+    KD_CHECK_EQ(s.stability.hold_ms_t, 275u);
+    KD_CHECK(s.stability.cadence == kd::Cadence::Periodic);
+    KD_CHECK_EQ(s.stability.cadence_ms, 750u);
+    KD_CHECK_EQ(s.inject.chars_per_batch, 17u);
+    KD_CHECK_EQ(s.inject.inter_batch_delay_us, 2500u);
+    KD_CHECK_EQ(s.inject.paste_settle_ms, 120u);
+    KD_CHECK(!s.inject.refuse_elevated_targets);
+    KD_REQUIRE(s.app_policies.size() == 1u);
+    KD_CHECK_EQ(s.app_policies[0].process_name, std::string("windowsterminal.exe"));
+    KD_CHECK_NEAR(s.anchor.min_confidence, 0.37, 0.0001);
+    KD_CHECK(s.overlay_style.theme == kd::ThemeMode::Custom);
+    KD_CHECK_EQ(s.overlay_style.font_family, std::string("Cascadia Code"));
+    KD_CHECK_EQ(s.overlay_style.color_pending, 0xFF102030u);
+    KD_CHECK(s.log_level == kd::log::Level::Debug);
+    KD_CHECK(!s.keep_last_submission);
+    KD_CHECK(!s.send_context);
+    KD_CHECK_EQ(s.transcript.max_bytes, 2048u);
+    KD_CHECK(!s.server.live_preview);
+}
+
+KD_TEST(settings, opening_the_window_and_pressing_ok_changes_none_of_those_keys) {
+    bool ok = false;
+    const kd::Settings s = parsed_or_default(kEveryKeyFile, ok);
+    KD_REQUIRE(ok);
+    // `periodic` and editing off: neither of the two "When I speak" answers, so it gets the
+    // third entry, which writes nothing; and the log switch reads back as it was.
+    KD_CHECK(kd::speak_choice_of(s) == kd::SpeakChoice::AsInFile);
+    KD_CHECK_EQ(kd::serialize_settings(through_the_window_untouched(s)),
+                kd::serialize_settings(s));
+}
+
+KD_TEST(settings, a_first_run_opens_on_this_pc) {
+    // docs/settings-review.md §5. Nothing chosen yet shows This PC, without changing the struct's
+    // default: an older file with an address and no `server.mode` is still a speech service.
+    bool ok = false;
+    const kd::Settings fresh = parsed_or_default("{}", ok);
+    KD_REQUIRE(ok);
+    KD_CHECK(!fresh.server.configured());
+    KD_CHECK(kd::speech_choice_shown(fresh.server) == kd::ServerMode::ThisPc);
+    KD_CHECK(fresh.server.mode == kd::ServerMode::Local);
+
+    const kd::Settings service =
+        parsed_or_default(R"({"schema":1,"server":{"url":"http://box.lan:10301"}})", ok);
+    KD_REQUIRE(ok);
+    KD_CHECK(kd::speech_choice_shown(service.server) == kd::ServerMode::Local);
+
+    const kd::Settings this_pc = parsed_or_default(R"({"schema":1,"server":{"mode":"this-pc"}})", ok);
+    KD_REQUIRE(ok);
+    KD_CHECK(kd::speech_choice_shown(this_pc.server) == kd::ServerMode::ThisPc);
+
+    // A `ws://` address from the removed protocol mode is dropped on load, which leaves nothing
+    // chosen: that is a first run too.
+    const kd::Settings old_ws =
+        parsed_or_default(R"({"schema":1,"server":{"mode":"protocol","url":"ws://box.lan:10402/"}})", ok);
+    KD_REQUIRE(ok);
+    KD_CHECK(kd::speech_choice_shown(old_ws.server) == kd::ServerMode::ThisPc);
+}
+
+KD_TEST(settings, when_i_speak_names_the_two_daily_combinations) {
+    bool ok = false;
+    // A first run: what you say waits in the pill, editable, and is typed when you finish.
+    const kd::Settings fresh = parsed_or_default("{}", ok);
+    KD_REQUIRE(ok);
+    KD_CHECK(kd::speak_choice_of(fresh) == kd::SpeakChoice::InPillThenType);
+
+    const kd::Settings immediate =
+        parsed_or_default(R"({"schema":1,"cadence":{"mode":"immediate"}})", ok);
+    KD_REQUIRE(ok);
+    KD_CHECK(kd::speak_choice_of(immediate) == kd::SpeakChoice::TypeAsISpeak);
+
+    // A file that asks for editing under `immediate` gets it forced off on load (normalise), and
+    // is still "type it as I speak" — the two cannot disagree.
+    const kd::Settings both = parsed_or_default(
+        R"({"schema":1,"cadence":{"mode":"immediate"},"editing":{"enabled":true}})", ok);
+    KD_REQUIRE(ok);
+    KD_CHECK(!both.editing.enabled);
+    KD_CHECK(kd::speak_choice_of(both) == kd::SpeakChoice::TypeAsISpeak);
+}
+
+KD_TEST(settings, when_i_speak_sets_the_cadence_and_pill_editing_together) {
+    bool ok = false;
+    kd::Settings s = parsed_or_default(R"({"schema":1,"cadence":{"mode":"immediate"}})", ok);
+    KD_REQUIRE(ok);
+
+    kd::apply_speak_choice(s, kd::SpeakChoice::InPillThenType);
+    s.normalise();
+    KD_CHECK(s.stability.cadence == kd::Cadence::EndOfSession);
+    KD_CHECK_EQ(s.stability.cadence_ms, 0u);
+    KD_CHECK(s.editing.enabled);  // survives normalise() because the cadence now allows it
+    KD_CHECK(s.validate().ok());
+    bool round = false;
+    const kd::Settings back = round_trip(s, round);
+    KD_REQUIRE(round);
+    KD_CHECK(kd::speak_choice_of(back) == kd::SpeakChoice::InPillThenType);
+
+    // And back. The rewriter goes off with it: under `immediate` a rewrite would revise text that
+    // is already in the document (normalizer.h).
+    s.normalizer.enabled = true;
+    kd::apply_speak_choice(s, kd::SpeakChoice::TypeAsISpeak);
+    s.normalise();
+    KD_CHECK(s.stability.cadence == kd::Cadence::Immediate);
+    KD_CHECK(!s.editing.enabled);
+    KD_CHECK(!s.normalizer.enabled);
+    KD_CHECK(kd::speak_choice_of(s) == kd::SpeakChoice::TypeAsISpeak);
+}
+
+KD_TEST(settings, a_combination_when_i_speak_does_not_name_is_left_as_the_file_has_it) {
+    bool ok = false;
+    // `periodic` is no longer offered, and still loads and still runs.
+    const kd::Settings periodic =
+        parsed_or_default(R"({"schema":1,"cadence":{"mode":"periodic","ms":750}})", ok);
+    KD_REQUIRE(ok);
+    KD_CHECK(kd::speak_choice_of(periodic) == kd::SpeakChoice::AsInFile);
+    kd::Settings p = periodic;
+    kd::apply_speak_choice(p, kd::SpeakChoice::AsInFile);
+    KD_CHECK_EQ(kd::serialize_settings(p), kd::serialize_settings(periodic));
+    KD_CHECK_EQ(p.stability.cadence_ms, 750u);
+
+    // Waits in the pill with editing turned off: neither answer, so also left alone.
+    const kd::Settings no_edit = parsed_or_default(
+        R"({"schema":1,"cadence":{"mode":"end-of-session"},"editing":{"enabled":false}})", ok);
+    KD_REQUIRE(ok);
+    KD_CHECK(kd::speak_choice_of(no_edit) == kd::SpeakChoice::AsInFile);
+    KD_CHECK_EQ(kd::serialize_settings(through_the_window_untouched(no_edit)),
+                kd::serialize_settings(no_edit));
+}
+
+KD_TEST(settings, the_diagnostic_log_switch_is_the_log_file) {
+    kd::Settings s;
+    s.log_level = kd::log::Level::Debug;
+    kd::set_diagnostic_log(s, true);
+    KD_CHECK(s.diagnostics_file_enabled);
+    KD_CHECK(s.log_level == kd::log::Level::Debug);  // a level the file chose is kept
+
+    // `off` would make the switch write an empty file.
+    s.log_level = kd::log::Level::Off;
+    kd::set_diagnostic_log(s, true);
+    KD_CHECK(s.log_level == kd::log::Level::Info);
+
+    // Off leaves the level alone; it is a settings-file key now.
+    s.log_level = kd::log::Level::Warn;
+    kd::set_diagnostic_log(s, false);
+    KD_CHECK(!s.diagnostics_file_enabled);
+    KD_CHECK(s.log_level == kd::log::Level::Warn);
+}
+
+KD_TEST(settings, the_word_list_is_its_own_switch) {
+    bool ok = false;
+    // A file from the five-tab window, with the old switch turned off over a list.
+    kd::Settings s = parsed_or_default(
+        R"({"schema":1,"context":{"send":false,"terms":["llama.cpp","Qwen3"]}})", ok);
+    KD_REQUIRE(ok);
+    KD_CHECK(!s.session.send_context);
+
+    // Saved from the window with words in the list: they are sent.
+    kd::set_vocabulary(s, {"llama.cpp", "Qwen3", "WASAPI"});
+    s.normalise();
+    KD_CHECK(s.send_context);
+    KD_CHECK(s.session.send_context);
+    KD_CHECK_EQ(s.session.context.size(), 3u);
+
+    // An empty list sends nothing whatever the key says, and the key is left as it was.
+    kd::Settings off = parsed_or_default(R"({"schema":1,"context":{"send":false,"terms":[]}})", ok);
+    KD_REQUIRE(ok);
+    kd::set_vocabulary(off, {});
+    off.normalise();
+    KD_CHECK(!off.send_context);
+    KD_CHECK(!off.session.send_context);
+}
+
+KD_TEST(settings, live_preview_is_always_on_for_this_pc_and_the_service_choice_is_kept) {
+    kd::Settings s;
+    s.server.live_preview = false;
+    s.server.mode = kd::ServerMode::ThisPc;
+    KD_CHECK(s.server.live_preview_in_effect());
+
+    // The stored choice is the service's, and goes through the file untouched.
+    bool ok = false;
+    const kd::Settings back = round_trip(s, ok);
+    KD_REQUIRE(ok);
+    KD_CHECK(!back.server.live_preview);
+
+    s.server.mode = kd::ServerMode::Local;
+    s.server.url = "http://box.lan:10301";
+    KD_CHECK(!s.server.live_preview_in_effect());
+    s.server.live_preview = true;
+    KD_CHECK(s.server.live_preview_in_effect());
+}

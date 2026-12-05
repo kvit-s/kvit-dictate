@@ -332,7 +332,8 @@ Result<std::string> Translator::start(const TranslatorSpec& spec_in) {
     TranslatorSpec on_device_spec;
     if (spec_in.on_device) {
         on_device_spec.on_device = true;
-        // Nemotron streams, so the preview is the user's choice here as it is with a service.
+        // Taken as given. The app asks for it always on this PC
+        // (ServerSettings::live_preview_in_effect); the bench may not.
         on_device_spec.live_preview = spec_in.live_preview;
         on_device_spec.endpoint_silence_ms = spec_in.endpoint_silence_ms;
         on_device_spec.revision_dir = spec_in.revision_dir;

@@ -9,8 +9,13 @@ log, the two refuse switches, and the two anchor-confidence controls (which noth
 labels: every control on the five tabs reworded in plain words, and the tabs renamed Speech,
 Editing, Dictation, Typing, Appearance & privacy (`README.md`, `docs/setup.md` and the release
 notes follow). The two silence timers are lists of seconds and minutes, with "never" as the
-last entry of the second instead of its own check box. Step 3, the one-page layout, is not
-started.
+last entry of the second instead of its own check box.
+
+**Done 2026-12-04:** step 3, the one-page layout, as `docs/settings-one-page-plan.md` lists it —
+one Settings page and an Advanced page in the same window, "When I speak" for the cadence and
+pill editing, and a first run that opens on This PC with the download as the default button.
+Live preview is always on for This PC, and the words list is its own switch. Step 4's README and
+`docs/setup.md` changes are made.
 
 ## 1. What a new user meets today
 

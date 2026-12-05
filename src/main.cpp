@@ -1158,13 +1158,14 @@ kd::Result<std::wstring> App::resolve_server_url() {
     if (settings_.server.mode == kd::ServerMode::ThisPc) {
         // The model on this machine. No address, no model name, no key (translator.h).
         spec.on_device = true;
-        spec.live_preview = settings_.server.live_preview;
     } else {
         spec.service_url = settings_.server.url;
         spec.model = settings_.server.model;
         spec.api_key = settings_.server.api_key;
-        spec.live_preview = settings_.server.live_preview;
     }
+    // Always on for this PC, where it costs nothing; the user's choice for a speech service,
+    // where every preview sends the audio again (ServerSettings::live_preview_in_effect).
+    spec.live_preview = settings_.server.live_preview_in_effect();
     spec.endpoint_silence_ms = settings_.session.endpoint_silence_ms;
     // Revision capture rides with the corpus: it is the same collection, and the same consent.
     // Its own subdirectory, so a `revisions/` full of one-utterance clips never gets mistaken
@@ -3429,7 +3430,7 @@ void App::corpus_open() {
                              : "immediate")));
     h.set("endpoint_silence_ms",
           kd::json::Value::number(static_cast<int64_t>(settings_.session.endpoint_silence_ms)));
-    h.set("live_preview", kd::json::Value::boolean(settings_.server.live_preview));
+    h.set("live_preview", kd::json::Value::boolean(settings_.server.live_preview_in_effect()));
     h.set("normalizer", kd::json::Value::boolean(settings_.normalizer.enabled));
 
     if (const kd::Status st = corpus_.open(settings_.corpus, session_ != nullptr ? session_->current_session_id()
@@ -4251,7 +4252,7 @@ void App::apply_settings(kd::Settings next) {
     // the box was saved, the settings file said `true`, and the still-running translator had been
     // launched with `--finalize-only on` and went on emitting no `partial` at all.
     const kd::ServerMode previous_mode = settings_.server.mode;
-    const bool previous_live_preview = settings_.server.live_preview;
+    const bool previous_live_preview = settings_.server.live_preview_in_effect();
     const std::string previous_api_key = settings_.server.api_key;
     const uint32_t previous_endpoint_silence_ms = settings_.session.endpoint_silence_ms;
     const bool previous_update_check = settings_.check_for_updates;
@@ -4336,7 +4337,7 @@ void App::apply_settings(kd::Settings next) {
     const bool translator_spec_changed =
         settings_.server.mode != previous_mode ||
         settings_.server.model != previous_server_model ||
-        settings_.server.live_preview != previous_live_preview ||
+        settings_.server.live_preview_in_effect() != previous_live_preview ||
         settings_.server.api_key != previous_api_key ||
         settings_.session.endpoint_silence_ms != previous_endpoint_silence_ms;
 
@@ -4344,7 +4345,7 @@ void App::apply_settings(kd::Settings next) {
         KD_LOG_INFO("server settings changed (%s -> %s, live preview %s): reconnecting",
                     previous_url.empty() ? "(none)" : previous_url.c_str(),
                     settings_.server.url.empty() ? "(none)" : settings_.server.url.c_str(),
-                    settings_.server.live_preview ? "on" : "off");
+                    settings_.server.live_preview_in_effect() ? "on" : "off");
         reconnect_at_ms_ = 0;
         reconnect_delay_ms_ = 0;
         loaded_model_.clear();

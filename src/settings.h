@@ -258,6 +258,14 @@ struct ServerSettings {
 
     // This PC needs no address: the model is on the machine, so choosing it *is* configuring it.
     [[nodiscard]] bool configured() const { return mode == ServerMode::ThisPc || !url.empty(); }
+
+    // Whether the translator is asked for a live preview. On this PC, always: it costs nothing
+    // there, so the window offers the switch under a speech service only, where every preview
+    // sends the audio again (docs/settings-review.md §4). `live_preview` itself is kept as the
+    // choice for a service, so switching back finds it as it was.
+    [[nodiscard]] bool live_preview_in_effect() const {
+        return mode == ServerMode::ThisPc || live_preview;
+    }
 };
 
 // Validate `url` as a **speech-service** address: `http://` or `https://` only, well formed, and
@@ -512,7 +520,7 @@ std::filesystem::path executable_directory();
 std::filesystem::path default_log_directory();
 
 // True when the settings file did not exist and these are pure defaults — i.e. a first run.
-// release-plan.md §2.2 requires a shipped build to open the Server page rather than start
+// release-plan.md §2.2 requires a shipped build to open Settings rather than start
 // against `models.json`'s `default_model`, which is `"mock"`: a scripted fixture that types
 // invented sentences. A build that started there would look, to a new user, exactly like a
 // recogniser that hallucinates.
@@ -549,6 +557,48 @@ std::string describe_duration_ms(uint32_t ms);
 
 // `presets` with `current` added in order when it is not already one of them.
 std::vector<uint32_t> duration_choices(const uint32_t* presets, size_t count, uint32_t current);
+
+// ─── What the one-page Settings window folds together (docs/settings-review.md §3–§5) ──────
+//
+// The window offers fewer controls than the file has keys. Each function below is one place
+// where a single control stands for several keys, written here rather than in the dialog so the
+// mapping is tested and the file format does not move: every key still loads, and a file holding
+// a combination the window has no words for is left exactly as it was.
+
+// "When I speak". Two answers on the page, and the cadence, its interval and the pill-editing
+// switch behind them.
+enum class SpeakChoice : uint8_t {
+    // `end-of-session` with editing on: what you say waits in the pill, where it can be edited,
+    // and is typed in when you finish.
+    InPillThenType,
+    // `immediate`: each word is typed into the document once it is final. There is nothing left
+    // in the pill to edit, so editing is off (normalise() forces that anyway).
+    TypeAsISpeak,
+    // Anything else the file holds: `periodic`, which the window no longer offers, or
+    // `end-of-session` with editing turned off. Shown as its own entry, so that opening Settings
+    // and pressing OK does not change it.
+    AsInFile,
+};
+
+SpeakChoice speak_choice_of(const Settings& s);
+
+// Set the keys `c` stands for. AsInFile changes nothing.
+void apply_speak_choice(Settings& s, SpeakChoice c);
+
+// "Keep a diagnostic log for bug reports": the one switch that replaced the log-level list and
+// the diagnostics-file box. It is the file switch. The level stays the file's, except that `off`
+// would make the switch write an empty file, so turning it on lifts `off` to `info`.
+void set_diagnostic_log(Settings& s, bool on);
+
+// "Your words": the list is the switch. Words in it are sent to a speech service, so saving a
+// list with words in it turns `context.send` on; an empty list sends nothing whatever that key
+// says, and leaves it alone.
+void set_vocabulary(Settings& s, std::vector<std::string> terms);
+
+// Which of the two speech choices the window shows selected when it opens. Whatever the file
+// chose — except that nothing chosen yet, which is a first run, shows This PC: a new install has
+// no speech service, and This PC needs nothing but the model download (§5).
+ServerMode speech_choice_shown(const ServerSettings& server);
 
 // ─── The settings dialog ────────────────────────────────────────────────────────────────────
 //

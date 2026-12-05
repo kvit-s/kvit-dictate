@@ -3,12 +3,12 @@
 kvit-dictate does not recognise speech. It captures your voice, sends it somewhere, and types
 back what comes out. This page is about the "somewhere".
 
-**Settings → Speech** offers two answers:
+**Settings**, under **Speech recognition** at the top of the page, offers two answers:
 
-| You have | Settings → Speech | What you run |
+| You have | In Settings | What you run |
 |---|---|---|
-| An **OpenAI-compatible speech service** — anything serving `/v1/audio/transcriptions` | Type its address. Leave the first radio selected. | Nothing. kvit-dictate starts and supervises `kvit-asrd.exe` for you. |
-| **Nothing** | Pick **This PC — private, no server needed**, press **Download speech model** once (728 MB), then **Test**. | Nothing. The model runs on this PC's CPU, and nothing you say leaves the computer. |
+| **Nothing** | Leave **On this PC (recommended)** chosen — a fresh install opens on it — and press **Download speech model** once (728 MB). Then OK. | Nothing. The model runs on this PC's CPU, and nothing you say leaves the computer. |
+| An **OpenAI-compatible speech service** — anything serving `/v1/audio/transcriptions` | Choose **A speech service** and type its address. | Nothing. kvit-dictate starts and supervises `kvit-asrd.exe` for you. |
 
 Either way you are two minutes from working, and the rest of this page is background.
 
@@ -24,8 +24,8 @@ one as on a first run.)
 If something on your network already serves `/v1/audio/transcriptions` — a llama.cpp-style ASR
 server, a Qwen3-ASR box, a vLLM deployment, anything OpenAI-compatible — then:
 
-1. Open **Settings → Speech**.
-2. Type its address into **Speech service**: for example `http://your-gpu-box.lan:10301`.
+1. Open **Settings** and choose **A speech service**.
+2. Type its address into **Address**: for example `http://your-gpu-box.lan:10301`.
 3. Press **Test**.
 
 Test does not merely ping that address. It starts `kvit-asrd.exe` — the translator that ships
@@ -54,13 +54,13 @@ it yourself unless you want to (§2).
 
 ### A hosted service that wants an API key (OpenRouter)
 
-Settings → Speech has an **API key** box. Leave it empty for a LAN box. Fill it in and the
+Under **A speech service** there is an **API key** box. Leave it empty for a LAN box. Fill it in and the
 translator sends it as `Authorization: Bearer` on every request. For
 [OpenRouter's Qwen3-ASR](https://openrouter.ai/qwen/qwen3-asr-1.7b):
 
 | Field | Value |
 |---|---|
-| Speech service | `https://openrouter.ai/api` (the app adds `/v1/audio/transcriptions`) |
+| Address | `https://openrouter.ai/api` (the app adds `/v1/audio/transcriptions`) |
 | Model | `qwen/qwen3-asr-1.7b` |
 | API key | your OpenRouter key |
 
@@ -81,11 +81,12 @@ What a hosted service costs you, compared with your own box:
 * **Your audio leaves your network**, to OpenRouter and whichever provider it routes to.
 * **Money, but not much.** $0.0000075 per second of audio in September 2026, about 3¢ per hour.
   Live preview re-sends the whole utterance every second, so you pay for several times the audio
-  you speak.
+  you speak. It is the **Show words as they are recognised** box under **A speech service**,
+  and the note under it says so.
 
 ### Trying one service after another
 
-Two buttons at the bottom of Settings let you do this:
+Two buttons at the bottom of Settings → **Advanced settings** let you do this:
 
 * **Save settings…** writes everything the dialog is showing, including edits you haven't applied
   yet, to a file you name. It starts in `%LOCALAPPDATA%\kvit-dictate\saved` and suggests a name
@@ -119,12 +120,12 @@ tests run. The app no longer connects to it; `server/README.md` is for working o
 
 ## 1. Pointing the app at it
 
-**Settings → Speech**, which is the first tab and the one a fresh install opens on.
+**Settings → Speech recognition**, at the top of the page a fresh install opens on.
 
 | Field | What to put in it |
 |---|---|
-| Which radio | **"A speech service (OpenAI-compatible)"** for §0's case, **"This PC — private, no server needed"** for the model on this machine. |
-| Speech service (first radio) | `http://your-gpu-box.lan:10301` — an OpenAI-compatible service. `http://` or `https://` only. |
+| Which radio | **"A speech service (OpenAI-compatible)"** for §0's case, **"On this PC (recommended)"** for the model on this machine. |
+| Address (under the speech service) | `http://your-gpu-box.lan:10301` — an OpenAI-compatible service. `http://` or `https://` only. |
 | Model | Leave empty unless your server hosts several. If you name one it does not have, it says so — it never quietly substitutes another. |
 
 Then press **Test**. It opens a real connection, completes the handshake, waits for the server to
@@ -135,12 +136,13 @@ a hang.
 
 ### Vocabulary hints
 
-**Settings → Appearance & privacy → Your words.** A list of terms — project names, tools, file extensions —
-sent with every transcription so the recogniser is biased toward them. Against the speech
+**Settings → Your words.** A list of terms — project names, tools, file extensions —
+sent with every transcription so the recogniser is biased toward them. There is no separate
+on/off: words in the list are sent, and an empty list sends nothing. Against the speech
 service they go on the wire as the endpoint's `prompt` field, and Test reports
-`Vocabulary hints: supported` once it can see a service that takes them. **This PC** (Nemotron)
-takes none: the list is not sent, and the log says so. It still protects your terms from the
-clean-up in §1.1.
+`Vocabulary hints: supported` once it can see a service that takes them. **On this PC**
+(Nemotron) takes none: the list is greyed while it is chosen, and the log says the terms went
+unused. It still protects your terms from the clean-up in §1.1.
 
 They are worth measuring rather than assuming. On 255 clips of real dictation
 (`bench/results/ab/2026-09-20-qwen-vocabulary`) a nine-term list reliably fixed the terms it
@@ -227,7 +229,7 @@ than guessing, and the settings file is refused at load with the field named.
 
 ## 1.2 Marking the text as dictated (optional, off by default)
 
-**Settings → Typing → Wrap the dictated text.** Two boxes, `Before` and `After`, both empty by
+**Settings → Advanced settings → Wrap the dictated text.** Two boxes, `Before` and `After`, both empty by
 default. Whatever is in them goes around what you said on its way into the document:
 
 | Before | After | You say | The document gets |
@@ -306,5 +308,6 @@ That is why the two defaults differ, and neither is an oversight:
   a client it knows nothing about should promise the least it can.
 * **kvit-dictate turns it on** for the translator it launches itself, because it is the thing
   drawing the overlay and it knows the feedback is the point. The checkbox is
-  *Settings → Speech → "Show words as they are recognised"*, still labelled experimental, and
-  turning it off gives you the finalize-only behaviour described above.
+  *Settings → A speech service → "Show words as they are recognised"*, and turning it off gives
+  you the finalize-only behaviour described above. With **On this PC** it is always on: the
+  model streams, and the preview costs nothing there.

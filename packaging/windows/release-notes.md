@@ -12,10 +12,12 @@ Press **Win+Y**, talk, and the text appears in whichever window has focus. Windo
 notification it shows) downloads the installer, checks its checksum, and installs it when you
 press **Install now**. The portable ZIP is not updated in place; it offers the download page.
 
-After installing, open **Settings → Speech** and choose where the speech is recognised:
+After installing, **Settings** opens by itself, and at the top you choose where the speech is
+recognised:
 
-* **This PC**: NVIDIA's Nemotron speech model on your CPU, so nothing you say leaves the computer.
-  Press **Download speech model** once (728 MB, from Microsoft's model catalog), then **Test**.
+* **On this PC**, already chosen: NVIDIA's Nemotron speech model on your CPU, so nothing you say
+  leaves the computer. Press **Download speech model** once (728 MB, from Microsoft's model
+  catalog), then OK.
   It replaces Microsoft's Windows speech model, which earlier releases used and which is gone.
 * **A speech service** you run or rent: anything that serves `/v1/audio/transcriptions`. See
   [`docs/setup.md`](https://github.com/kvit-s/kvit-dictate/blob/main/docs/setup.md).

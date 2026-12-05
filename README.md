@@ -6,9 +6,10 @@ flags — and lets you decide how long a pause ends a sentence.
 
 Windows 10 (1809+) and 11, x64.
 
-> **Two ways to turn speech into text, and you pick one in Settings → Speech:**
+> **Two ways to turn speech into text, and you pick one at the top of Settings, under Speech
+> recognition:**
 >
-> * **This PC** — NVIDIA's Nemotron speech model, the one VS Code and Copilot CLI use for voice,
+> * **On this PC** — NVIDIA's Nemotron speech model, the one VS Code and Copilot CLI use for voice,
 >   running on your CPU. Nothing you say leaves the computer and there is no server to run.
 >   Press **Download speech model** once (728 MB, from Microsoft's model catalog). Words appear
 >   while you speak, and each sentence is final about a third of a second after you stop, on a
@@ -46,8 +47,7 @@ switch that on, and that switch is compiled out of release builds entirely.
 release list whether a newer version exists; the request carries nothing but the version number.
 If there is one, a notification says so, and it is downloaded, checked against the release's
 `SHA256SUMS.txt` and installed only when you press **Install now**. The tray's **Check for
-updates…** does the same on demand. Turn the daily check off under Settings → Appearance & privacy →
-Updates.
+updates…** does the same on demand. Turn the daily check off in Settings, under General.
 
 **With This PC, your audio never leaves the computer.** The recogniser runs inside `kvit-asrd.exe`
 on this machine, and the only network use is the one-time model download when you press
@@ -88,12 +88,12 @@ logs          %LOCALAPPDATA%\kvit-dictate\logs
 
 ## First run
 
-1. It starts in the tray and opens **Settings → Speech**, because it cannot do anything until
-   you say what turns speech into text.
-2. **No server?** Press **Download speech model** (728 MB, once; the line under it counts the
-   megabytes), choose **This PC — private, no server needed**, and press **Test**. Press OK and you are
-   done.
-3. **Have a speech service?** Type its address — anything that serves
+1. It starts in the tray and opens **Settings**, because it cannot do anything until you say
+   what turns speech into text. **On this PC** is already chosen.
+2. **No server?** Press **Download speech model**: it is the highlighted button, so Enter does
+   it too (728 MB, once; a bar shows the progress). When the line under it says *Ready*, press
+   OK, then Win+Y anywhere and talk. **Test** is there if you want to load the model first.
+3. **Have a speech service?** Choose **A speech service** and type its address — anything that serves
    `POST /v1/audio/transcriptions`, for example `http://your-gpu-box.lan:10301` — and press
    **Test**. It connects for real and tells you what answered: the model, the mode and the
    round-trip time. For a hosted service that wants a key, such as OpenRouter, put the key in
@@ -122,8 +122,11 @@ pasted into your document once, when you finish.
 * **Press Win+Y again**, or **Enter**, to finish. The pill's text is pasted in.
 * **Press Esc** to throw the session away. Nothing is typed.
 * **Stop talking** and the session ends on its own after a pause you control (Settings →
-  Dictation). There are two separate timers — one ends a sentence, one ends the whole session —
-  and conflating them is the single most common misreading of this UI.
+  Dictation → *Stop listening after this much silence*). There are two separate timers — one ends
+  a sentence, one ends the whole session — and conflating them is the single most common
+  misreading of this UI, which is why the sentence one is on the Advanced page.
+* **Rather have the words typed as you speak?** Settings → Dictation → **When I speak** →
+  *type it as I speak*. Nothing waits in the pill then, so there is nothing to edit there.
 * The tray icon says whether the microphone is open, in words and in shape: the microphone glyph
   is filled when it is open and hollow when it is not, so it does not depend on telling two
   colours apart.
@@ -131,9 +134,9 @@ pasted into your document once, when you finish.
 The hotkey is configurable (Win+J, Win+O, F13–F24, right Ctrl, CapsLock and others) in
 Settings → Dictation.
 
-### Push to talk
+### Hold to talk
 
-Tick **Push to talk** in Settings → Dictation and the hotkey stops toggling: the microphone is
+Tick **Hold to talk** in Settings → Dictation and the hotkey stops toggling: the microphone is
 open only while you hold the key, and letting go finishes the session and types the text into
 your document. Transcription still runs while you talk — releasing the key is what sends the
 result to the application, not what starts the work.
@@ -147,8 +150,8 @@ somewhere else still ends it.
 
 | What you see | What it means |
 |---|---|
-| Tray says *no server configured* | Settings → Speech. Nothing works until this is set. |
-| Pill says *Speech service cannot be reached (your-gpu-box.lan:10301)* | Your speech service did not answer: the machine is off, the service stopped, or the address changed. What was transcribed before it went has been typed; the words you were saying when it went have not, and with the corpus on their audio is kept. There is nothing to restart — the next Win+Y tries again — and kvit-dictate does not switch to **This PC** on its own. [`docs/setup.md`](docs/setup.md) §1 has the details. |
+| Tray says *no server configured* | Settings → Speech recognition. Nothing works until this is set. |
+| Pill says *Speech service cannot be reached (your-gpu-box.lan:10301)* | Your speech service did not answer: the machine is off, the service stopped, or the address changed. What was transcribed before it went has been typed; the words you were saying when it went have not, and with the corpus on their audio is kept. There is nothing to restart — the next Win+Y tries again — and kvit-dictate does not switch to **On this PC** on its own. [`docs/setup.md`](docs/setup.md) §1 has the details. |
 | Tray says *Speech service cannot be reached (…); retrying in N s* | The same, found while connecting. It retries by itself, waiting 1, 2, 4 … up to 30 s between attempts, and Win+Y retries at once: if the service is back, dictation starts. |
 | Tray says *the server is not answering; retrying in N s* | The translator itself stopped answering. It is restarted and retried the same way; the log says why. |
 | **Test** says `connect_timeout` | Nothing answered: wrong address, machine off, or a firewall. |
@@ -156,7 +159,7 @@ somewhere else still ends it.
 | **Test** says *answered HTTP 200 instead of upgrading* | The URL points at an HTTP API, not the WebSocket endpoint. |
 | **Test** says `server_busy` | Someone else is using that server. |
 | Tray says *this window cannot be dictated into* | A password field, an elevated window, or an application listed as unsupported. [`docs/supported-targets.md`](docs/supported-targets.md) says where this works and where it does not. |
-| Text lands in the wrong place | The caret anchor was wrong. Settings → Appearance & privacy → Show, and see `plan.md` §1.5, which is honest about where anchor estimation fails. |
+| Text lands in the wrong place | The caret anchor was wrong. Settings → Advanced settings → The pill → Show, and see `plan.md` §1.5, which is honest about where anchor estimation fails. |
 | Nothing at all happens on the hotkey | Another program owns that chord. Pick a different one in Settings → Dictation; F13–F24 are almost always free. |
 
 Logs are at `%LOCALAPPDATA%\kvit-dictate\logs` and contain no recognised text unless you turned

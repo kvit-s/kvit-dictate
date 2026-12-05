@@ -468,6 +468,11 @@ if(KD_BUILD_TOOLS)
     # RichEdit needs no import library — Msftedit.dll is loaded at run time.
     add_executable(kd_testtarget WIN32 tools/testtarget/main.cpp)
     target_link_libraries(kd_testtarget PRIVATE kd_core)
+
+    # A PNG of the Settings window opened on a settings file you name, never the live one: for
+    # reviewing a change to the window without installing it. WIC writes the PNG.
+    add_executable(kd_settings_preview tools/settings-preview/main.cpp)
+    target_link_libraries(kd_settings_preview PRIVATE kd_core windowscodecs ole32)
 endif()
 
 # ─── tests ───────────────────────────────────────────────────────────────────────────────────
