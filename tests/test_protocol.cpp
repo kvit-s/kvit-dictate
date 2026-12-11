@@ -545,6 +545,92 @@ KD_TEST(protocol, message_accessors_implement_the_staleness_rule_once) {
     KD_CHECK_EQ(*named_err.session_id(), std::string("s7"));
 }
 
+// ─── §5.2 features and §6.2 `speech` ────────────────────────────────────────────────────────
+
+KD_TEST(protocol, hello_and_hello_ack_carry_features_both_ways) {
+    kd::proto::HelloMsg h;
+    h.features = {"speech", "something-later"};
+    const Message hm = round_trip(Message::of(h));
+    const auto* hg = hm.get_if<kd::proto::HelloMsg>();
+    KD_REQUIRE(hg != nullptr);
+    KD_REQUIRE_EQ(hg->features.size(), size_t{2});
+    KD_CHECK_EQ(hg->features[0], std::string("speech"));
+    KD_CHECK(kd::proto::has_feature(hg->features, kd::proto::kFeatureSpeech));
+    KD_CHECK(!kd::proto::has_feature(hg->features, "Speech"));  // case-sensitive
+
+    kd::proto::HelloAckMsg a;
+    a.features = {"speech"};
+    const Message am = round_trip(Message::of(a));
+    const auto* ag = am.get_if<kd::proto::HelloAckMsg>();
+    KD_REQUIRE(ag != nullptr);
+    KD_CHECK(kd::proto::has_feature(ag->features, kd::proto::kFeatureSpeech));
+}
+
+KD_TEST(protocol, a_hello_that_asks_for_nothing_is_the_hello_proto_1_always_sent) {
+    // The whole compatibility argument of §5.2 rests on this: no feature, no field, so a Server
+    // written before §5.2 sees exactly the bytes it always saw.
+    kd::proto::HelloMsg h;
+    h.client = "kvit-dictate/0.1";
+    const std::string json = kd::proto::encode_control(Message::of(h));
+    KD_CHECK_EQ(json.find("features"), std::string::npos);
+    KD_CHECK_EQ(kd::proto::encode_control(Message::of(kd::proto::HelloAckMsg{})).find("features"),
+                std::string::npos);
+
+    // And a Server that has never heard of it reads a `hello_ack` without it as "none".
+    const Message m = must_decode(R"({"t":"hello_ack","proto":1})");
+    KD_REQUIRE(m.get_if<kd::proto::HelloAckMsg>() != nullptr);
+    KD_CHECK(m.get_if<kd::proto::HelloAckMsg>()->features.empty());
+}
+
+KD_TEST(protocol, features_must_be_an_array_but_a_bad_element_is_skipped) {
+    expect_error(R"({"t":"hello","proto":1,"features":"speech"})", ErrorCode::bad_message);
+    expect_error(R"({"t":"hello_ack","proto":1,"features":{"speech":true}})",
+                 ErrorCode::bad_message);
+    expect_error(R"({"t":"hello","proto":1,"features":null})", ErrorCode::bad_message);
+
+    const Message m = must_decode(R"({"t":"hello","proto":1,"features":[1,"speech",""]})");
+    const auto* h = m.get_if<kd::proto::HelloMsg>();
+    KD_REQUIRE(h != nullptr);
+    KD_REQUIRE_EQ(h->features.size(), size_t{1});
+    KD_CHECK_EQ(h->features[0], std::string("speech"));
+}
+
+KD_TEST(protocol, speech_round_trips_and_is_neither_text_nor_seq) {
+    kd::proto::SpeechMsg sp;
+    sp.session_id = "s7";
+    sp.heard = true;
+    sp.audio_pos_ms = 1234;
+    const Message m = round_trip(Message::of(sp));
+    KD_REQUIRE(m.type() == MessageType::Speech);
+    const auto* got = m.get_if<kd::proto::SpeechMsg>();
+    KD_REQUIRE(got != nullptr);
+    KD_CHECK_EQ(got->session_id, std::string("s7"));
+    KD_CHECK(got->heard);
+    KD_REQUIRE(got->audio_pos_ms.has_value());
+    KD_CHECK_EQ(*got->audio_pos_ms, int64_t{1234});
+
+    // §7.1: it names a session, so a stale one is recognisable; it is not text and it takes no
+    // `seq` (§7.4), so it can never open a gap in the numbering the Client checks.
+    KD_REQUIRE(m.session_id() != nullptr);
+    KD_CHECK_EQ(*m.session_id(), std::string("s7"));
+    KD_CHECK(!m.carries_text());
+    KD_CHECK(!m.consumes_seq());
+
+    const Message bare = must_decode(R"({"t":"speech","session_id":"s7","heard":false})");
+    KD_REQUIRE(bare.get_if<kd::proto::SpeechMsg>() != nullptr);
+    KD_CHECK(!bare.get_if<kd::proto::SpeechMsg>()->heard);
+    KD_CHECK(!bare.get_if<kd::proto::SpeechMsg>()->audio_pos_ms.has_value());
+}
+
+KD_TEST(protocol, speech_requires_a_session_and_a_boolean_heard) {
+    expect_error(R"({"t":"speech","heard":true})", ErrorCode::bad_message);
+    expect_error(R"({"t":"speech","session_id":"s7"})", ErrorCode::bad_message);
+    expect_error(R"({"t":"speech","session_id":"s7","heard":1})", ErrorCode::bad_message);
+    expect_error(R"({"t":"speech","session_id":"bad id","heard":true})", ErrorCode::bad_message);
+    expect_error(R"({"t":"speech","session_id":"s7","heard":true,"audio_pos_ms":-1})",
+                 ErrorCode::bad_message);
+}
+
 // ─── §8.2 stable_bytes ──────────────────────────────────────────────────────────────────────
 
 KD_TEST(protocol, is_valid_stable_offset_rejects_offsets_inside_a_utf8_sequence) {
@@ -654,7 +740,7 @@ KD_TEST(protocol, message_type_spellings_round_trip) {
         {MessageType::HelloAck, "hello_ack"},  {MessageType::Loading, "loading"},
         {MessageType::Ready, "ready"},         {MessageType::Partial, "partial"},
         {MessageType::Final, "final"},         {MessageType::Stopped, "stopped"},
-        {MessageType::Error, "error"},
+        {MessageType::Speech, "speech"},       {MessageType::Error, "error"},
     };
     for (const auto& [t, text] : table) {
         KD_CHECK_EQ(kd::proto::to_string(t), text);
@@ -675,6 +761,9 @@ KD_TEST(protocol, message_direction_table_matches_the_catalogue) {
     KD_CHECK(kd::proto::is_server_message(MessageType::Partial));
     KD_CHECK(kd::proto::is_server_message(MessageType::HelloAck));
     KD_CHECK(!kd::proto::is_client_message(MessageType::Ready));
+    // §6.2: what the Server hears. A Client that sent it would be confused about its role.
+    KD_CHECK(kd::proto::is_server_message(MessageType::Speech));
+    KD_CHECK(!kd::proto::is_client_message(MessageType::Speech));
     // §6.2: "error is bidirectional; the Client sends it too."
     KD_CHECK(kd::proto::is_client_message(MessageType::Error));
     KD_CHECK(kd::proto::is_server_message(MessageType::Error));

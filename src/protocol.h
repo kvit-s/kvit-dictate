@@ -319,9 +319,20 @@ enum class MessageType : uint8_t {
     Partial,
     Final,
     Stopped,
+    // Server -> Client, and only to a Client that asked for it in `hello.features` (§6.2).
+    Speech,
     // Bidirectional
     Error,
 };
+
+// §5.2 optional features. A Client lists the ones it wants in `hello.features`; a Server lists
+// the ones it will honour in `hello_ack.features`. A feature neither side named does not exist
+// on that connection, which is what lets one add a message type without a proto bump: a peer
+// that never asked never receives it.
+inline constexpr const char* kFeatureSpeech = "speech";
+
+// True if `features` names `feature`. Case-sensitive, as every protocol string is.
+bool has_feature(const std::vector<std::string>& features, std::string_view feature) noexcept;
 
 const char* to_string(MessageType t) noexcept;              // the wire `t` value
 bool message_type_from_string(std::string_view s, MessageType& out) noexcept;
@@ -353,6 +364,9 @@ struct HelloMsg {
     // have the named model answers `model_unavailable`; substituting another is forbidden,
     // because the result is transcripts that are merely worse and nobody notices.
     std::optional<std::string> model;
+    // O, §5.2. The optional features this Client wants, e.g. {"speech"}. Empty is omitted on the
+    // wire, and means none.
+    std::vector<std::string> features;
 };
 
 struct StartMsg {
@@ -401,6 +415,10 @@ struct HelloAckMsg {
     // inferred a one-model server from an absent catalogue would hide every other model the
     // server has. The settings page falls back to a free-text field instead.
     std::vector<ModelInfo> models;
+    // O, §5.2. The features the Client asked for that this Server will honour. A Server lists
+    // only features the Client named; absent or empty means none, which is what every Server
+    // written before §5.2 says by saying nothing.
+    std::vector<std::string> features;
 };
 
 struct LoadingMsg {
@@ -441,6 +459,17 @@ struct StoppedMsg {
     std::optional<std::string> reason;    // O
 };
 
+// §6.2 `speech`: the Server's own voice detection started or stopped hearing speech in this
+// session's audio. Sent only under the `speech` feature (§5.2). It carries no text and consumes
+// no `seq`: it says what the Server *hears*, which is the one thing the Client's level meter
+// cannot tell it — a meter that moves for a voice the recogniser never hears looks, from the
+// Client, exactly like a slow transcriber.
+struct SpeechMsg {
+    std::string session_id;               // R
+    bool heard = false;                   // R
+    std::optional<int64_t> audio_pos_ms;  // O, ≥0, where in the session's audio it happened
+};
+
 struct ErrorMsg {
     ErrorCode code = ErrorCode::internal_error;  // R
     std::string code_raw;                        // the wire spelling, kept for unknown codes
@@ -461,7 +490,7 @@ class Message {
 public:
     using Body = std::variant<HelloMsg, StartMsg, StopMsg, CancelMsg, DiscontinuityMsg,
                               HelloAckMsg, LoadingMsg, ReadyMsg, PartialMsg, FinalMsg,
-                              StoppedMsg, ErrorMsg>;
+                              StoppedMsg, SpeechMsg, ErrorMsg>;
 
     Message() : body_(HelloMsg{}) {}
     explicit Message(Body b) : body_(std::move(b)) {}

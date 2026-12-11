@@ -89,6 +89,9 @@ int serve_connection(WsConnection& conn, const TranslatorConfig& cfg) {
     // what establishes that both peers agree on the message set.
     bool have_hello = false;
     std::string hello_model;
+    // §5.2: whether this Client asked to be told what the endpointer hears. Honoured for every
+    // backend, because the endpointer is the same code in front of all of them.
+    bool speech_reports = false;
     while (!have_hello) {
         WsOpcode opcode = WsOpcode::Binary;
         std::string message;
@@ -181,9 +184,16 @@ int serve_connection(WsConnection& conn, const TranslatorConfig& cfg) {
         // prompt, and saying so lets the client grey out a box that would do nothing.
         info.context_supported = cfg.backend == BackendKind::OpenAiHttp;
         ack.models.push_back(std::move(info));
+        // §5.2: echo only what was asked for and is understood here. A feature the Client did
+        // not name stays off, so a Client written before §5.2 never meets `speech`.
+        if (proto::has_feature(hello->features, proto::kFeatureSpeech)) {
+            ack.features.emplace_back(proto::kFeatureSpeech);
+            speech_reports = true;
+        }
         if (!sink.send(proto::Message::of(std::move(ack)))) return kExitTransport;
-        KD_LOG_INFO("handshake_ok client=%s model=%s",
-                    hello->client.value_or(std::string("?")).c_str(), hello_model.c_str());
+        KD_LOG_INFO("handshake_ok client=%s model=%s speech_reports=%s",
+                    hello->client.value_or(std::string("?")).c_str(), hello_model.c_str(),
+                    speech_reports ? "on" : "off");
         have_hello = true;
     }
 
@@ -293,6 +303,7 @@ int serve_connection(WsConnection& conn, const TranslatorConfig& cfg) {
     // own measurement, after the backend has been dictated with.
     session_cfg.emit_partials = !cfg.finalize_only;
     session_cfg.publish_stable_partials = false;
+    session_cfg.emit_speech = speech_reports;
     session_cfg.revision_dir = cfg.revision_dir;
     session_cfg.hostile_stability = cfg.hostile_stability;
 

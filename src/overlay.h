@@ -298,6 +298,17 @@ public:
     // See `App::publish_listening_state`.
     void set_transcriber_lag(uint64_t lag_ms);
 
+    // The microphone's meter hears a voice and the translator's endpointer hears none of it, so
+    // nothing is being transcribed at all. The pill's note line then says "not hearing you,
+    // speak up or check the microphone" instead of any lag, in Listening and Speaking only.
+    //
+    // The other half of what `set_transcriber_lag` used to be asked to mean. Without a word from
+    // the translator the two cases are one picture — the meter moves, no words come back — and on
+    // 2026-10-31 the pill called a voice the endpointer could not hear "still transcribing".
+    // listening_note.h has the rule; the translator's `speech` message (docs/protocol.md §6.2)
+    // is its evidence.
+    void set_not_hearing(bool not_hearing);
+
     // Position. An absent anchor means "no usable estimate", which drives the fallback the
     // config in anchor.h selected — the overlay never invents a position from a stale anchor.
     void set_anchor(const std::optional<anchor::Anchor>& a);

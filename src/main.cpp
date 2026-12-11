@@ -52,6 +52,7 @@
 #include "normalizer.h"
 #include "injector.h"
 #include "ipc_client.h"
+#include "listening_note.h"
 #include "translator.h"
 #include "overlay.h"
 #include "protocol.h"
@@ -151,12 +152,6 @@ constexpr uint64_t kScrollRepinMs = 6000;
 // crash can cost is this plus whatever has not been committed by the recogniser yet, and a
 // second is far inside the gap between utterances.
 constexpr uint64_t kRecoverySaveMs = 1000;
-
-// How long after the last voiced frame the speaker still counts as mid-speech, for the one
-// decision that depends on it: whether a late preview is worth mentioning. Two seconds spans the
-// gap between two sentences of a continuing passage and expires well inside a real pause — which
-// is shorter than `endpoint_silence_ms`, so the note is gone before the endpointer even fires.
-constexpr uint64_t kSpeechRecentMs = 2000;
 
 // `scheme://host:port` out of a URL, lowercased, or empty when there is no authority to take.
 // Used for one question only: are the rewriter and the speech service the same machine, and
@@ -478,6 +473,7 @@ private:
     void corpus_open();
     // What the corpus needs to know about a `partial` or `final` to be replayable offline.
     void corpus_note_text(const kd::proto::Message& m);
+    void corpus_note_speech(const kd::proto::SpeechMsg& sp);
     // Push the microphone level and the transcriber's lag at the pill, and pick between
     // Listening and Speaking from the first of them. Called from the tick that already runs.
     void publish_listening_state();
@@ -755,9 +751,12 @@ private:
     void save_settings_now(const char* why);
     uint64_t recovery_saved_ms_ = 0;
 
-    // When the microphone last heard a voice. Only publish_listening_state() reads it, to decide
-    // whether a late preview is something the speaker is actually waiting on.
-    uint64_t last_speech_ms_ = 0;
+    // What the pill's note line says about listening (listening_note.h): fed the meter on every
+    // tick, the newest words as they arrive, and the translator's `speech` reports. Only
+    // publish_listening_state() reads its answer.
+    kd::ListeningWatch listening_;
+    // The last "not hearing you" answer, so the log says when it changed rather than every tick.
+    bool not_hearing_shown_ = false;
 
     // corpus.h. Recording is per session and only when `privacy.corpus.enabled`; `corpus_skip_`
     // is the per-session opt-out from the tray, which survives until the session ends and is
@@ -801,10 +800,6 @@ private:
     // The microphone's own level, 0 to 1, written by the capture thread and read by the UI
     // thread's tick. See note_input_level() for why this exists at all.
     std::atomic<float> input_level_{0.0f};
-    // When the last `partial` or `final` carrying text arrived, and whether we are waiting for
-    // one. Together they are how long the pill has had nothing new to show while the microphone
-    // was open — the other half of "is it listening?", and the half the level cannot answer.
-    uint64_t last_text_ms_ = 0;
     std::mutex hook_mutex_;
     std::deque<HookNote> hook_queue_;
     std::atomic<bool> anchor_dirty_{false};
@@ -1829,6 +1824,17 @@ void App::drain_ipc_queue() {
             ipc_queue_.pop_front();
         }
 
+        if (const auto* ack = m.get_if<kd::proto::HelloAckMsg>()) {
+            // docs/protocol.md §5.2: did the translator agree to say what it hears? Per
+            // connection — a reconnect asks again — and logged, because "why did the pill say
+            // still transcribing" is answered by whether it had anything better to go on.
+            const bool reports = kd::proto::has_feature(ack->features, kd::proto::kFeatureSpeech);
+            listening_.set_reports(reports);
+            KD_LOG_INFO("the translator %s what it hears; the pill %s",
+                        reports ? "reports" : "does not report",
+                        reports ? "can say when it is not hearing you"
+                                : "falls back to the level meter alone");
+        }
         if (const auto* ready = m.get_if<kd::proto::ReadyMsg>()) {
             loaded_model_ = ready->model;
             respawn_attempts_ = 0;
@@ -1881,12 +1887,20 @@ void App::drain_ipc_queue() {
                 // state() measures the pill's silence from here, which is why it is stamped on
                 // text arriving rather than on any message: a `stopped` or an `error` is not
                 // something the speaker can read.
-                last_text_ms_ = clock_.now_ms();
+                listening_.on_text(clock_.now_ms());
                 if (!service_problem_.empty()) {
                     KD_LOG_INFO("the speech service answers again");
                     service_problem_.clear();
                 }
             }
+        }
+
+        // docs/protocol.md §6.2: the translator's endpointer started or stopped hearing speech.
+        // The machine has already dropped one for a session that is over or being discarded.
+        if (const auto* sp = m.get_if<kd::proto::SpeechMsg>();
+            sp != nullptr && outcome.verdict == kd::Verdict::Accept) {
+            listening_.on_heard(sp->heard, clock_.now_ms());
+            corpus_note_speech(*sp);
         }
 
         if (m.get_if<kd::proto::StoppedMsg>() != nullptr &&
@@ -2923,9 +2937,10 @@ void App::begin_dictation() {
     // The transcriber's lag is measured from the newest words the user has seen, and at this
     // instant that is "none yet, and none owed": stamping now means the pill waits a whole
     // kLagNoteMs from activation before it can complain, rather than opening on a caption
-    // inherited from the previous session's last utterance.
-    last_text_ms_ = clock_.now_ms();
-    last_speech_ms_ = 0;
+    // inherited from the previous session's last utterance. And the translator has heard
+    // nothing of this session yet.
+    listening_.begin(clock_.now_ms());
+    not_hearing_shown_ = false;
     input_level_.store(0.0f, std::memory_order_relaxed);
     scroll_touched_ms_ = 0;
     asr_utterance_open_ = false;
@@ -3110,6 +3125,9 @@ void App::publish_listening_state() {
         input_level_.store(0.0f, std::memory_order_relaxed);
         overlay_->set_input_level(0.0f);
         overlay_->set_transcriber_lag(0);
+        overlay_->set_not_hearing(false);
+        listening_.mic_closed();
+        not_hearing_shown_ = false;
         return;
     }
 
@@ -3135,26 +3153,32 @@ void App::publish_listening_state() {
         overlay_->set_state(want);
     }
 
-    // How long the pill has had nothing new to show — but only while the speaker is mid-speech.
+    // What the note line says (listening_note.h): nothing, "still transcribing, Ns behind", or
+    // "not hearing you, speak up or check the microphone".
     //
-    // The first version reported the age of the newest text and nothing else, and so it fired on
-    // every ordinary pause. Stop talking and three things happen in order, all of them correct:
-    // the endpointer spends `endpoint_silence_ms` (1500 ms here) deciding you have stopped, the
-    // flush re-decodes the whole utterance, and the `final` lands three to five seconds after
-    // your last syllable. Every one of those seconds counted as lag, so the pill announced it was
-    // waiting on the transcriber at precisely the moment the transcriber was on schedule.
-    // Reported as "why is it waiting on transcriber when I pause talking — that message doesn't
-    // make much sense". It doesn't.
+    // Both are only worth saying in the state the complaint they answer describes — *talking*
+    // and seeing nothing — and the watch keeps that rule: stop speaking, and the endpointer's
+    // `endpoint_silence_ms` plus the flush mean the words land seconds after the last syllable,
+    // on schedule, which the first version of the lag note announced as a stall on every pause.
     //
-    // The note is only worth showing in the state the complaint it answers describes: *talking*
-    // and seeing nothing. Once the speaker stops, the words are coming and no caption helps.
-    // `kSpeechRecentMs` is the grace after the last voiced frame — long enough to span the gap
-    // between two sentences of a continuing passage, short enough that a real pause clears it.
-    const uint64_t now = clock_.now_ms();
-    if (speaking) last_speech_ms_ = now;
-    const bool mid_speech = last_speech_ms_ != 0 && now - last_speech_ms_ <= kSpeechRecentMs;
-    const bool stale = last_text_ms_ != 0 && now > last_text_ms_;
-    overlay_->set_transcriber_lag(mid_speech && stale ? now - last_text_ms_ : uint64_t{0});
+    // What the watch adds is the translator's word on whether it hears the voice at all. The
+    // meter cannot tell "heard, and the words are late" from "never heard", and on 2026-10-31 it
+    // called a voice at the endpointer's -55 dBFS floor "still transcribing" while nothing was.
+    // Without that word (a translator that did not answer `speech` in `hello_ack`) the watch
+    // falls back to the meter alone, exactly as before.
+    const kd::ListeningNote note = listening_.tick(clock_.now_ms(), speaking);
+    overlay_->set_transcriber_lag(note.lag_ms);
+    overlay_->set_not_hearing(note.not_hearing);
+    if (note.not_hearing != not_hearing_shown_) {
+        not_hearing_shown_ = note.not_hearing;
+        // At INFO: "the pill said it could not hear me" has to be answerable from the log, and
+        // it changes at most a few times a session.
+        KD_LOG_INFO("pill: %s (meter level %.2f, translator %s)",
+                    note.not_hearing ? "not hearing you — the meter hears speech the translator "
+                                       "does not"
+                                     : "not-hearing note cleared",
+                    static_cast<double>(level), listening_.hearing() ? "hearing" : "silent");
+    }
 }
 
 void App::render_preview(std::string_view tail) {
@@ -3476,6 +3500,17 @@ void App::corpus_note_text(const kd::proto::Message& m) {
     }
     e.set("text", kd::json::Value::string(p != nullptr ? p->text : f->text));
     corpus_.event(p != nullptr ? "partial" : "final", std::move(e));
+}
+
+// Beside the text, so a recording answers "did the translator hear this stretch at all?" without
+// re-running its endpointer over the WAV — the first question a "words missing" report asks.
+void App::corpus_note_speech(const kd::proto::SpeechMsg& sp) {
+    if (!corpus_.active()) return;
+    kd::json::Value e = kd::json::Value::object();
+    e.set("heard", kd::json::Value::boolean(sp.heard));
+    e.set("audio_pos_ms", sp.audio_pos_ms.has_value() ? kd::json::Value::number(*sp.audio_pos_ms)
+                                                      : kd::json::Value::null());
+    corpus_.event("speech", std::move(e));
 }
 
 // ─── Crash recovery ─────────────────────────────────────────────────────────────────────────

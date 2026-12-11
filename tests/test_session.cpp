@@ -1337,3 +1337,85 @@ KD_TEST(session, child_respawned_drives_a_first_connection_too) {
     KD_REQUIRE_EQ(out.to_send.size(), size_t{1});
     KD_CHECK(sends(out, proto::MessageType::Hello));
 }
+
+// ═══════════════════════════════════════════════════════════════════════════════════════════
+//  docs/protocol.md §5.2 and §6.2 — asking the Server what it hears
+// ═══════════════════════════════════════════════════════════════════════════════════════════
+
+namespace {
+
+proto::Message speech_msg(const std::string& sid, bool heard) {
+    proto::SpeechMsg sp;
+    sp.session_id = sid;
+    sp.heard = heard;
+    return proto::Message::of(sp);
+}
+
+bool hello_asks_for_speech(const kd::SessionMachine::Outcome& o) {
+    for (const auto& msg : o.to_send) {
+        if (const auto* h = msg.get_if<proto::HelloMsg>()) {
+            return proto::has_feature(h->features, proto::kFeatureSpeech);
+        }
+    }
+    return false;
+}
+
+}  // namespace
+
+// Both `hello`s the machine writes ask for it: the first connection and every reconnect. A
+// reconnect that forgot would leave the pill blaming a slow transcriber again after one crash.
+KD_TEST(session, every_hello_asks_for_speech_reports) {
+    kd::ManualClock clock(1000);
+    kd::SessionMachine first(clock, kd::SessionConfig{});
+    KD_REQUIRE_EQ(first.on_transport(TransportEvent::Connected).verdict, Verdict::Accept);
+    KD_CHECK(hello_asks_for_speech(first.on_transport(TransportEvent::PeerValidated)));
+
+    kd::SessionMachine net(clock, kd::SessionConfig{});
+    KD_CHECK(hello_asks_for_speech(net.on_transport(TransportEvent::ChildRespawned)));
+}
+
+// It is a report, not a transition: accepted for the live session, and nothing about the session
+// — its state, its `seq` high-water mark, its effects — moves because of it.
+KD_TEST(session, speech_for_the_live_session_is_accepted_and_changes_nothing) {
+    kd::ManualClock clock(1000);
+    kd::SessionMachine m(clock, kd::SessionConfig{});
+    bring_to_idle(m);
+    const std::string sid = start_session(m);
+
+    auto out = m.on_message(speech_msg(sid, true));
+    KD_CHECK_EQ(out.verdict, Verdict::Accept);
+    KD_CHECK(out.effects.empty());
+    KD_CHECK(out.to_send.empty());
+    KD_CHECK_EQ(m.state(), proto::ConnState::Running);
+    KD_CHECK_EQ(m.last_seq(), uint64_t{0});
+
+    // The text after it still starts the sequence at 1, so no gap was opened.
+    out = m.on_message(partial_msg(sid, 1, 1, "hello", 0));
+    KD_CHECK_EQ(out.verdict, Verdict::Accept);
+    KD_CHECK_EQ(m.on_message(speech_msg(sid, false)).verdict, Verdict::Accept);
+    KD_CHECK_EQ(m.last_seq(), uint64_t{1});
+}
+
+// A report about a session that is over describes somebody else's audio. Applied to the live
+// session it would say the user is heard when they are not, which is the lie this exists to end.
+KD_TEST(session, speech_for_a_stale_or_absent_session_is_dropped) {
+    kd::ManualClock clock(1000);
+    kd::SessionMachine m(clock, kd::SessionConfig{});
+    bring_to_idle(m);
+    KD_CHECK_EQ(m.on_message(speech_msg("s0", true)).verdict, Verdict::DropStaleSession);
+
+    const std::string sid = start_session(m);
+    KD_CHECK_EQ(m.on_message(speech_msg("s0", true)).verdict, Verdict::DropStaleSession);
+    KD_CHECK_EQ(m.state(), proto::ConnState::Running);
+    KD_CHECK_EQ(m.current_session_id(), sid);
+}
+
+KD_TEST(session, speech_after_a_cancel_is_discarded_with_the_text) {
+    kd::ManualClock clock(1000);
+    kd::SessionMachine m(clock, kd::SessionConfig{});
+    bring_to_idle(m);
+    const std::string sid = start_session(m);
+    const auto out = m.on_local(LocalEvent::EscPressed);
+    KD_REQUIRE(sends(out, proto::MessageType::Cancel));
+    KD_CHECK_EQ(m.on_message(speech_msg(sid, true)).verdict, Verdict::DropCancelledSession);
+}

@@ -101,6 +101,7 @@
 #include <utility>
 
 #include "overlay.h"
+#include "listening_note.h"
 #include "theme.h"
 #include "util/log.h"
 #include "util/utf8.h"
@@ -371,25 +372,13 @@ constexpr uint32_t kScrollTrack[2] = {0x24000000, 0x2CFFFFFF};
 // That trade is the right way round: an indicator nobody can see has no accuracy to protect.
 constexpr float kScrollThumbMaxFraction = 0.72f;
 
-// ─── When a stalled transcriber gets said out loud (overlay.h, set_transcriber_lag) ─────────
+// ─── What the note line says about listening (overlay.h, set_transcriber_lag) ───────────────
 //
-// Below this the pill says nothing: a batch model behind a hop takes a second or two to answer
-// on a good day, and a caption that appeared every time it did would be noise. Past it the
-// speaker has been talking into a preview that has not moved for long enough to wonder whether
-// anything is on, and the honest answer — it is listening, the words have not come back — is
-// better than leaving them to guess from a dot.
-//
-// **The caller decides whether the wait is worth mentioning, not this file.** The first version
-// measured lag as "time since the last text arrived" and nothing else, which made it fire on
-// every ordinary pause: stop speaking, the endpointer spends `endpoint_silence_ms` deciding you
-// have stopped, the flush re-decodes the whole utterance, and the words land three to five
-// seconds after your last syllable. Every one of those seconds counted as lag, so the pill said
-// it was waiting on the transcriber at the exact moment the transcriber was doing its job on
-// schedule. Reported as "why is it waiting on transcriber when I pause talking — that message
-// doesn't make much sense". It doesn't. `App::publish_listening_state` now reports a lag only
-// while the speaker is actually mid-speech, which is the only state in which a late preview is
-// something they can act on.
-constexpr uint64_t kLagNoteMs = 4000;
+// `kLagNoteMs` and the wording live in listening_note.h, beside the rule that decides between
+// "still transcribing" and "not hearing you", so the tests can read them without a window. The
+// rule itself — whether the wait is worth mentioning at all — is the caller's, not this file's:
+// `App::publish_listening_state` reports a lag only while the speaker is mid-speech, and only
+// for speech the translator has said it heard.
 
 // A caret is a solid 1-DIP bar and does not blink (docs/editing.md §7.1). overlay.h is explicit
 // that this window runs no render loop, and a blinking caret needs a ~530 ms timer for the whole
@@ -897,6 +886,8 @@ struct OverlayCore {
     // two halves of "is it listening?" that a static dot could not tell apart.
     float input_level = 0.0f;
     uint64_t transcriber_lag_ms = 0;
+    // overlay.h set_not_hearing: the meter hears a voice the translator does not.
+    bool not_hearing = false;
 
     bool want_visible = false;
     bool dirty = true;
@@ -1280,16 +1271,13 @@ HRESULT OverlayCore::paint_once() {
         // toast that disappears before the user has finished reading their own document.
         note = utf8::to_utf16_or_empty("\xE2\x9A\xA0 ");  // U+26A0 WARNING SIGN
         note.append(wide_or_log(violation_reason, "violation reason"));
-    } else if (transcriber_lag_ms >= kLagNoteMs &&
+    } else if ((not_hearing || transcriber_lag_ms >= kLagNoteMs) &&
                (state == OverlayState::Listening || state == OverlayState::Speaking)) {
-        // The words are still coming; they are just behind. Said here rather than through
-        // `state`, because the session is not in a different state and the microphone has not
-        // done anything wrong — see set_transcriber_lag(). The seconds are in it because "5s"
-        // and "20s" call for different reactions from the speaker.
-        std::string line = "still transcribing, ";
-        line += std::to_string(transcriber_lag_ms / 1000);
-        line += "s behind";
-        note = utf8::to_utf16_or_empty(line);
+        // Said here rather than through `state`, because the session is not in a different
+        // state: the microphone is open either way. "not hearing you" is the one the speaker can
+        // act on, and listening_note_line() puts it first; "still transcribing" means the words
+        // are coming and are only behind — see set_transcriber_lag().
+        note = utf8::to_utf16_or_empty(listening_note_line(transcriber_lag_ms, not_hearing));
     } else {
         note = utf8::to_utf16_or_empty(state_note(em, state, !body.empty()));
     }
@@ -2290,6 +2278,12 @@ void Overlay::set_transcriber_lag(uint64_t lag_ms) {
     const bool now = lag_ms >= kLagNoteMs;
     impl_->transcriber_lag_ms = lag_ms;
     if (was != now) impl_->dirty = true;
+}
+
+void Overlay::set_not_hearing(bool not_hearing) {
+    if (impl_->not_hearing == not_hearing) return;
+    impl_->not_hearing = not_hearing;
+    impl_->dirty = true;
 }
 
 void Overlay::set_anchor(const std::optional<anchor::Anchor>& a) {

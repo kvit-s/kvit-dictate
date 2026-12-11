@@ -353,7 +353,9 @@ SessionMachine::Outcome SessionMachine::on_message(const proto::Message& m) {
     if (const std::string* sid = m.session_id()) {
         const bool current = !s.session_id.empty() && *sid == s.session_id;
         if (!current) {
-            if (m.carries_text()) {
+            // `speech` is dropped with the text: it describes audio of a session that is over,
+            // and applied to the current one it would say the user is heard when they are not.
+            if (m.carries_text() || t == proto::MessageType::Speech) {
                 // The rule this module exists for. Not clamped, not queued, not injected.
                 out.verdict = Verdict::DropStaleSession;
                 return out;
@@ -470,6 +472,19 @@ SessionMachine::Outcome SessionMachine::on_message(const proto::Message& m) {
             s.enter(proto::ConnState::Finalizing);
             out.effects.push_back(Effect::SurfaceWarning);
             out.verdict = Verdict::Accept;
+            return out;
+        }
+
+        case proto::MessageType::Speech: {
+            // §6.2: what the Server hears. It changes no state here and consumes no `seq` —
+            // the owner reads it for the pill — but it is only meaningful while a session is
+            // open and not being thrown away.
+            if (s.state != proto::ConnState::Running && s.state != proto::ConnState::Finalizing &&
+                s.state != proto::ConnState::Cancelling) {
+                out.verdict = Verdict::DropStaleSession;
+                return out;
+            }
+            out.verdict = s.discarding ? Verdict::DropCancelledSession : Verdict::Accept;
             return out;
         }
 
@@ -959,6 +974,10 @@ SessionMachine::Outcome SessionMachine::on_transport(TransportEvent e) {
             proto::HelloMsg hello;
             hello.proto = proto::kProtoVersion;
             hello.client = "kvit-dictate/0.1";
+            // §5.2: ask the Server to say what it hears. One that does not know the feature
+            // ignores the field and never sends `speech`; the owner learns which from
+            // `hello_ack.features` and keeps the pill's older behaviour when it is absent.
+            hello.features.emplace_back(proto::kFeatureSpeech);
             out.to_send.push_back(proto::Message::of(std::move(hello)));
             out.verdict = Verdict::Accept;
             return out;
@@ -1032,6 +1051,10 @@ SessionMachine::Outcome SessionMachine::on_transport(TransportEvent e) {
             proto::HelloMsg hello;
             hello.proto = proto::kProtoVersion;
             hello.client = "kvit-dictate/0.1";
+            // §5.2: ask the Server to say what it hears. One that does not know the feature
+            // ignores the field and never sends `speech`; the owner learns which from
+            // `hello_ack.features` and keeps the pill's older behaviour when it is absent.
+            hello.features.emplace_back(proto::kFeatureSpeech);
             out.to_send.push_back(proto::Message::of(std::move(hello)));
             out.verdict = Verdict::Reconnected;
             return out;

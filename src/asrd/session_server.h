@@ -111,6 +111,17 @@ struct SessionServerConfig {
     // revising backend safe, which is why this is a separate switch and not a tuning.
     bool publish_stable_partials = false;
 
+    // Whether to send `speech` (docs/protocol.md §6.2) when the endpointer starts and stops
+    // hearing speech. Only when the Client asked for it in `hello.features` (§5.2): a Client that
+    // did not ask would treat the message type as unknown, which §4.2 makes fatal.
+    //
+    // This is the only place that knows. The Client's level meter moves for any sound loud enough
+    // to see, and on 2026-10-31 it moved for a voice sitting at `energy_abs_floor_dbfs`, which
+    // this endpointer never opened an utterance for — so the pill said "still transcribing" about
+    // words nothing was transcribing. Speech here means what the endpointer decided, after its
+    // `min_speech_ms` onset and up to its `hangover_ms`, and nothing else.
+    bool emit_speech = false;
+
     // An utterance that decodes to nothing produces no `final`: emitting an empty one would
     // burn a `seq` and a `utterance_id` to say nothing.
     bool emit_empty_finals = false;
@@ -201,6 +212,8 @@ private:
     void emit_partial(const std::string& text, uint64_t stable_bytes);
     void emit_final(const std::string& text, uint64_t stable_bytes);
     void send_stopped(const char* reason);
+    // `speech`, when `emit_speech` is on and the answer has changed. Connection thread only.
+    void report_heard(bool heard, uint64_t vad_sample);
     void fail_session(proto::ErrorCode code, const std::string& msg);
     void fail_fatal(proto::ErrorCode code, const std::string& msg);
     [[nodiscard]] uint64_t audio_pos_ms_locked() const noexcept;
@@ -256,6 +269,10 @@ private:
     uint32_t decode_failures_ = 0;
 
     std::vector<VadItem> items_;  // scratch for on_audio, so it does not allocate per frame
+
+    // What the last `speech` said. Connection thread only. Starts false with every session: a
+    // session opens hearing nothing, so only a change from that is news.
+    bool heard_reported_ = false;
 };
 
 // ─── When a hypothesis has taken something back ─────────────────────────────────────────────

@@ -586,6 +586,42 @@ Selecting a different model means **a new connection**, not a second `ready` on 
 The Client already tears down and reconnects when the model setting changes; the Server does not
 have to support mid-connection reconfiguration, and MUST NOT accept a second `hello`.
 
+### 5.2 Optional features
+
+A feature is something a Server does only for a Client that asked for it. Both fields are
+optional, and a peer that implements neither is fully conforming.
+
+```
+Client                                                    Server
+  |  0x01 {"t":"hello","proto":1,"features":["speech"]}  -->  |
+  |  <-- 0x01 {"t":"hello_ack","proto":1,"features":["speech"]}
+```
+
+- `hello.features` is the list of features the Client wants. Absent or empty means none.
+- `hello_ack.features` is the list of those the Server will honour. A Server MUST list only
+  features the Client named, and MUST NOT behave as if a feature were on unless it listed it.
+  Absent or empty means none.
+- A feature that is not on for the connection does not exist on it. In particular a Server MUST
+  NOT send a message type that only a feature introduces unless that feature is on.
+- A name either side does not recognise is ignored. Feature names are case-sensitive strings of
+  1–64 bytes; an element that is not one is skipped rather than failing the handshake, on the
+  reasoning of `models[]` in §5.1. `features` itself MUST be an array when present
+  (`bad_message` otherwise).
+
+**Why this exists, and why it costs no `proto` number.** §4.2 makes an unknown `t` fatal, and
+§13 lists the set of message types among the things that need a new `proto`. Both rules protect
+a receiver from a message it cannot understand. A message type that is sent only to a Client
+that asked for it by name cannot reach a receiver that does not understand it: a Client written
+before this section never asks, and a Server written before it ignores the unknown `hello` field
+(§4.2) and answers with a `hello_ack` that lists nothing. So the old pair, and either half of it
+paired with a new one, behave exactly as before.
+
+The features defined in proto 1:
+
+| Name | Adds | Section |
+|---|---|---|
+| `speech` | the `speech` message, Server → Client | §6.2 |
+
 ---
 
 ## 6. Message catalogue
@@ -603,6 +639,7 @@ schema. Field tables below use: **R** required, **O** optional.
 | `proto` | integer | R | `1` in this version. Range 1..65535. |
 | `client` | string | O | Client build id, e.g. `"kvit-dictate/0.1"`. Diagnostics only; never parsed for behaviour. |
 | `model` | string | O | Requested model id, §5.1. Absent means the Server's default. An id the Server does not have is fatal `model_unavailable`, never a silent substitution. `[A-Za-z0-9_.-]{1,64}`. |
+| `features` | array of string | O | Optional features the Client wants, §5.2, e.g. `["speech"]`. Absent means none. |
 
 #### `start`
 
@@ -690,6 +727,7 @@ Client's `READY_TIMEOUT_MS` restarts on each `loading`.
 | `proto` | integer | R | The accepted version; MUST equal the offered `proto`. |
 | `server` | string | O | Server build id. Diagnostics only. |
 | `models` | array | O | Catalogue, §5.1. Each element is an object: `id` (string, R), `display_name` (string, O), `mode` (string, O — the §6.2 `ready.mode` taxonomy), `chunk_ms` (integer, O), `context_supported` (boolean, O, default `false`). A receiver MUST ignore unknown members of an element, and MUST ignore an element with no `id` rather than failing the handshake — a malformed catalogue entry is not worth losing a working connection over. |
+| `features` | array of string | O | The features from `hello.features` that this Server will honour, §5.2. Never one the Client did not name. Absent means none. |
 
 #### `ready`
 
@@ -745,6 +783,36 @@ MUST carry `utterance_id` *n+1* (or the session ends).
 | `reason` | string | O | `"stop"`, `"cancel"`, `"error"`, or `"unknown_session"` (the idempotent case in §6.1). Diagnostics. |
 
 Terminal for the session. The Server MUST send nothing further carrying that `session_id`.
+
+#### `speech`
+
+Sent only when the `speech` feature is on (§5.2).
+
+| Field | Type | R/O | Value |
+|---|---|---|---|
+| `t` | string | R | `"speech"` |
+| `session_id` | string | R | §7.1 |
+| `heard` | boolean | R | `true` when the Server starts hearing speech in the session's audio, `false` when it stops. |
+| `audio_pos_ms` | integer | O | Where in the session's audio timeline it happened, ms, ≥ 0. |
+
+What the Server's own voice detection decided, and nothing else: `heard:true` when it takes the
+audio to be speech — for an endpointing Server, the onset that opens an utterance — and
+`heard:false` when it no longer does, for an endpointing Server after its short hangover rather
+than at the endpoint, which comes far too late to say that. A session opens with nothing heard,
+so the first `speech` of a session, if any, has `heard:true`, and each one after it says the
+opposite of the one before. A Server SHOULD NOT repeat a value.
+
+It carries no text and consumes no `seq` (§7.4). It obeys the same rules as `partial`: dropped by
+the Client when its `session_id` is not current (§7.1), not sent by the Server after it has read
+`cancel`, and discarded by the Client after it has written `cancel` (§10.4).
+
+**Why it exists.** A Client can measure the microphone's level, and a level is not a verdict:
+the meter moves for any sound loud enough to see, while the Server's voice detection decides what
+reaches the model. When the two disagree — a voice under the Server's floor, a gain set too low —
+the Client sees a moving meter and no words, which looks exactly like a slow transcriber, and
+says so. On 2026-10-31 kvit-dictate told its user "still transcribing" about speech its Server
+had never heard. With this message the Client can tell "heard, and the words are late" from "not
+heard at all", and say the right one.
 
 #### `error`
 
@@ -820,7 +888,9 @@ being injected into whatever window the user has since focused (plan.md §6, ris
   normalise, trim, or re-case it.
 
 **The rule, absolute:** the Client MUST drop any `partial` or `final` whose `session_id` is not
-the currently open session — not clamp it, not queue it, not inject it (fixture 014).
+the currently open session — not clamp it, not queue it, not inject it (fixture 014). The same
+holds for `speech` (§6.2): it describes another session's audio, and applied to the current one it
+would say the user is being heard when they are not.
 
 `stopped` and `error` for a non-current session are the exception, and only in one direction:
 the Client MUST NOT apply any text or state from them, but MUST record them for bookkeeping
@@ -850,8 +920,8 @@ the app on the same afternoon — both Clients begin at `s1`.
 
 - Unsigned integer, assigned by the **Server**, scoped to the session (not the utterance),
   starting at `1`, strictly increasing across all `partial` and `final` messages.
-- `loading`, `ready`, `hello_ack`, `stopped` and `error` do **not** consume `seq` numbers; they
-  are not part of the text stream and are never dropped for ordering reasons.
+- `loading`, `ready`, `hello_ack`, `stopped`, `speech` and `error` do **not** consume `seq`
+  numbers; they are not part of the text stream and are never dropped for ordering reasons.
 
 Receiver rules (fixtures 015, 016):
 
@@ -1089,10 +1159,10 @@ The race the design cannot remove: the user presses `Esc` at the same instant th
 commits an utterance. The `final` was written before the `cancel` was read, so ordering on the
 pipe does not help. The resolution splits the obligation:
 
-- **Server:** after *reading* `cancel`, emit no further `partial`/`final` for that session;
-  always emit `stopped`.
-- **Client:** after *writing* `cancel`, discard every subsequent `partial`/`final` for that
-  session regardless of content, until `stopped` arrives. `error` and `stopped` are still
+- **Server:** after *reading* `cancel`, emit no further `partial`/`final`/`speech` for that
+  session; always emit `stopped`.
+- **Client:** after *writing* `cancel`, discard every subsequent `partial`/`final`/`speech` for
+  that session regardless of content, until `stopped` arrives. `error` and `stopped` are still
   processed.
 
 Fixture 019 is exactly this trace.
@@ -1348,10 +1418,12 @@ tolerance the rule was written for.
 A new `proto` number is required to change any of: the framing header layout or the meaning of
 `length`; the set or meaning of frame type bytes; the size limits; the audio format or its
 attribution rule; any required field, its type, or its range; the meaning of `stable_bytes`;
-the identity or ordering rules; the `fatal` semantics; the set of message types.
+the identity or ordering rules; the `fatal` semantics; the set of message types a peer can
+receive without having asked for them (§5.2).
 
 A new `proto` number is **not** required to: add an optional field that a conforming receiver
-ignores; add an error `code` (receivers already handle unknown codes by their `fatal` flag —
+ignores; add a feature (§5.2), including a message type that only the feature introduces; add an
+error `code` (receivers already handle unknown codes by their `fatal` flag —
 see below); tighten a receiver's grapheme boundary check toward fuller UAX #29 conformance;
 change any constant in §1.1 marked as a recommendation rather than a limit.
 
@@ -1361,6 +1433,16 @@ when the speech service behind it does not answer. Before it, that case went out
 load, so the Client could not tell "the service is down" from any other failure and said
 nothing useful. An older Client receives it as an unrecognised code and acts on `fatal`, as the
 rule below requires.
+
+**2026-12-10, still proto 1:** optional features (§5.2) — `hello.features` and
+`hello_ack.features` — and the first of them, `speech`, which adds the Server → Client message
+`speech` (§6.2): the Server saying when its voice detection starts and stops hearing speech. The
+rule above names "the set of message types" as needing a new `proto`, and that stays true of
+every message a peer can receive without asking. A message that only a feature introduces is
+sent only to a Client that named the feature in `hello` and saw it echoed in `hello_ack`, so no
+receiver that predates it can ever be handed it. §5.2 has the argument in full. kvit-asrd
+honours `speech` with every backend; `docs/examples/minimal_server.py` and `server/kvit_asr`
+honour no feature, which is conforming.
 
 Receivers MUST treat an unrecognised `error.code` as a well-formed error and act on `fatal`.
 This is the one place where forward tolerance is allowed, because the alternative — a fatal
@@ -1457,7 +1539,7 @@ has drifted from its specification is worse than no example, because it teaches 
 | `ws_recv_message` / `ws_send` | §2.6.3 | Frames in and out, unmasking what the client sends, reassembling continuations, answering pings |
 | `decode_frame` / `encode_frame` | §3 | `u32` little-endian length covering the type byte, then the type byte, then the payload |
 | `decode_control` | §4 | UTF-8, then JSON, with each failure reported at its own layer |
-| `Connection.handshake` | §5, §5.1 | `hello` → `hello_ack` → `ready`, refusing an unsupported `proto` and an unavailable `model` rather than substituting |
+| `Connection.handshake` | §5, §5.1, §5.2 | `hello` → `hello_ack` → `ready`, refusing an unsupported `proto` and an unavailable `model` rather than substituting. It honours no optional feature, so it never lists one in `hello_ack` and never sends `speech` — which is all §5.2 asks of a Server that does not want them |
 | `Connection.on_*` | §6, §7, §10 | Session routing, one session per connection, idempotent `stop`/`cancel` |
 | `_Handler` | §2.7 | One thread per connection, with an optional limit that refuses in words |
 

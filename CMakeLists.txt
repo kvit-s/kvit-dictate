@@ -185,6 +185,7 @@ set(KD_CORE_SOURCES
     src/corpus.cpp
     src/history.cpp
     src/edit_buffer.cpp
+    src/listening_note.cpp
 
     # Windows-facing, but with no UI: launching and supervising kvit-asrd.exe.
     # openai-translator.md §4.6 — always compiled, never behind KD_ENABLE_SIDECAR_SPAWN.
@@ -219,6 +220,7 @@ set(KD_CORE_HEADERS
     src/corpus.h
     src/history.h
     src/edit_buffer.h
+    src/listening_note.h
     src/translator.h
     src/updater.h
 )
@@ -496,6 +498,7 @@ if(KD_BUILD_TESTS)
         tests/test_settings.cpp
         tests/test_corpus.cpp
         tests/test_edit_buffer.cpp
+        tests/test_listening_note.cpp
         tests/test_normalizer.cpp
         tests/test_injector.cpp
         tests/test_translator.cpp
@@ -569,6 +572,7 @@ if(KD_BUILD_TESTS)
         tray_icon       # src/tray_icon.cpp — the drawn notification icon: fill means mic-open
         corpus          # src/corpus.cpp - the prune rule, which deletes the user's data
         edit_buffer     # src/edit_buffer.cpp
+        listening_note  # src/listening_note.cpp — "still transcribing" against "not hearing you"
         settings        # src/settings.cpp — the round trip, and docs/editing.md §12's block
         normalizer      # src/normalizer.cpp — the term guard and the request/response codecs
         translator      # src/translator.cpp — the client's half of the spawn contract

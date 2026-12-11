@@ -36,6 +36,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstring>
 #include <filesystem>
@@ -395,7 +396,8 @@ TranslatorConfig config_for(const StubSpeechService& stub) {
 // Note that `connect()` deliberately does **not** send `hello` — `SessionMachine` owns that
 // frame and fixture 020 asserts it — so this helper sends it on reaching HANDSHAKE, which is
 // what `src/main.cpp` does too.
-bool attach(kd::IpcClient& client, Observed& seen, const std::string& url) {
+bool attach(kd::IpcClient& client, Observed& seen, const std::string& url,
+            bool ask_for_speech = false) {
     kd::IpcClient::Callbacks cb;
     cb.on_message = [&seen](const kd::proto::Message& m) { seen.note(m); };
     cb.on_error = [&seen](const kd::proto::ProtocolError& e) {
@@ -417,6 +419,7 @@ bool attach(kd::IpcClient& client, Observed& seen, const std::string& url) {
     kd::proto::HelloMsg hello;
     hello.proto = kd::proto::kProtoVersion;
     hello.client = "kd_tests";
+    if (ask_for_speech) hello.features.emplace_back(kd::proto::kFeatureSpeech);
     return client.send_control(kd::proto::Message::of(hello)).ok();
 }
 
@@ -431,9 +434,9 @@ bool attach(kd::IpcClient& client, Observed& seen, const std::string& url) {
 // rather than the default.
 bool run_session(TranslatorHarness& harness, Observed& seen, const std::vector<int16_t>& pcm,
                  bool cancel_instead_of_stop = false, int settle_ms = 6000, int pace_ms = 0,
-                 const std::vector<std::string>& context = {}) {
+                 const std::vector<std::string>& context = {}, bool ask_for_speech = false) {
     kd::IpcClient client;
-    if (!attach(client, seen, harness.url())) return false;
+    if (!attach(client, seen, harness.url(), ask_for_speech)) return false;
     if (!seen.wait_for([&] { return seen.ready || seen.dead || seen.disconnected; })) return false;
     {
         std::lock_guard<std::mutex> lock(seen.m);
@@ -1757,6 +1760,15 @@ public:
         for (const kd::proto::Message& m : messages_) n += m.get_if<T>() != nullptr ? 1 : 0;
         return n;
     }
+    template <typename T>
+    std::vector<T> of() {
+        std::lock_guard<std::mutex> lock(m_);
+        std::vector<T> out;
+        for (const kd::proto::Message& m : messages_) {
+            if (const T* p = m.get_if<T>()) out.push_back(*p);
+        }
+        return out;
+    }
     bool wait_for_stopped(size_t n) {
         std::unique_lock<std::mutex> lock(m_);
         return cv_.wait_for(lock, std::chrono::seconds(15), [&] {
@@ -2005,4 +2017,219 @@ KD_TEST(asrd_session, the_translator_now_declares_context_supported) {
     const auto readys = seen.of<kd::proto::ReadyMsg>();
     KD_REQUIRE_EQ(readys.size(), size_t{1});
     KD_CHECK(readys[0].context_supported);
+}
+
+// ─── docs/protocol.md §5.2 / §6.2: telling the Client what the endpointer hears ──────────────
+//
+// 2026-10-31: the operator's voice sat at `energy_abs_floor_dbfs`, the endpointer never opened an
+// utterance, and the pill said "still transcribing" about words nothing was transcribing. The
+// Client's level meter cannot know what the endpointer decided; these are the cases that make
+// the translator say it.
+
+namespace {
+
+// A tone of `amplitude` (fraction of full scale) after the scorer's calibration window, then
+// silence. `one_utterance` at a chosen level.
+std::vector<int16_t> tone_at(double amplitude, uint32_t speech_ms, uint32_t trailing_ms) {
+    std::vector<int16_t> pcm(static_cast<size_t>(400) * 16, 0);
+    const size_t n = static_cast<size_t>(speech_ms) * 16;
+    for (size_t i = 0; i < n; ++i) {
+        const double t = static_cast<double>(i) / 16000.0;
+        pcm.push_back(static_cast<int16_t>(amplitude * 32767.0 *
+                                           std::sin(2.0 * 3.14159265358979323846 * 300.0 * t)));
+    }
+    pcm.resize(pcm.size() + static_cast<size_t>(trailing_ms) * 16, 0);
+    return pcm;
+}
+
+// RMS of a full-scale-fraction sine, in dBFS: what the endpointer's frame level reads.
+double sine_dbfs(double amplitude) { return 20.0 * std::log10(amplitude / std::sqrt(2.0)); }
+
+}  // namespace
+
+KD_TEST(asrd_session, a_client_that_asks_is_told_when_speech_is_heard_and_when_it_stops) {
+    StubSpeechService stub;
+    KD_REQUIRE(stub.start());
+    stub.set_transcribe({200, R"({"text":"so fix that"})"});
+    TranslatorHarness harness(config_for(stub));
+    KD_REQUIRE(harness.start());
+
+    Observed seen;
+    KD_REQUIRE(run_session(harness, seen, one_utterance(), false, 6000, 0, {},
+                           /*ask_for_speech=*/true));
+
+    const auto acks = seen.of<kd::proto::HelloAckMsg>();
+    KD_REQUIRE_EQ(acks.size(), size_t{1});
+    KD_CHECK(kd::proto::has_feature(acks[0].features, kd::proto::kFeatureSpeech));
+
+    const auto speech = seen.of<kd::proto::SpeechMsg>();
+    KD_REQUIRE_EQ(speech.size(), size_t{2});
+    KD_CHECK(speech[0].heard);
+    KD_CHECK(!speech[1].heard);
+    KD_CHECK_EQ(speech[0].session_id, std::string("s1"));
+    // Placed in the session's own audio: the tone starts after 400 ms of calibration silence,
+    // and the onset is backdated to where its run began, so within a frame or two of that.
+    KD_REQUIRE(speech[0].audio_pos_ms.has_value());
+    KD_CHECK_GE(*speech[0].audio_pos_ms, int64_t{360});
+    KD_CHECK_LE(*speech[0].audio_pos_ms, int64_t{480});
+    // And the end at the hangover after the 700 ms tone, long before the endpoint's final.
+    KD_REQUIRE(speech[1].audio_pos_ms.has_value());
+    KD_CHECK_GE(*speech[1].audio_pos_ms, int64_t{1050});
+    KD_CHECK_LE(*speech[1].audio_pos_ms, int64_t{1200});
+
+    // In order: heard, stopped hearing, then the words, then `stopped`. Nothing after `stopped`.
+    std::vector<kd::proto::MessageType> order;
+    {
+        std::lock_guard<std::mutex> lock(seen.m);
+        for (const auto& m : seen.messages) {
+            const auto t = m.type();
+            if (t == kd::proto::MessageType::Speech || t == kd::proto::MessageType::Final ||
+                t == kd::proto::MessageType::Stopped) {
+                order.push_back(t);
+            }
+        }
+    }
+    KD_REQUIRE_EQ(order.size(), size_t{4});
+    KD_CHECK(order[0] == kd::proto::MessageType::Speech);
+    KD_CHECK(order[1] == kd::proto::MessageType::Speech);
+    KD_CHECK(order[2] == kd::proto::MessageType::Final);
+    KD_CHECK(order[3] == kd::proto::MessageType::Stopped);
+
+    // It is not text: the final still has seq 1.
+    const auto finals = seen.of<kd::proto::FinalMsg>();
+    KD_REQUIRE_EQ(finals.size(), size_t{1});
+    KD_CHECK_EQ(finals[0].seq, uint64_t{1});
+}
+
+// §5.2's whole compatibility promise, from the Server's side: a Client that did not ask never
+// receives a message type it would have to call unknown.
+KD_TEST(asrd_session, a_client_that_does_not_ask_never_receives_speech) {
+    StubSpeechService stub;
+    KD_REQUIRE(stub.start());
+    TranslatorHarness harness(config_for(stub));
+    KD_REQUIRE(harness.start());
+
+    Observed seen;
+    KD_REQUIRE(run_session(harness, seen, one_utterance()));
+    const auto acks = seen.of<kd::proto::HelloAckMsg>();
+    KD_REQUIRE_EQ(acks.size(), size_t{1});
+    KD_CHECK(acks[0].features.empty());
+    KD_CHECK_EQ(seen.of<kd::proto::SpeechMsg>().size(), size_t{0});
+    KD_CHECK_EQ(seen.of<kd::proto::FinalMsg>().size(), size_t{1});
+}
+
+// The 2026-10-31 case at the endpointer: a voice below `energy_abs_floor_dbfs` is never heard,
+// however clean it is, so the translator says nothing — and the Client, whose meter does move,
+// can tell the user so. A voice just above the floor is heard. The two levels are a few dB apart
+// on purpose: that gap is where the operator's speech was sitting.
+KD_TEST(asrd_session, a_voice_under_the_endpointers_floor_is_never_reported_as_heard) {
+    const VadConfig defaults;
+    const double quiet = 0.0016;  // about -59 dBFS RMS
+    const double heard = 0.0040;  // about -51 dBFS RMS
+    KD_REQUIRE_LT(sine_dbfs(quiet), defaults.energy_abs_floor_dbfs);
+    KD_REQUIRE_GT(sine_dbfs(heard), defaults.energy_abs_floor_dbfs);
+
+    FailingAfterOneBackend backend;
+    CollectingSink sink;
+    SessionServerConfig cfg;
+    cfg.vad.endpoint_silence_ms = 400;
+    cfg.stability.hold_ms_t = 0;
+    cfg.emit_speech = true;
+    SessionServer server(backend, cfg, sink);
+
+    const auto feed = [&server](const std::vector<int16_t>& pcm) {
+        for (size_t at = 0; at < pcm.size(); at += 320) {
+            server.on_audio(pcm.data() + at, (std::min)(size_t{320}, pcm.size() - at));
+        }
+    };
+
+    backend.begin_session(/*answer_first=*/true);
+    kd::proto::StartMsg start;
+    start.session_id = "quiet";
+    KD_REQUIRE(server.on_start(start));
+    feed(tone_at(quiet, 3000, 800));
+    kd::proto::StopMsg stop;
+    stop.session_id = "quiet";
+    KD_REQUIRE(server.on_stop(stop));
+    KD_REQUIRE(sink.wait_for_stopped(1));
+    KD_CHECK_EQ(sink.count<kd::proto::SpeechMsg>(), size_t{0});
+    KD_CHECK_EQ(sink.count<kd::proto::FinalMsg>(), size_t{0});  // nothing reached the model
+
+    backend.begin_session(/*answer_first=*/true);
+    start.session_id = "heard";
+    KD_REQUIRE(server.on_start(start));
+    feed(tone_at(heard, 3000, 800));
+    stop.session_id = "heard";
+    KD_REQUIRE(server.on_stop(stop));
+    KD_REQUIRE(sink.wait_for_stopped(2));
+    server.close();
+
+    const auto speech = sink.of<kd::proto::SpeechMsg>();
+    KD_REQUIRE_EQ(speech.size(), size_t{2});
+    KD_CHECK(speech[0].heard);
+    KD_CHECK(!speech[1].heard);
+    KD_CHECK_EQ(speech[0].session_id, std::string("heard"));
+}
+
+// Off unless asked, at the session level too: the switch is the Client's request, never a
+// default that a Client written before §5.2 would trip over.
+KD_TEST(asrd_session, speech_reports_are_off_by_default) {
+    FailingAfterOneBackend backend;
+    CollectingSink sink;
+    SessionServerConfig cfg;
+    cfg.vad.endpoint_silence_ms = 400;
+    cfg.stability.hold_ms_t = 0;
+    KD_REQUIRE(!cfg.emit_speech);
+    SessionServer server(backend, cfg, sink);
+
+    backend.begin_session(/*answer_first=*/true);
+    kd::proto::StartMsg start;
+    start.session_id = "s1";
+    KD_REQUIRE(server.on_start(start));
+    const std::vector<int16_t> pcm = one_utterance();
+    server.on_audio(pcm.data(), pcm.size());
+    kd::proto::StopMsg stop;
+    stop.session_id = "s1";
+    KD_REQUIRE(server.on_stop(stop));
+    KD_REQUIRE(sink.wait_for_stopped(1));
+    server.close();
+    KD_CHECK_EQ(sink.count<kd::proto::SpeechMsg>(), size_t{0});
+    KD_CHECK_EQ(sink.count<kd::proto::FinalMsg>(), size_t{1});
+}
+
+// This PC: the same endpointer and the same handshake serve the Nemotron backend, and the
+// answer to `speech` goes out in `hello_ack`, before any model is loaded. So this case needs no
+// model — it points the backend at empty folders, gets its refusal instead of `ready`, and checks
+// that the agreement was made first. The reports themselves are the session code tested above,
+// which does not know which backend is behind it.
+KD_TEST(asrd_session, this_pc_agrees_to_speech_reports_too) {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() /
+                          ("kd_speech_this_pc_" + std::to_string(GetCurrentProcessId()));
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root / "runtime", ec);
+    fs::create_directories(root / "model", ec);
+
+    TranslatorConfig cfg;
+    cfg.backend = BackendKind::Nemotron;
+    cfg.model = kNemotronModel;
+    cfg.nemotron.runtime_dir = root / "runtime";
+    cfg.nemotron.model_dir = root / "model";
+    TranslatorHarness harness(cfg);
+    KD_REQUIRE(harness.start());
+
+    Observed seen;
+    kd::IpcClient client;
+    KD_REQUIRE(attach(client, seen, harness.url(), /*ask_for_speech=*/true));
+    KD_CHECK(seen.wait_for([&] { return seen.ready || seen.errors > 0 || seen.dead; }));
+    client.stop();
+    harness.stop();
+    fs::remove_all(root, ec);
+
+    const auto acks = seen.of<kd::proto::HelloAckMsg>();
+    KD_REQUIRE_EQ(acks.size(), size_t{1});
+    KD_CHECK(kd::proto::has_feature(acks[0].features, kd::proto::kFeatureSpeech));
+    KD_REQUIRE_EQ(acks[0].models.size(), size_t{1});
+    KD_CHECK(acks[0].models[0].mode == kd::proto::StreamingMode::NativeStreaming);
 }

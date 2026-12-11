@@ -411,6 +411,7 @@ constexpr MessageTypeRow kMessageTypes[] = {
     {MessageType::Partial, "partial", false, true},
     {MessageType::Final, "final", false, true},
     {MessageType::Stopped, "stopped", false, true},
+    {MessageType::Speech, "speech", false, true},  // §6.2, only under the `speech` feature
     {MessageType::Error, "error", true, true},  // §6.2: bidirectional
 };
 
@@ -437,6 +438,13 @@ bool message_type_from_string(std::string_view s, MessageType& out) noexcept {
 
 bool is_client_message(MessageType t) noexcept { return message_row(t).from_client; }
 bool is_server_message(MessageType t) noexcept { return message_row(t).from_server; }
+
+bool has_feature(const std::vector<std::string>& features, std::string_view feature) noexcept {
+    for (const std::string& f : features) {
+        if (f == feature) return true;
+    }
+    return false;
+}
 
 const char* to_string(StreamingMode m) noexcept {
     switch (m) {
@@ -531,6 +539,10 @@ struct MessageTypeOf<StoppedMsg> {
     static constexpr MessageType value = MessageType::Stopped;
 };
 template <>
+struct MessageTypeOf<SpeechMsg> {
+    static constexpr MessageType value = MessageType::Speech;
+};
+template <>
 struct MessageTypeOf<ErrorMsg> {
     static constexpr MessageType value = MessageType::Error;
 };
@@ -554,7 +566,7 @@ const std::string* Message::session_id() const noexcept {
             if constexpr (std::is_same_v<T, StartMsg> || std::is_same_v<T, StopMsg> ||
                           std::is_same_v<T, CancelMsg> || std::is_same_v<T, DiscontinuityMsg> ||
                           std::is_same_v<T, PartialMsg> || std::is_same_v<T, FinalMsg> ||
-                          std::is_same_v<T, StoppedMsg>) {
+                          std::is_same_v<T, StoppedMsg> || std::is_same_v<T, SpeechMsg>) {
                 return &m.session_id;
             } else if constexpr (std::is_same_v<T, ErrorMsg>) {
                 // Optional: §11.1 requires it only when !fatal, and a fatal error may precede
@@ -573,7 +585,7 @@ bool Message::carries_text() const noexcept {
 }
 
 bool Message::consumes_seq() const noexcept {
-    // §7.4: loading, ready, hello_ack, stopped and error do NOT consume seq numbers.
+    // §7.4: loading, ready, hello_ack, stopped, speech and error do NOT consume seq numbers.
     const MessageType t = type();
     return t == MessageType::Partial || t == MessageType::Final;
 }
@@ -709,6 +721,27 @@ bool require_session_id(const std::string& s, ProtocolError& err) {
     return true;
 }
 
+// §5.2 `features`, on `hello` and `hello_ack` alike. A field that is there but is not an array
+// is bad_message — that peer has misunderstood the field. An element that is not a string is
+// skipped instead, on `hello_ack.models[]`'s reasoning: a feature this side cannot read is a
+// feature it does not have, and losing a working connection over it would buy nothing.
+bool get_opt_features(const json::Value& o, std::vector<std::string>& out, ProtocolError& err) {
+    const json::Value* arr = o.find("features");
+    if (arr == nullptr) return true;
+    if (!reject_null(*arr, "features", err)) return false;
+    if (!arr->is_array()) {
+        return fail(err, ErrorCode::bad_message, "field 'features' is not an array");
+    }
+    for (size_t i = 0; i < arr->size(); ++i) {
+        const json::Value* item = arr->at(i);
+        std::string_view sv;
+        if (item != nullptr && item->get_string(sv) && !sv.empty() && sv.size() <= 64) {
+            out.emplace_back(sv);
+        }
+    }
+    return true;
+}
+
 // ── Per-message decoders ────────────────────────────────────────────────────────────────────
 
 bool decode_hello(const json::Value& o, Message& out, ProtocolError& err) {
@@ -719,6 +752,7 @@ bool decode_hello(const json::Value& o, Message& out, ProtocolError& err) {
     m.proto = static_cast<int32_t>(proto);
     if (!get_opt_string(o, "client", m.client, err)) return false;
     if (!get_opt_string(o, "model", m.model, err)) return false;
+    if (!get_opt_features(o, m.features, err)) return false;
     out = Message::of(std::move(m));
     return true;
 }
@@ -866,6 +900,7 @@ bool decode_hello_ack(const json::Value& o, Message& out, ProtocolError& err) {
             m.models.push_back(std::move(info));
         }
     }
+    if (!get_opt_features(o, m.features, err)) return false;
 
     // NOTE: "proto must equal the offered version" is deliberately NOT checked here. This
     // function does not know what was offered; §5 makes that the Client's check, and its failure
@@ -1023,6 +1058,24 @@ bool decode_stopped(const json::Value& o, Message& out, ProtocolError& err) {
     return true;
 }
 
+bool decode_speech(const json::Value& o, Message& out, ProtocolError& err) {
+    SpeechMsg m;
+    if (!get_req_string(o, "session_id", m.session_id, err)) return false;
+    if (!require_session_id(m.session_id, err)) return false;
+    if (!get_req_bool(o, "heard", m.heard, err)) return false;
+    std::optional<int64_t> pos;
+    if (!get_opt_int(o, "audio_pos_ms", pos, err)) return false;
+    if (pos.has_value()) {
+        if (*pos < 0) {
+            return fail(err, ErrorCode::bad_message,
+                        "audio_pos_ms " + std::to_string(*pos) + " is negative");
+        }
+        m.audio_pos_ms = *pos;
+    }
+    out = Message::of(std::move(m));
+    return true;
+}
+
 bool decode_error(const json::Value& o, Message& out, ProtocolError& err) {
     ErrorMsg m;
     if (!get_req_string(o, "code", m.code_raw, err)) return false;
@@ -1159,6 +1212,7 @@ bool decode_control(std::string_view payload, Message& out, ProtocolError& err) 
         case MessageType::Partial: return decode_partial(root, out, err);
         case MessageType::Final: return decode_final(root, out, err);
         case MessageType::Stopped: return decode_stopped(root, out, err);
+        case MessageType::Speech: return decode_speech(root, out, err);
         case MessageType::Error: return decode_error(root, out, err);
     }
     return fail(err, ErrorCode::internal_error, "unhandled message type in decode_control");
@@ -1197,6 +1251,9 @@ std::string encode_control(const Message& m) {
                 o.set("proto", json::Value::number(static_cast<int64_t>(b.proto)));
                 set_opt(o, "client", b.client);
                 set_opt(o, "model", b.model);
+                // Omitted when empty, so a `hello` that asks for nothing is byte-for-byte the
+                // `hello` every proto 1 Server has always been sent.
+                if (!b.features.empty()) o.set("features", string_array(b.features));
             } else if constexpr (std::is_same_v<T, StartMsg>) {
                 o.set("session_id", json::Value::string(b.session_id));
                 o.set("sample_rate", json::Value::number(static_cast<int64_t>(b.sample_rate)));
@@ -1229,6 +1286,7 @@ std::string encode_control(const Message& m) {
                     }
                     o.set("models", std::move(a));
                 }
+                if (!b.features.empty()) o.set("features", string_array(b.features));
             } else if constexpr (std::is_same_v<T, LoadingMsg>) {
                 o.set("model", json::Value::string(b.model));
                 set_opt(o, "stage", b.stage);
@@ -1261,6 +1319,12 @@ std::string encode_control(const Message& m) {
             } else if constexpr (std::is_same_v<T, StoppedMsg>) {
                 o.set("session_id", json::Value::string(b.session_id));
                 set_opt(o, "reason", b.reason);
+            } else if constexpr (std::is_same_v<T, SpeechMsg>) {
+                o.set("session_id", json::Value::string(b.session_id));
+                o.set("heard", json::Value::boolean(b.heard));
+                if (b.audio_pos_ms.has_value()) {
+                    o.set("audio_pos_ms", json::Value::number(*b.audio_pos_ms));
+                }
             } else if constexpr (std::is_same_v<T, ErrorMsg>) {
                 // code_raw wins when it is set: a code this build does not recognise must be
                 // relayed and logged with the spelling that actually arrived (§13), not

@@ -606,6 +606,61 @@ There is no setting to hide it. If a day of use says an expert wants it gone, th
 setting and not a fade-after-N-sessions timer: something that disappears on a schedule is exactly
 the thing a user cannot find again when they need it.
 
+### 7.6 The pill says when nothing is hearing you, not only when the words are late
+
+The pill's note line, under the text while the microphone is open, has two things to say about
+listening, and until 2026-12-10 it could only say one of them:
+
+| what is true | note |
+|---|---|
+| the translator hears speech, no new words have come back for 4 s, and the speaker is still talking | `still transcribing, Ns behind` |
+| the level meter calls the audio speech, and the translator has heard none of it for 2 s of that speech | `not hearing you, speak up or check the microphone` |
+| anything else, including every pause | nothing |
+
+**Why the meter alone was wrong.** The meter and the recogniser are different instruments. The
+meter is the Client's: peak level, quick to rise, moved by any sound loud enough to see. Whether
+anything reaches the model is decided by the translator's endpointer (`src/asrd/vad.h`): RMS per
+32 ms frame, an adaptive noise floor, a hard floor at -55 dBFS, and 200 ms of speech before it
+opens a phrase. On 2026-10-31 the operator's speech had drifted down to that floor. The meter
+moved, the endpointer never opened a phrase, the model never received a sample — and the pill,
+seeing a moving meter and no words, said "still transcribing". Nothing was being transcribed.
+
+**So the translator now says what it hears.** The Client asks for it in `hello.features`, the
+translator agrees in `hello_ack.features`, and from then on it sends `speech` with `heard:true`
+at each onset and `heard:false` at the hangover after it (docs/protocol.md §5.2, §6.2). This is
+the same code for This PC and for a speech service: both run the one endpointer in kvit-asrd in
+front of whichever model is behind it.
+
+`src/listening_note.h` holds the rule, as a pure class with its own suite (`listening_note`),
+and `App::publish_listening_state` feeds it once per tick:
+
+* **"not hearing you" counts meter-speech, not wall time.** Only ticks the meter calls speaking,
+  while the translator says it hears nothing, add up. So the pauses inside a stretch of talking
+  do not count. The ordinary 200–300 ms the endpointer takes to confirm an onset is wiped the
+  moment it does, so it never accumulates. And a stretch that ends (2 s with the meter quiet)
+  starts the count again. It takes the note line over from any lag: words that are late can
+  wait, the ones being lost right now cannot.
+* **"still transcribing" is counted from the first heard syllable since the last words**, not
+  from the last words. A pause before a stretch of talking is not transcriber lag. The count
+  survives the breaths inside the stretch, though, because the endpointer reports `heard:false`
+  at every one of them, and resetting there would hide a transcriber ten seconds behind from
+  anyone who pauses every three.
+* **Both are shown only mid-speech**, for the reason the lag note was first narrowed: once the
+  speaker stops, the endpoint and the flush put the words seconds after the last syllable, on
+  schedule.
+* **Without the translator's word, nothing changes.** A translator that does not list `speech`
+  in `hello_ack` leaves the pill on the meter alone, exactly as before, and it never says "not
+  hearing you", because it has no evidence for it.
+
+The change is logged at INFO when the note appears or clears, and each `speech` report is written
+to the corpus as an event of its own. So a "the last phrase never showed" report can be checked
+against what the translator heard, without re-running its endpointer over the recording.
+
+**What it does not catch.** A speech service's own voice check (`vad_gate`,
+`src/asrd/backend_openai.h`) can turn away audio the endpointer did hear. That still reads as
+heard, and then no words come. 2026-10-31's failure was the endpointer's floor, which this does
+catch.
+
 ## 8. Where the code changes
 
 | file | change | size |

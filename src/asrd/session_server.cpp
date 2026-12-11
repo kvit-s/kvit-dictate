@@ -182,6 +182,7 @@ bool SessionServer::on_start(const proto::StartMsg& m) {
         // counted as the sixth, and it ended after 5.5 s.
         decode_failures_ = 0;
     }
+    heard_reported_ = false;
     // `context` goes to the backend as the endpoint's `prompt` field, which is what
     // context_supported = true in `ready` now promises. Until 2026-09-20 this was accepted and
     // dropped, correctly declared unsupported — but the endpoint had honoured `prompt` all
@@ -282,6 +283,7 @@ bool SessionServer::on_discontinuity(const proto::DiscontinuityMsg& m) {
     vad_.notify_discontinuity(static_cast<uint32_t>(std::max<int64_t>(0, m.gap_ms)),
                               m.reason.value_or(std::string()), items_);
     for (const VadItem& item : items_) {
+        if (item.kind == VadItemKind::SpeechEnd) report_heard(false, item.sample);
         if (item.kind == VadItemKind::UtteranceEnd) close_utterance();
     }
 
@@ -341,6 +343,7 @@ bool SessionServer::on_audio(const int16_t* samples, size_t count) {
         switch (item.kind) {
             case VadItemKind::SpeechStart:
                 open_utterance();
+                report_heard(true, item.sample);
                 break;
             case VadItemKind::Audio: {
                 bool open = false;
@@ -359,8 +362,11 @@ bool SessionServer::on_audio(const int16_t* samples, size_t count) {
                 break;
             case VadItemKind::SpeechEnd:
                 // The hangover, not the endpoint. plan.md §1.6: a brief mid-sentence pause must
-                // not end the utterance, so nothing happens here — the endpoint timer is what
-                // decides, and it is still running.
+                // not end the utterance, so nothing happens to it here — the endpoint timer is
+                // what decides, and it is still running. The Client is told, though: what it
+                // wants to know is whether the voice is heard *now*, and the endpoint comes a
+                // second and a half too late to say that.
+                report_heard(false, item.sample);
                 break;
             case VadItemKind::Discontinuity:
                 break;
@@ -531,6 +537,37 @@ void SessionServer::emit_final(const std::string& text, uint64_t stable_bytes) {
     f.stable_bytes = stable_bytes;
     proto::Message m = proto::Message::of(std::move(f));
     emit_text(m);
+}
+
+void SessionServer::report_heard(bool heard, uint64_t vad_sample) {
+    if (!cfg_.emit_speech || heard == heard_reported_) return;
+    proto::SpeechMsg sp;
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        // §6.1/§10.4: nothing more for a session once it is cancelled or over — `speech` is held
+        // to the same rule as the text, so a Client never has to sort one late message from
+        // another.
+        if (!has_session_ || terminal_ || cancelled_) return;
+        sp.session_id = session_id_;
+        // The endpointer's clock is its own and survives sessions; the session's is the audio
+        // this session has received. The event happened `behind` samples before the endpointer's
+        // newest frame — an onset is backdated to where the run began — so it is placed that far
+        // before the end of the session's audio. Within one frame, which is the endpointer's
+        // own resolution.
+        const uint64_t vad_now = vad_.position_samples();
+        const uint64_t behind_ms =
+            (vad_now > vad_sample ? vad_now - vad_sample : 0) * 1000u / proto::kSampleRate;
+        const uint64_t at_ms = audio_pos_ms_locked();
+        sp.audio_pos_ms = static_cast<int64_t>(at_ms > behind_ms ? at_ms - behind_ms : 0);
+    }
+    sp.heard = heard;
+    heard_reported_ = heard;
+    KD_LOG_DEBUG("speech heard=%d audio_pos_ms=%lld", heard ? 1 : 0,
+                 static_cast<long long>(*sp.audio_pos_ms));
+    if (!sink_.send(proto::Message::of(std::move(sp)))) {
+        std::lock_guard<std::mutex> lock(m_);
+        connection_fatal_ = true;
+    }
 }
 
 void SessionServer::send_stopped(const char* reason) {
