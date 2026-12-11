@@ -1,22 +1,78 @@
 # kvit-dictate
 
-Press **Win+Y**, talk, and text appears in whatever field has focus. A replacement for Windows
-`Win+H` that types the words you actually use — `llama.cpp`, `Qwen3.6`, `sm_120`, file paths, CLI
-flags — and lets you decide how long a pause ends a sentence.
+Dictation for Windows that lets you fix the words before they are typed. Press **Win+Y** and
+talk: the words appear in a small pill beside your cursor while you speak, you can click a
+misheard word in the pill and correct it, and **Enter** types the result into whatever field has
+focus. The speech model runs on this PC's CPU, or on a speech server of your own: anything that
+serves the OpenAI-compatible `POST /v1/audio/transcriptions`.
 
-Windows 10 (1809+) and 11, x64.
+<!--
+  The 30-second clip goes on the empty line below this comment. In GitHub's web editor, drag the
+  .mp4 onto that line: GitHub uploads it and writes a https://github.com/user-attachments/assets/…
+  link there, and plays it inline as long as the link stays on a line of its own. A video in a
+  repository on a free GitHub plan may be at most 10 MB.
+-->
 
-> **Two ways to turn speech into text, and you pick one at the top of Settings, under Speech
-> recognition:**
->
-> * **On this PC** — NVIDIA's Nemotron speech model, the one VS Code and Copilot CLI use for voice,
->   running on your CPU. Nothing you say leaves the computer and there is no server to run.
->   Press **Download speech model** once (728 MB, from Microsoft's model catalog). Words appear
->   while you speak, and each sentence is final about a third of a second after you stop, on a
->   fast desktop CPU. English only, and it writes "uh" and "um" when you say them.
-> * **A speech service** you run or rent — anything that serves `/v1/audio/transcriptions`.
->   Faster and better on technical vocabulary, and your audio crosses the network to it.
->   [`docs/setup.md`](docs/setup.md) is how to get one.
+**[Download kvit-dictate for Windows](https://github.com/kvit-s/kvit-dictate/releases)**: the
+newest `kvit-dictate-<version>-setup.exe` on that page. Windows 10 (1809 or later) or 11, x64.
+Free and open source, with no account and no telemetry. It is not code-signed, so Windows warns
+about it twice on the way in, and the steps below go through both warnings.
+
+## Install
+
+1. **Download** `kvit-dictate-<version>-setup.exe` from the
+   [releases page](https://github.com/kvit-s/kvit-dictate/releases).
+2. **Edge says the file "isn't commonly downloaded".** In Edge's download list, point at the
+   file, press **…** and then **Keep**. Edge asks once more, *Make sure you trust
+   kvit-dictate-…-setup.exe before you open it*: press the arrow beside **Delete** and choose
+   **Keep anyway**.
+3. **Open the file. Windows says "Windows protected your PC".** Press **More info**, check that
+   the app is the file you downloaded and the publisher is *Unknown publisher*, then press
+   **Run anyway**.
+4. **The installer.** Choose **Install for me only (recommended)**: it installs into your own
+   profile and asks for no administrator rights. Accept the licence, press **Next** through the
+   remaining pages (the first of them says what the program does to your machine, as
+   [the section below](#what-it-does-to-your-machine) does), and press **Finish**, which starts
+   kvit-dictate.
+5. **Settings opens by itself, on "On this PC (recommended)".** Press **Download speech model**
+   (728 MB, once). If you have a speech server, choose **A speech service** instead, type its
+   address, such as `http://your-gpu-box.lan:10301`, and press **Test**. Then press **OK**.
+6. **Dictate.** Click into any text field, press **Win+Y** and talk. Click a word in the pill to
+   correct it, press **Win+Y** to go on talking, and press **Enter** to type the text in, or
+   **Esc** to throw it away.
+
+If Windows says *Smart App Control blocked an app that may be unsafe* instead of the screen in
+step 3, there is no **Run anyway**: while Smart App Control is on, Windows runs only programs that
+are signed or that it already knows, and kvit-dictate is neither.
+
+The same release has a portable ZIP, `kvit-dictate-<version>-win-x64.zip`. Unpack it anywhere
+and run `kvit-dictate.exe`; Windows shows the screen in step 3 for it too.
+
+---
+
+## Two ways to turn speech into text
+
+**On this PC** runs NVIDIA's Nemotron speech model, the one VS Code and Copilot CLI use for voice,
+on your CPU. Nothing you say leaves the computer and there is no server to run. Words appear
+while you speak, and each sentence is final about a third of a second after you stop, on a fast
+desktop CPU. It is English only, and it writes "uh" and "um" when you say them.
+
+**A speech service** is one you run or rent: anything that serves `/v1/audio/transcriptions`.
+It is faster and better on technical vocabulary, and your audio crosses the network to it.
+**Test** connects for real and tells you what answered: the model, the mode and the round-trip
+time. For a hosted service that wants a key, such as OpenRouter, put the key in **API key**,
+where it is stored encrypted. [`docs/setup.md`](docs/setup.md) is how to get a service, and what
+one costs in privacy and features.
+
+There is nothing else to start and no Python to install. kvit-dictate ships with
+`kvit-asrd.exe`, a translator that speaks the app's own protocol on one side and, on the other,
+`/v1/audio/transcriptions` or the Nemotron model; the app launches it, supervises it, and stops
+it when you quit. **Test** starts a private copy and completes the real handshake with it, so a
+green Test means the whole path answered: the app, the translator and your service.
+
+Until you have chosen This PC or a speech service, **the hotkey does not open your microphone**,
+the pill does not appear, and the tray says why. A dictation tool that silently recorded into
+nothing would be worse than one that refuses.
 
 ---
 
@@ -64,17 +120,14 @@ if you put a proxy with a certificate in front of your server.
 
 ---
 
-## Install
+## Where it installs
 
-Download the installer or the portable ZIP from the [releases page](https://github.com/kvit-s/kvit-dictate/releases).
+* **Installer**: per-user, into `%LOCALAPPDATA%\Programs\kvit-dictate`, with no administrator
+  prompt. That is deliberate: the first thing this program does is register a global keyboard
+  hook, and an elevation prompt on top of that is the wrong way to ask for trust.
+* **Portable ZIP**: unpack it anywhere and run `kvit-dictate.exe`.
 
-* **Installer** — per-user, into `%LOCALAPPDATA%\Programs\kvit-dictate`, no administrator prompt.
-  That is deliberate: the first thing this program does is register a global keyboard hook, and
-  an elevation prompt on top of that is the wrong way to ask for trust.
-* **Portable ZIP** — unpack it anywhere and run `kvit-dictate.exe`. One executable; nothing else
-  is needed.
-
-**SmartScreen will warn you.** The binary is unsigned, and an unsigned program that hooks the
+**Why SmartScreen warns.** The binary is unsigned, and an unsigned program that hooks the
 keyboard and synthesises input is exactly what SmartScreen exists to warn about. If you install
 it anyway, that is a decision you are making on purpose rather than a step you are clicking past.
 
@@ -86,40 +139,18 @@ settings      %LOCALAPPDATA%\kvit-dictate\settings.json
 logs          %LOCALAPPDATA%\kvit-dictate\logs
 ```
 
-## First run
-
-1. It starts in the tray and opens **Settings**, because it cannot do anything until you say
-   what turns speech into text. **On this PC** is already chosen.
-2. **No server?** Press **Download speech model**: it is the highlighted button, so Enter does
-   it too (728 MB, once; a bar shows the progress). When the line under it says *Ready*, press
-   OK, then Win+Y anywhere and talk. **Test** is there if you want to load the model first.
-3. **Have a speech service?** Choose **A speech service** and type its address — anything that serves
-   `POST /v1/audio/transcriptions`, for example `http://your-gpu-box.lan:10301` — and press
-   **Test**. It connects for real and tells you what answered: the model, the mode and the
-   round-trip time. For a hosted service that wants a key, such as OpenRouter, put the key in
-   **API key** (it is stored encrypted). What that costs in privacy and features is in
-   [`docs/setup.md`](docs/setup.md). Press OK.
-
-That is the whole setup. **There is nothing else to start and no Python to install.**
-kvit-dictate ships with `kvit-asrd.exe`, a translator that speaks its own protocol on one side
-and, on the other, `/v1/audio/transcriptions` or the Nemotron model; the app launches it,
-supervises it, and stops it when you quit. Test starts a private copy and completes the real handshake with it, so a green
-Test means the whole path answered — the app, the translator and your service.
-
-Do not have a speech service? Pick **This PC** and the model runs on your CPU;
-[`docs/setup.md`](docs/setup.md) §0.1 says what a service of your own would add.
-
-Until you have chosen This PC or a server, **the hotkey does not open your microphone**, the pill does not
-appear, and the tray says why. A dictation tool that silently recorded into nothing would be
-worse than one that refuses.
-
 ## Dictating
 
 **Press Win+Y.** A small pill appears near your caret and fills with what you are saying.
 What you say waits in the pill, where you can fix it with the keyboard or the mouse, and is
 pasted into your document once, when you finish.
 
-* **Press Win+Y again**, or **Enter**, to finish. The pill's text is pasted in.
+* **Press Enter** to finish. The pill's text is pasted in. The Enter itself goes no further, so
+  in a chat box or an agent's prompt, press Enter once more to send what was pasted.
+* **Fix a word while you dictate.** Click in the pill, or press an arrow key or Backspace: the
+  microphone closes and the pill becomes a text box you edit with the keyboard and mouse as
+  usual. **Press Win+Y** to open the microphone again; new words go at the end. While the
+  microphone is open, Win+Y does nothing.
 * **Press Esc** to throw the session away. Nothing is typed.
 * **Stop talking** and the session ends on its own after a pause you control (Settings →
   Dictation → *Stop listening after this much silence*). There are two separate timers — one ends
@@ -336,9 +367,9 @@ Honest, and specific about what has and has not been run.
 | **Transport** | WebSocket, through WinHTTP, verified end to end against a server written only from the specification. The named-pipe binding survives for the bench. |
 | **Reference server** | Implemented: `ws`, session, stability, VAD, and backends for mock, sherpa-onnx, zipformer, whisper, faster-whisper and openai-http. 449 tests. Two have run against real audio. |
 | **Configuration** | Server address, optional model, a Test button that opens a real connection, and a no-server state with words in it. |
-| **Packaging** | One 1.16 MB executable, static CRT, icon, version block, application manifest. Both artefacts build: the portable ZIP and the per-user installer. Neither has been *installed* anywhere yet. |
+| **Packaging** | One 1.16 MB executable, static CRT, icon, version block, application manifest. Both artefacts build: the portable ZIP and the per-user installer. The v1.0.0-rc5 installer has been installed in Windows Sandbox from an Edge download (2026-12-11), and starts. |
 | **Signing** | ❌ **Not done, and the largest risk in the release.** No certificate exists. An unsigned binary that hooks the keyboard earns a SmartScreen warning at best. |
-| **Clean-VM test** | ❌ Not done. The gate is a browser download with Mark-of-the-Web intact, Defender and SmartScreen at defaults. |
+| **Clean-VM test** | ⚠️ Partly done, in Windows Sandbox on 2026-12-11: Edge's download warning, then SmartScreen's "Windows protected your PC" for a file marked as downloaded from the internet, then the installer. The sandbox runs without Defender, and Edge left no such mark there, so the gate, a browser download with the mark intact and Defender and SmartScreen at defaults, is still not met. |
 | **Phase 0B measurements** | ⚠️ 11 of 162 cells, all against `tools/testtarget`. Until an operator runs the rest, `docs/supported-targets.md` is a template rather than evidence. |
 | **No-server dictation** | ⚠️ **This PC** is Nemotron since 2026-11-23: `kvit-asrd --backend nemotron`, with onnxruntime-genai in `nemotron\` (≈ 33 MB) and the 728 MB model downloaded from Settings. Verified on an i7-14700K, CPU only, on recorded sessions through the real translator and client code (`tests/test_asrd_nemotron.cpp`). Not yet dictated with live through the app, and not yet run on any other machine. Windows speech, which this replaced, is removed. |
 | **Real-model dictation** | ⚠️ Runs against `openai-http` and `nemotron`. The four backends that need a model on disk and an environment that does not exist yet still have not. |
