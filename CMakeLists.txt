@@ -184,6 +184,7 @@ set(KD_CORE_SOURCES
     src/settings.cpp
     src/corpus.cpp
     src/history.cpp
+    src/speech_habits.cpp
     src/edit_buffer.cpp
     src/listening_note.cpp
 
@@ -219,6 +220,7 @@ set(KD_CORE_HEADERS
     src/tray_icon.h
     src/corpus.h
     src/history.h
+    src/speech_habits.h
     src/edit_buffer.h
     src/listening_note.h
     src/translator.h
@@ -497,6 +499,7 @@ if(KD_BUILD_TESTS)
         tests/test_tray_icon.cpp
         tests/test_settings.cpp
         tests/test_corpus.cpp
+        tests/test_speech_habits.cpp
         tests/test_edit_buffer.cpp
         tests/test_listening_note.cpp
         tests/test_normalizer.cpp
@@ -571,6 +574,7 @@ if(KD_BUILD_TESTS)
         overlay         # src/overlay.cpp — overlay_mode_for, plan.md §1.5's degradation rule
         tray_icon       # src/tray_icon.cpp — the drawn notification icon: fill means mic-open
         corpus          # src/corpus.cpp - the prune rule, which deletes the user's data
+        speech_habits   # src/speech_habits.cpp - bench/speech_habits.py's measures, ported
         edit_buffer     # src/edit_buffer.cpp
         listening_note  # src/listening_note.cpp — "still transcribing" against "not hearing you"
         settings        # src/settings.cpp — the round trip, and docs/editing.md §12's block

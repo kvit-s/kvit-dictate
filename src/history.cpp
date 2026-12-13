@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <ctime>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <sstream>
 
@@ -26,6 +27,8 @@ namespace {
 // The bound is only there so a stray multi-gigabyte file in the corpus folder is skipped rather
 // than read into memory.
 constexpr uintmax_t kMaxEventsBytes = 64ull * 1024 * 1024;
+
+}  // namespace
 
 std::string html_escape(std::string_view s) {
     std::string out;
@@ -55,6 +58,8 @@ std::string started_from_folder(std::string_view session) {
     s.append(session.substr(11, 2)).append(":").append(session.substr(13, 2));
     return s;
 }
+
+namespace {
 
 struct Ymd {
     int y = 0;
@@ -93,14 +98,6 @@ std::string day_heading(std::string_view started) {
            std::to_string(v.y);
 }
 
-// "8 Nov 2026".
-std::string short_date(std::string_view started) {
-    Ymd v;
-    if (!parse_ymd(started, v)) return {};
-    return std::to_string(v.d) + " " + std::string(kMonths[v.m - 1]).substr(0, 3) + " " +
-           std::to_string(v.y);
-}
-
 std::string clock_of(std::string_view started) {
     return started.size() >= 16 ? std::string(started.substr(11, 5)) : std::string();
 }
@@ -122,17 +119,8 @@ std::string app_label(std::string_view target) {
     return std::string(target);
 }
 
-std::string local_now() {
-    const std::time_t t = std::time(nullptr);
-    std::tm tm{};
-    localtime_s(&tm, &t);
-    char buf[40];
-    std::snprintf(buf, sizeof(buf), "%04d-%02d-%02dT%02d:%02d:%02d", tm.tm_year + 1900,
-                  tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
-    return buf;
-}
-
-constexpr const char* kStyle = R"(
+// The look both corpus pages share (corpus_page_style()).
+constexpr const char* kBaseStyle = R"(
 :root { color-scheme: light dark; --fg:#1f2328; --muted:#656d76; --line:#d8dee4; --bg:#ffffff;
         --card:#f6f8fa; --accent:#0969da; }
 @media (prefers-color-scheme: dark) {
@@ -146,22 +134,27 @@ header { position:sticky; top:0; background:var(--bg); border-bottom:1px solid v
 .wrap { max-width:900px; margin:0 auto; padding:0 20px; }
 h1 { font-size:20px; margin:0 0 2px; font-weight:600; }
 .sub { color:var(--muted); font-size:13px; }
-.bar { display:flex; gap:12px; align-items:center; margin-top:10px; }
-#q { flex:1; font:inherit; padding:7px 10px; border:1px solid var(--line); border-radius:6px;
-     background:var(--card); color:var(--fg); }
-#count { color:var(--muted); font-size:13px; white-space:nowrap; }
 h2 { font-size:14px; font-weight:600; color:var(--muted); margin:22px 0 8px; }
 article { background:var(--card); border:1px solid var(--line); border-radius:8px;
           padding:10px 14px; margin:0 0 8px; }
 .meta { display:flex; gap:10px; align-items:baseline; font-size:12.5px; color:var(--muted); }
-.meta .app { color:var(--fg); font-weight:600; }
-.meta .note { color:#bf8700; }
 .meta .sp { flex:1; }
 .text { white-space:pre-wrap; overflow-wrap:anywhere; margin-top:4px; }
 button { font:inherit; font-size:12px; color:var(--accent); background:none; border:1px solid
          var(--line); border-radius:5px; padding:1px 8px; cursor:pointer; }
 button:hover { border-color:var(--accent); }
 .empty { color:var(--muted); margin:40px 0; text-align:center; }
+)";
+
+// What the history page adds to corpus_page_style(): the search bar, and the app and the
+// unfinished note in each entry's meta line.
+constexpr const char* kStyle = R"(
+.bar { display:flex; gap:12px; align-items:center; margin-top:10px; }
+#q { flex:1; font:inherit; padding:7px 10px; border:1px solid var(--line); border-radius:6px;
+     background:var(--card); color:var(--fg); }
+#count { color:var(--muted); font-size:13px; white-space:nowrap; }
+.meta .app { color:var(--fg); font-weight:600; }
+.meta .note { color:#bf8700; }
 )";
 
 constexpr const char* kScript = R"(
@@ -223,6 +216,67 @@ document.addEventListener('click', e => {
 
 }  // namespace
 
+// "8 Nov 2026".
+std::string short_date(std::string_view started) {
+    Ymd v;
+    if (!parse_ymd(started, v)) return {};
+    return std::to_string(v.d) + " " + std::string(kMonths[v.m - 1]).substr(0, 3) + " " +
+           std::to_string(v.y);
+}
+
+std::string local_now() {
+    const std::time_t t = std::time(nullptr);
+    std::tm tm{};
+    localtime_s(&tm, &t);
+    char buf[40];
+    std::snprintf(buf, sizeof(buf), "%04d-%02d-%02dT%02d:%02d:%02d", tm.tm_year + 1900,
+                  tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
+    return buf;
+}
+
+std::string_view corpus_page_style() { return kBaseStyle; }
+
+void for_each_session_events(const std::filesystem::path& root,
+                             const std::function<void(std::string, std::string_view)>& fn) {
+    std::error_code ec;
+    for (const auto& d : std::filesystem::directory_iterator(root, ec)) {
+        if (ec) break;
+        if (!d.is_directory(ec)) continue;
+        const std::filesystem::path events = d.path() / "events.jsonl";
+        const uintmax_t size = std::filesystem::file_size(events, ec);
+        if (ec || size > kMaxEventsBytes) {
+            ec.clear();
+            continue;
+        }
+        std::ifstream in(events, std::ios::binary);
+        if (!in) continue;
+        std::string text(static_cast<size_t>(size), '\0');
+        in.read(text.data(), static_cast<std::streamsize>(size));
+        text.resize(static_cast<size_t>(in.gcount()));
+        fn(d.path().filename().string(), text);
+    }
+}
+
+Result<std::filesystem::path> write_corpus_page(const std::filesystem::path& root,
+                                                std::string_view name, std::string_view page) {
+    const std::filesystem::path final_path = root / std::filesystem::path(std::string(name));
+    std::filesystem::path tmp_path = final_path;
+    tmp_path += ".tmp";
+    {
+        std::ofstream out(tmp_path, std::ios::binary | std::ios::trunc);
+        if (!out) return Status{StatusCode::Unavailable, "could not write " + tmp_path.string()};
+        out.write(page.data(), static_cast<std::streamsize>(page.size()));
+        if (!out) return Status{StatusCode::Unavailable, "could not write " + tmp_path.string()};
+    }
+    std::error_code ec;
+    std::filesystem::rename(tmp_path, final_path, ec);
+    if (ec) {
+        return Status{StatusCode::Unavailable,
+                      "could not replace " + final_path.string() + ": " + ec.message()};
+    }
+    return final_path;
+}
+
 HistoryEntry parse_history_entry(std::string session, std::string_view events) {
     HistoryEntry e;
     e.session = std::move(session);
@@ -282,23 +336,9 @@ HistoryEntry parse_history_entry(std::string session, std::string_view events) {
 
 std::vector<HistoryEntry> read_history(const std::filesystem::path& root) {
     std::vector<HistoryEntry> out;
-    std::error_code ec;
-    for (const auto& d : std::filesystem::directory_iterator(root, ec)) {
-        if (ec) break;
-        if (!d.is_directory(ec)) continue;
-        const std::filesystem::path events = d.path() / "events.jsonl";
-        const uintmax_t size = std::filesystem::file_size(events, ec);
-        if (ec || size > kMaxEventsBytes) {
-            ec.clear();
-            continue;
-        }
-        std::ifstream in(events, std::ios::binary);
-        if (!in) continue;
-        std::string text(static_cast<size_t>(size), '\0');
-        in.read(text.data(), static_cast<std::streamsize>(size));
-        text.resize(static_cast<size_t>(in.gcount()));
-        out.push_back(parse_history_entry(d.path().filename().string(), text));
-    }
+    for_each_session_events(root, [&out](std::string session, std::string_view events) {
+        out.push_back(parse_history_entry(std::move(session), events));
+    });
     // Folder names begin with the local start time, YYYYMMDD-HHMMSS, so name order is time order
     // and does not depend on file times a copy or a backup tool may have rewritten.
     std::sort(out.begin(), out.end(),
@@ -317,7 +357,8 @@ std::string render_history_html(const std::vector<HistoryEntry>& entries,
     std::ostringstream o;
     o << "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">\n"
       << "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
-      << "<title>Dictation history</title>\n<style>" << kStyle << "</style></head><body>\n"
+      << "<title>Dictation history</title>\n<style>" << kBaseStyle << kStyle
+      << "</style></head><body>\n"
       << "<header><div class=\"wrap\"><h1>Dictation history</h1><div class=\"sub\">"
       << listed.size() << (listed.size() == 1 ? " dictation" : " dictations");
     if (!listed.empty()) {
@@ -377,23 +418,12 @@ Result<std::filesystem::path> write_history_page(const std::filesystem::path& ro
     }
     const std::vector<HistoryEntry> entries = read_history(root);
     const std::string page = render_history_html(entries, local_now());
-
-    const std::filesystem::path final_path = root / "history.html";
-    const std::filesystem::path tmp_path = root / "history.html.tmp";
-    {
-        std::ofstream out(tmp_path, std::ios::binary | std::ios::trunc);
-        if (!out) return Status{StatusCode::Unavailable, "could not write " + tmp_path.string()};
-        out.write(page.data(), static_cast<std::streamsize>(page.size()));
-        if (!out) return Status{StatusCode::Unavailable, "could not write " + tmp_path.string()};
+    auto written = write_corpus_page(root, "history.html", page);
+    if (written.is_ok()) {
+        KD_LOG_INFO("wrote the dictation history: %zu sessions, %zu bytes, to %s", entries.size(),
+                    page.size(), written->string().c_str());
     }
-    std::filesystem::rename(tmp_path, final_path, ec);
-    if (ec) {
-        return Status{StatusCode::Unavailable,
-                      "could not replace " + final_path.string() + ": " + ec.message()};
-    }
-    KD_LOG_INFO("wrote the dictation history: %zu sessions, %zu bytes, to %s", entries.size(),
-                page.size(), final_path.string().c_str());
-    return final_path;
+    return written;
 }
 
 }  // namespace kd

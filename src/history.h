@@ -26,6 +26,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -63,5 +64,39 @@ struct HistoryEntry {
 // Read, render, and write `root/history.html` (through a temporary file, so a page open in the
 // browser is never half-replaced). Returns the page's path.
 [[nodiscard]] Result<std::filesystem::path> write_history_page(const std::filesystem::path& root);
+
+// ─── Shared with the speech habits page ─────────────────────────────────────────────────────
+//
+// speech_habits.h builds a second page from the same session folders, in the same style, and
+// writes it the same way. These are the pieces it uses, kept here so the two pages read the
+// corpus, escape text and look alike without two copies to keep in step.
+
+// Text made safe for HTML, inside an element or a quoted attribute.
+[[nodiscard]] std::string html_escape(std::string_view s);
+
+// "8 Nov 2026" from "2026-11-08T00:55:39"; empty when it does not begin with a date.
+[[nodiscard]] std::string short_date(std::string_view started);
+
+// "2026-11-08T00:55:39" from the folder name "20261108-005539-s175", for a session whose start
+// line is missing; empty when the name does not begin that way.
+[[nodiscard]] std::string started_from_folder(std::string_view session);
+
+// The local time now, in the form a start event's `wall` has: "2026-11-08T00:55:39".
+[[nodiscard]] std::string local_now();
+
+// The page CSS both pages share: the light and dark colours, the header, cards and buttons.
+[[nodiscard]] std::string_view corpus_page_style();
+
+// Calls `fn(folder name, contents of its events.jsonl)` for every session folder under `root`,
+// in directory order. Folders without an events.jsonl, or with one too large to be a session's,
+// are skipped.
+void for_each_session_events(const std::filesystem::path& root,
+                             const std::function<void(std::string, std::string_view)>& fn);
+
+// Writes `page` to `root/name` through a temporary file, so a page open in the browser is never
+// half-replaced. Returns the page's path.
+[[nodiscard]] Result<std::filesystem::path> write_corpus_page(const std::filesystem::path& root,
+                                                              std::string_view name,
+                                                              std::string_view page);
 
 }  // namespace kd

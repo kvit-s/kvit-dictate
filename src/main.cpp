@@ -53,6 +53,7 @@
 #include "injector.h"
 #include "ipc_client.h"
 #include "listening_note.h"
+#include "speech_habits.h"
 #include "translator.h"
 #include "overlay.h"
 #include "protocol.h"
@@ -232,6 +233,9 @@ constexpr UINT kMenuCopyLast = 106;
 // history.h: every submission, as a page in the browser. Built from the corpus, so it is
 // offered only where the corpus is being kept.
 constexpr UINT kMenuHistory = 107;
+// speech_habits.h: repeats, broken sentences and hedges by week, from the same corpus, so it is
+// offered where the history is. 108 is kMenuCheckUpdates.
+constexpr UINT kMenuSpeechHabits = 109;
 // "Check for updates…", or "Install kvit-dictate X…" once a check found X. The settings dialog's
 // button posts the same id, which is why it lives in settings.h.
 constexpr UINT kMenuCheckUpdates = kd::kCommandCheckForUpdates;
@@ -241,6 +245,28 @@ constexpr UINT kMenuCheckUpdates = kd::kCommandCheckForUpdates;
 std::filesystem::path corpus_root(const kd::Settings& s) {
     return s.corpus.dir.empty() ? kd::default_settings_path().parent_path() / "corpus"
                                 : s.corpus.dir;
+}
+
+// Builds one of the pages made from the corpus (history.h, speech_habits.h) and opens it in the
+// browser. Off the UI thread: a corpus of a thousand sessions on a spinning disk takes a second
+// or two to read, and that thread owns the keyboard hook, which Windows silently removes if it
+// stops answering for that long. The worker touches nothing of App's — it has its own copy of
+// the path — so it may outlive the click and even the menu without a lifetime to manage.
+void open_corpus_page(std::filesystem::path root,
+                      kd::Result<std::filesystem::path> (*write)(const std::filesystem::path&),
+                      const char* what) {
+    std::thread([root = std::move(root), write, what] {
+        const HRESULT hr =
+            CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        const auto page = write(root);
+        if (page.is_ok()) {
+            ShellExecuteW(nullptr, L"open", page->wstring().c_str(), nullptr, nullptr,
+                          SW_SHOWNORMAL);
+        } else {
+            KD_LOG_ERROR("could not build the %s: %s", what, page.status().message().c_str());
+        }
+        if (SUCCEEDED(hr)) CoUninitialize();
+    }).detach();
 }
 
 const wchar_t kWindowClass[] = L"kvit-dictate-message-window";
@@ -1638,27 +1664,14 @@ LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp) {
                                   SW_SHOWNORMAL);
                     return 0;
                 }
-                case kMenuHistory: {
-                    // Off this thread: a corpus of a thousand sessions on a spinning disk takes
-                    // a second or two to read, and this thread owns the keyboard hook, which
-                    // Windows silently removes if it stops answering for that long. The worker
-                    // touches nothing of App's — it has its own copy of the path — so it may
-                    // outlive the click and even the menu without a lifetime to manage.
-                    std::thread([root = corpus_root(settings_)] {
-                        const HRESULT hr =
-                            CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-                        const auto page = kd::write_history_page(root);
-                        if (page.is_ok()) {
-                            ShellExecuteW(nullptr, L"open", page->wstring().c_str(), nullptr,
-                                          nullptr, SW_SHOWNORMAL);
-                        } else {
-                            KD_LOG_ERROR("could not build the dictation history: %s",
-                                         page.status().message().c_str());
-                        }
-                        if (SUCCEEDED(hr)) CoUninitialize();
-                    }).detach();
+                case kMenuHistory:
+                    open_corpus_page(corpus_root(settings_), &kd::write_history_page,
+                                     "dictation history");
                     return 0;
-                }
+                case kMenuSpeechHabits:
+                    open_corpus_page(corpus_root(settings_), &kd::write_speech_habits_page,
+                                     "speech habits page");
+                    return 0;
                 case kMenuCopyLast: {
                     std::string text;
                     if (!load_last_submission(text)) {
@@ -4522,6 +4535,7 @@ void App::show_tray_menu() {
         AppendMenuW(menu, MF_STRING | (corpus_skip_ ? MF_CHECKED : MF_UNCHECKED), kMenuCorpusSkip,
                     L"Do not record this session");
         AppendMenuW(menu, MF_STRING, kMenuHistory, L"Dictation history…");
+        AppendMenuW(menu, MF_STRING, kMenuSpeechHabits, L"Speech habits…");
         AppendMenuW(menu, MF_STRING, kMenuCorpusOpen, L"Open the corpus folder");
     }
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
