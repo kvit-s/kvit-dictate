@@ -12,18 +12,18 @@
     },
     "started": "2026-09-20T14:16:45",
     "finished": "2026-09-20T14:18:45",
-    "corpus_root": "H:\\kvit-corpus",
+    "corpus_root": "D:\\example\\corpus",
     "services": [
       {
         "name": "qwen-noterms",
-        "base_url": "http://strixhalo.lan:10301",
+        "base_url": "http://your-gpu-box.lan:10301",
         "model": "Qwen/Qwen3-ASR-1.7B",
         "language": "en",
         "prompt": null
       },
       {
         "name": "qwen-terms",
-        "base_url": "http://strixhalo.lan:10301",
+        "base_url": "http://your-gpu-box.lan:10301",
         "model": "Qwen/Qwen3-ASR-1.7B",
         "language": "en",
         "prompt": "kvit-ui, kvit-hub, kvit-stow, kvit-notes, kvit-works, kvit-dictate, piperd, heic, jpeg"

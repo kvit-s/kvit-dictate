@@ -5,7 +5,7 @@
 
 Only the pure parts: the service spec parser, the truncation marker, the non-speech gap finder
 and the two guards. Nothing here opens a socket or reads the corpus — a test that needs the
-operator's H: drive is a test that fails on every other machine.
+operator's recordings is a test that fails on every other machine.
 """
 
 from __future__ import annotations

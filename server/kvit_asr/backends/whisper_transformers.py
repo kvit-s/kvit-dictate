@@ -13,14 +13,14 @@ This runs under **another project's** interpreter, and installs nothing
 ──────────────────────────────────────────────────────────────────────────────────────────────
 
 plan.md §5.1 and `bench/CANDIDATES.md` §3 are explicit and this module inherits the rule without
-softening it: `D:\\projects\\wan-dancer\\.venv` is a working GPU stack belonging to another
+softening it: the environment this runs in is a working GPU stack belonging to another
 project (it contains `sageattention` compiled against that exact torch build) and it is
 **read-only for kvit-dictate**. We run the Whisper baseline that is already proven there and
 install nothing — not `faster-whisper`, not an "obviously compatible" pin, not under a
 `--dry-run` justification.
 
 That is exactly the case `models.json`'s model→interpreter mapping exists for (plan.md §1.1): the
-entry for this backend names `D:\\projects\\wan-dancer\\.venv\\Scripts\\python.exe` as its
+entry for this backend names that environment's `python.exe` as its
 interpreter, and selecting the model restarts the sidecar under it. So this module must be
 importable under a bare stdlib CPython (it is — every heavy import is inside `_load()`), and must
 fail with a legible message rather than a bare `ModuleNotFoundError` when it is launched under an
@@ -41,7 +41,7 @@ only comparison Phases 1 and 2 exist to make.
 The silence-hallucination guard (plan.md §1.6)
 ──────────────────────────────────────────────────────────────────────────────────────────────
 
-`..\\wan-dancer\\notes\\transcribe.py` carries the observation plan.md §1.6 quotes: Whisper emits
+That project's transcription script carries the observation plan.md §1.6 quotes: Whisper emits
 `"Thank you."` / `"Bye"` over trailing silence, **with timestamps past the end of the audio**.
 Its fix — keep only chunks whose start timestamp lies inside the audio — is reproduced here in
 `_apply_hallucination_guard()`, and every drop is logged and counted.
@@ -63,7 +63,7 @@ Decoding parameters are inherited from a known-working invocation, not invented
 ──────────────────────────────────────────────────────────────────────────────────────────────
 
 plan.md §5.1: *"Phase 1's baseline adapter can be a near-copy of it."* The temperature-fallback
-tuple and the three thresholds below are copied from `notes/transcribe.py`, which is a proven
+tuple and the three thresholds below are copied from that script, which is a proven
 working invocation of this exact model on this exact GPU. They were tuned there for **sung vocals
 over a dense mix**, which is not our workload; they are kept as defaults because matching a
 known-working call is worth more than a fresh guess, and every one of them is configurable so
@@ -75,7 +75,7 @@ hallucination loops, and every window here is re-decoded from scratch anyway.
 Environment — nothing to install, one thing to check
 ──────────────────────────────────────────────────────────────────────────────────────────────
 
-No lock file exists for this backend and none should: its environment is `..\\wan-dancer\\.venv`
+No lock file exists for this backend and none should: its environment is the other project's,
 exactly as it is today (plan.md §5.1: `python 3.12.9 / torch 2.10.0+cu130 / transformers 5.14.1 /
 numpy 2.4.4`). If that venv ever stops working for us, the response is a **new** locked env under
 `envs/`, never a package added to that one. The weights are already cached; if they are not, this
@@ -86,14 +86,14 @@ model auto-download at run time).
 Verified / UNVERIFIED
 ──────────────────────────────────────────────────────────────────────────────────────────────
 
-Nothing here has been *executed* — no environment was created and running the wan-dancer venv is
-a human decision. What follows was read directly out of the installed
+Nothing here has been *executed* — no environment was created and running the other project's venv
+is a human decision. What follows was read directly out of the installed
 `transformers 5.14.1` sources under that venv on 2026-08-16, which is stronger than memory but
 weaker than a run:
 
 VERIFIED by reading the installed source:
  1. `pipeline(task, model=…, dtype=…, device=…)` — `dtype` is the 5.x spelling; `torch_dtype` is
-    deprecated (`pipelines/base.py` warns and drops it). `notes/transcribe.py` already uses
+    deprecated (`pipelines/base.py` warns and drops it). The other project's script uses
     `dtype`.
  2. `pipeline(..., local_files_only=True)` is honoured: `pipelines/__init__.py` reads
     `kwargs["local_files_only"]` into `hub_kwargs`, which every component loader receives.
@@ -123,6 +123,7 @@ UNVERIFIED — checked at run time and turned into a specific error, never a sil
 from __future__ import annotations
 
 import logging
+import os
 import random
 import sys
 import time
@@ -160,8 +161,12 @@ DEFAULT_MODEL = "openai/whisper-large-v3-turbo"
 
 # The interpreter this backend is meant to run under (models.json entry `whisper-large-v3-turbo`).
 # Quoted in error messages so a human reading a log knows which python.exe was supposed to be used
-# without having to open models.json.
-EXPECTED_INTERPRETER = r"D:\projects\wan-dancer\.venv\Scripts\python.exe"
+# without having to open models.json. The path here is an example; KVIT_ASR_WHISPER_PYTHON holds the
+# real one (server/README.md §5).
+EXPECTED_INTERPRETER = (
+    os.environ.get("KVIT_ASR_WHISPER_PYTHON")
+    or r"D:\example\other-project\.venv\Scripts\python.exe"
+)
 
 
 class WhisperUnavailable(BackendLoadError):
@@ -262,7 +267,7 @@ class WhisperTransformersConfig:
     device: str = "auto"       # "auto" | "cpu" | "cuda" | "cuda:N" | "N"
     dtype: str = "auto"        # "auto" | "float16" | "bfloat16" | "float32"
 
-    # -- decoding (see the docstring: inherited from notes/transcribe.py) ------------------------
+    # -- decoding (see the docstring: inherited from a working script) --------------------------
     language: str = "en"
     task: str = "transcribe"
     temperature: tuple[float, ...] = (0.0, 0.2, 0.4, 0.6, 0.8, 1.0)
@@ -278,7 +283,7 @@ class WhisperTransformersConfig:
     hallucination_guard: bool = True
     guard_tolerance_s: float = 0.0
     """Seconds of slack allowed past the end of the audio before a segment is dropped. 0.0
-    reproduces `notes/transcribe.py` exactly (`start < duration` keeps). Raise it only with a
+    reproduces the other project's script exactly (`start < duration` keeps). Raise it only with a
     measurement in hand."""
 
     silence_peak_floor: int = 0
@@ -384,7 +389,7 @@ def _apply_hallucination_guard(
 ) -> tuple[list[str], list[DroppedSegment]]:
     """Drop hypothesis segments whose timestamps lie beyond the audio that was decoded.
 
-    plan.md §1.6, from `..\\wan-dancer\\notes\\transcribe.py`: Whisper emits "Thank you." / "Bye"
+    plan.md §1.6, from another project's transcription script: Whisper emits "Thank you." / "Bye"
     over trailing silence *with timestamps past the end of the file*. The position is the tell, not
     the wording — so this filters on position only, and never on phrase.
 
@@ -630,8 +635,8 @@ class WhisperTransformersBackend(PseudoStreamingBackend):
     def _resolve_device(self, torch: Any) -> int | str:
         """Map the configured device onto what `pipeline(device=…)` takes.
 
-        Ints are used because that is the form `notes/transcribe.py` uses and it is therefore the
-        proven path on this machine: `0` = first CUDA device, `-1` = CPU.
+        Ints are used because that is the form the other project's script uses and it is therefore
+        the proven path on this machine: `0` = first CUDA device, `-1` = CPU.
         """
         spec = self.config.device.strip().lower()
         if spec in ("auto", ""):
@@ -654,7 +659,7 @@ class WhisperTransformersBackend(PseudoStreamingBackend):
         return _as_int(spec, "device")
 
     def _resolve_dtype(self, torch: Any, device: int | str) -> Any:
-        """`"auto"` reproduces `notes/transcribe.py`: float16 on GPU, float32 on CPU."""
+        """`"auto"` reproduces the other project's script: float16 on GPU, float32 on CPU."""
         spec = self.config.dtype.strip().lower()
         on_gpu = not (isinstance(device, int) and device < 0)
         if spec in ("auto", ""):
@@ -676,7 +681,6 @@ class WhisperTransformersBackend(PseudoStreamingBackend):
 
     def _log_environment(self, torch: Any, device: Any, dtype: Any) -> None:
         """Log what is actually going to run. Cheap, and the first thing wanted after a bad run."""
-        import os  # noqa: PLC0415 - trivial, kept next to its only use
 
         try:
             import transformers  # noqa: PLC0415

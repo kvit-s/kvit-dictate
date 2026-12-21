@@ -183,7 +183,7 @@ class TestNormaliser(unittest.TestCase):
         self.assertEqual(m.normalise_text("llama.cpp"), "llama.cpp")
         self.assertEqual(m.normalise_text("--n-gpu-layers"), "--n-gpu-layers")
         self.assertEqual(m.normalise_text("sm_120"), "sm_120")
-        self.assertEqual(m.normalise_text("C:\\Users\\sk\\AppData"), "c:\\users\\sk\\appdata")
+        self.assertEqual(m.normalise_text("C:\\Users\\me\\AppData"), "c:\\users\\me\\appdata")
         self.assertEqual(m.normalise_text("Win+H"), "win+h")
         # A trailing sentence stop is edge punctuation; the identifier's own dot is not.
         self.assertEqual(m.normalise_text("Use llama.cpp."), "use llama.cpp")
@@ -265,10 +265,10 @@ class TestTermF1(unittest.TestCase):
         self.assertEqual(rep.f1, 1.0)
 
     def test_compound_identifier_matches_as_one_token(self):
-        ref = "written under C:\\Users\\sk\\AppData today"
+        ref = "written under C:\\Users\\me\\AppData today"
         rep = m.term_f1(ref, ref, matcher=self.matcher)
         canon = {d.canonical for d in rep.per_term}
-        self.assertIn("C:\\Users\\sk\\AppData", canon)
+        self.assertIn("C:\\Users\\me\\AppData", canon)
         self.assertEqual(rep.fn, 0)
 
     def test_alias_counts_as_correct(self):

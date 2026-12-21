@@ -83,7 +83,7 @@
 // ─── The term guard, which is the reason this is safe to enable ─────────────────────────────
 //
 // plan.md §4 is a list of the strings Win+H gets wrong and this program exists to get right:
-// `llama.cpp`, `sm_120`, `--n-gpu-layers`, `C:\Users\sk\AppData`. A 0.6B model whose own card
+// `llama.cpp`, `sm_120`, `--n-gpu-layers`, `C:\Users\me\AppData`. A 0.6B model whose own card
 // claims 94.8% *token* accuracy is precisely the kind of thing that renders `sm_120` as `sm 120`
 // — that exact string is already in bench/metrics.py's `wrong_forms` table as a known-bad
 // rendering, written down before this model existed.

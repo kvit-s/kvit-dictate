@@ -38,7 +38,7 @@
 # lines may name versions that do not exist; the failure mode is a loud "no matching
 # distribution". Replace wholesale in the first installing session:
 #
-#   set UV_CACHE_DIR=D:\uv-cache
+#   set UV_CACHE_DIR=D:\example\cache
 #   uv pip compile --python-version 3.12 requirements\onnx-gpu.txt -o requirements\onnx-gpu.txt
 #
 # UV_CACHE_DIR MUST BE ON D: — uv hardlinks from cache into the venv, hardlinks cannot cross
@@ -62,7 +62,7 @@ onnxruntime-gpu==1.24.1
 # certainly too old. Pin the resolved version here on first install.
 sherpa-onnx==1.12.14
 
-# Observed on this machine: plan.md §5.1 records numpy 2.4.4 in ..\wan-dancer\.venv.
+# Observed on this machine: plan.md §5.1 records numpy 2.4.4 in the baseline's environment.
 numpy==2.4.4
 
 # Audio file I/O for the bench harness only; the sidecar receives PCM over the pipe and never

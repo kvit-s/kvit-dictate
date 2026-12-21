@@ -194,7 +194,7 @@ that says where it went.
 ### 2.1 The gap
 
 There is no way for a user to type a server address. The endpoint is a Python module constant
-(`server/kvit_asr/backends/openai_http.py:95` — `http://strixhalo.lan:10301`), the model choice
+(`server/kvit_asr/backends/openai_http.py:95` — `http://your-gpu-box.lan:10301`), the model choice
 is a `models.json` id, and `Settings` (`src/settings.h:157`) has twenty-odd fields and not one of
 them is an address. Everything about the current configuration assumes the person running it also
 wrote it.
@@ -234,8 +234,8 @@ states are the machinery — this is mostly wiring and wording.
 **LAN and loopback only. Remote servers are explicitly unsupported.**
 
 This is less of a change than it looks: the audio *already* crosses the network in plaintext.
-`DEFAULT_BASE_URL` is `http://strixhalo.lan:10301`, so every session run against that endpoint has
-been posting unencrypted WAV to another host. The named-pipe DACL only ever protected the local
+`DEFAULT_BASE_URL` is `http://your-gpu-box.lan:10301`, so every session run against that endpoint
+has been posting unencrypted WAV to another host. The named-pipe DACL only ever protected the local
 hop between two processes on the same machine; the network hop was open the whole time. Moving
 the control channel onto the network puts it where the audio already was.
 

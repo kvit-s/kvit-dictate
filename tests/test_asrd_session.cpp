@@ -1205,7 +1205,7 @@ KD_TEST(asrd_session, against_a_real_speech_service_when_one_is_named) {
     //
     // Opt-in, because it needs a host:
     //
-    //     set KD_ASRD_SERVICE=http://strixhalo.lan:10301
+    //     set KD_ASRD_SERVICE=http://your-gpu-box.lan:10301
     //     kd_tests --suite asrd_session
     //
     // or, for a hosted service, with its model and key as well:

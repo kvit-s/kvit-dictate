@@ -6,10 +6,11 @@
 """Measure speaking habits from the dictation corpus: fillers, repeats, broken sentences, pace.
 
 This answers "how do I speak when I dictate, and is it changing?" from the sessions that
-`src/corpus.h` records (`H:\\kvit-corpus` on the operator's machine). It is the measurement half of
-the speech-coaching idea in docs/speech-coaching.md; nothing in the app uses it yet.
+`src/corpus.h` records (in the folder `privacy.corpus.dir` names in settings.json). It is the
+measurement half of the speech-coaching idea in docs/speech-coaching.md; nothing in the app uses
+it yet.
 
-    python -I bench/speech_habits.py H:\\kvit-corpus [--by month|week] [--examples N]
+    python -I bench/speech_habits.py D:\\example\\corpus [--by month|week] [--examples N]
 
 What it counts, per 100 spoken words, from the text the speech model returned (each utterance's
 last `final` event):

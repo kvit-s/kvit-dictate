@@ -24,8 +24,8 @@ readme = "README.md"
 #  2. A backend whose runtime is missing disables that backend, not the server: every
 #     third-party import lives inside a backend module and happens at load time, so the server
 #     can still answer `hello` and report `model_load_failed` with a message a human can act on.
-#  3. plan.md §5.1 keeps `..\wan-dancer\.venv` read-only. The Whisper baseline runs *in* that
-#     venv, under an interpreter this package must not add anything to — which is only possible
+#  3. plan.md §5.1 keeps another project's environment read-only. The Whisper baseline runs *in*
+#     that venv, under an interpreter this package must not add anything to — which is only possible
 #     because importing `kvit_asr` pulls in nothing.
 #
 # Adding a required dependency here breaks all three. If one ever seems necessary, it belongs in

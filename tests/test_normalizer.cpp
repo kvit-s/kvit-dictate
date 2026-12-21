@@ -28,7 +28,7 @@ namespace {
 kd::NormalizerConfig enabled_config() {
     kd::NormalizerConfig c;
     c.enabled = true;
-    c.url = "http://strixhalo.lan:10301/v1/text/normalize";
+    c.url = "http://your-gpu-box.lan:10301/v1/text/normalize";
     return c;
 }
 
@@ -149,12 +149,12 @@ KD_TEST(normalizer, guard_rejects_a_truncated_paragraph) {
 KD_TEST(normalizer, guard_honours_the_users_own_terms) {
     // settings.context_terms feeds this, so the vocabulary the user already maintains for the
     // recogniser also protects them from the rewriter — one list to edit, not two.
-    const std::vector<std::string> mine = {"Kvit", "strixhalo"};
+    const std::vector<std::string> mine = {"Kvit", "gpubox"};
     const kd::GuardResult r =
-        kd::guard_verdict("deploy it to strixhalo tonight", "Deploy it to Strix Halo tonight.",
+        kd::guard_verdict("deploy it to gpubox tonight", "Deploy it to GPU Box tonight.",
                           mine);
     KD_CHECK_EQ(r.verdict, kd::GuardVerdict::RejectTermLost);
-    KD_CHECK_EQ(r.lost_term, std::string("strixhalo"));
+    KD_CHECK_EQ(r.lost_term, std::string("gpubox"));
 }
 
 KD_TEST(normalizer, guard_tolerates_an_empty_term_in_the_users_list) {
@@ -193,16 +193,16 @@ KD_TEST(normalizer, request_body_carries_the_control_values) {
 }
 
 KD_TEST(normalizer, request_body_escapes_text_that_would_break_the_json) {
-    // Dictation produces quotes and backslashes — "C:\Users\sk\AppData" is in the term table —
+    // Dictation produces quotes and backslashes — "C:\Users\me\AppData" is in the term table —
     // and a hand-rolled body would have shipped them raw.
     const std::string body =
-        kd::build_request_body(enabled_config(), "path is C:\\Users\\sk and he said \"no\"");
+        kd::build_request_body(enabled_config(), "path is C:\\Users\\me and he said \"no\"");
 
     kd::json::Value v;
     kd::json::Error err;
     KD_REQUIRE(kd::json::parse_object(body, v, err));
     KD_CHECK_EQ(v.find("text")->as_string(),
-                std::string_view("path is C:\\Users\\sk and he said \"no\""));
+                std::string_view("path is C:\\Users\\me and he said \"no\""));
 }
 
 // ─── The response codec ─────────────────────────────────────────────────────────────────────
@@ -270,7 +270,7 @@ KD_TEST(normalizer, an_untrained_control_value_is_rejected_at_load) {
 
 KD_TEST(normalizer, a_non_http_url_is_rejected) {
     kd::NormalizerConfig c = enabled_config();
-    c.url = "strixhalo.lan:10301/v1/text/normalize";
+    c.url = "your-gpu-box.lan:10301/v1/text/normalize";
     KD_CHECK(!c.validate(true).ok());
 }
 
@@ -345,12 +345,12 @@ KD_TEST(normalizer, cancel_all_without_anything_outstanding_is_harmless) {
 //
 // Everything above is pure and runs anywhere. The WinHTTP half cannot be tested that way and
 // must not be tested by default: a suite that reaches the network fails on an aeroplane, in CI,
-// and on any machine where strixhalo is off, and a test that fails for reasons unrelated to the
-// code is a test people learn to ignore.
+// and on any machine where the speech server is off, and a test that fails for reasons
+// unrelated to the code is a test people learn to ignore.
 //
 // So it runs only when an operator points it at a server:
 //
-//     set KD_NORMALIZER_URL=http://strixhalo.lan:10301/v1/text/normalize
+//     set KD_NORMALIZER_URL=http://your-gpu-box.lan:10301/v1/text/normalize
 //     build-windows-msvc-debugin\Debug\kd_tests.exe --suite normalizer --verbose
 //
 // Without the variable it records why it did nothing, which is the honest form of a skip in a

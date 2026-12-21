@@ -3,8 +3,8 @@
 # https://www.apache.org/licenses/LICENSE-2.0
 """Transcription over an OpenAI-compatible ``/v1/audio/transcriptions`` endpoint.
 
-Written for a specific box: a Qwen3-ASR server on the operator's own LAN
-(``http://strixhalo.lan:10301``). It is the fastest route from "the client works against a
+Written for a specific box: a Qwen3-ASR server on the operator's own LAN, whose address is read
+from ``KVIT_ASR_SERVICE_URL``. It is the fastest route from "the client works against a
 scripted mock" to "the client works against a real ASR model", because unlike every other backend
 here it needs **no environment, no download and no third-party package** — `urllib` and `wave` are
 standard library, so this module loads under a bare CPython, including the empty `mock` env.
@@ -75,6 +75,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import os
 import socket
 import urllib.error
 import urllib.request
@@ -95,7 +96,9 @@ from .base import (
 
 __all__ = ["OpenAiHttpBackend", "DEFAULT_BASE_URL", "DEFAULT_MODEL"]
 
-DEFAULT_BASE_URL = "http://strixhalo.lan:10301"
+# The address when `--backend-opt base_url=…` does not name one. `your-gpu-box.lan` is an example;
+# KVIT_ASR_SERVICE_URL holds the real one (server/README.md §5).
+DEFAULT_BASE_URL = os.environ.get("KVIT_ASR_SERVICE_URL") or "http://your-gpu-box.lan:10301"
 DEFAULT_MODEL = "Qwen/Qwen3-ASR-1.7B"
 
 # The endpoint accepts anything ffmpeg can decode. WAV is chosen because the standard library can

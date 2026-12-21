@@ -478,7 +478,7 @@ private:
 // ─── The speech service not answering, in words ─────────────────────────────────────────────
 //
 // The one line the pill shows when the speech service cannot be reached
-// (docs/speech-service-down.md): "Speech service cannot be reached (strixhalo.lan:10301)", with
+// (docs/speech-service-down.md): "Speech service cannot be reached (your-gpu-box.lan:10301)", with
 // " — trying again…" while a retry the user asked for by pressing the hotkey is under
 // way. `service_url` is the address from Settings; the scheme and any path are left out, because
 // the host is what the user recognises and what they would go and look at.

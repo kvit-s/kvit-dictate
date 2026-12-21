@@ -156,7 +156,7 @@ Azure service.
 words. It prints aggregates only and never writes corpus text to a file.
 
 ```
-python -I bench/speech_habits.py H:\kvit-corpus --by week
+python -I bench/speech_habits.py D:\example\corpus --by week
 ```
 
 | Measure | How it is found | Works with the current model? |

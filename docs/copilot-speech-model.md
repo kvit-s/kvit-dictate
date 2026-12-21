@@ -1,6 +1,6 @@
 # Copilot's local speech model, and whether kvit-dictate can use it
 
-Investigated 2026-11-23, on Aorus (Intel i7-14700K, CPU only, no GPU), where the agent's shell
+Investigated 2026-11-23, on this PC (Intel i7-14700K, CPU only, no GPU), where the agent's shell
 runs. The Threadripper work PC was not reachable, so nothing here was measured on it.
 
 **Short answer: yes.** The model Copilot downloads is NVIDIA's *Nemotron Speech Streaming 0.6B*.
@@ -22,7 +22,7 @@ speech) does not have.
 
 According to a user report in [vscode #332537][vscissue] (not verified here), VS Code keeps its
 copy in `%APPDATA%\Code\chatDictationModels\` and its runtime in
-`%APPDATA%\Code\chatDictationRuntime\<version>\`. Neither copy exists on Aorus: VS Code 1.146.0
+`%APPDATA%\Code\chatDictationRuntime\<version>\`. Neither copy exists on this PC: VS Code 1.146.0
 is installed but has never downloaded the dictation model, and Copilot CLI is not installed.
 
 ## 2. The catalog
@@ -46,7 +46,7 @@ is MIT, covering Microsoft's packaging. `NOTICES` says the weights are under the
 
 ## 3. Measured
 
-Five real sessions from `H:\kvit-corpus`, lasting 4.6, 10.1, 22.2, 25.6 and 44.5 s.
+Five real sessions from the recorded corpus, lasting 4.6, 10.1, 22.2, 25.6 and 44.5 s.
 
 | Route | Result |
 |---|---|
@@ -203,7 +203,7 @@ the installer and one button are the whole setup.
   runtime DLLs from the local Visual Studio into `nemotron\`. The installer deletes an old
   `kvit-speech\` folder on upgrade.
 
-**Checked on Aorus (i7-14700K):**
+**Checked on this PC (i7-14700K):**
 
 * `build-release.ps1 -SkipTests` ran through: 21 files staged, 33.4 MB; the installer is now
   10.5 MB and the ZIP 13.7 MB, against 62 MB for the installer with `kvit-speech`. The script's
@@ -219,7 +219,7 @@ the installer and one button are the whole setup.
 **Not checked:** the Settings page has not been looked at on screen, so its layout, the
 download button and the progress line are unseen; a live dictation through the installed app;
 the Settings download itself (the same code as `kvit-asrd --nemotron-download`, which was run);
-and any machine other than Aorus.
+and any machine other than this PC.
 
 [vsc]: https://code.visualstudio.com/docs/configure/accessibility/voice
 [cli]: https://github.com/github/copilot-cli/issues/4024

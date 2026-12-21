@@ -106,8 +106,8 @@ class SilenceBehaviour(str, enum.Enum):
     """Emit nothing. What a well-behaved gated pipeline should look like."""
 
     HALLUCINATE = "hallucinate"
-    """Emit plausible filler over silence, the way Whisper does. ``wan-dancer``'s own
-    ``notes/transcribe.py`` carries a comment about Whisper emitting "Thank you." / "Bye" over
+    """Emit plausible filler over silence, the way Whisper does. Another project's
+    transcription script carries a comment about Whisper emitting "Thank you." / "Bye" over
     trailing silence with timestamps past the end of the audio (plan.md §1.6); the default
     ``hallucinations`` tuple below is that observation, reused as a test fixture."""
 

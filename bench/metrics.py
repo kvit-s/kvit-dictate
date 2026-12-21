@@ -620,7 +620,7 @@ def aggregate_error_rates(items: Iterable[ErrorRates]) -> ErrorRates:
 #: plan.md §4 requires the matching rules be fixed *before* the corpus is run, and this string is
 #: the mechanism: a rule change after the fact produces cells with two different versions rather
 #: than one incomparable series.
-TERM_RULESET_VERSION = "terms-1"
+TERM_RULESET_VERSION = "terms-2"
 
 #: The rules, in the output, in English. Auditability is the point: a reader of a result cell can
 #: see what "matched" meant without reading this file.
@@ -679,9 +679,9 @@ TERMS: tuple[TechnicalTerm, ...] = (
                   wrong_forms=("sm underscore 120", "sm 120", "s m 120")),
     TechnicalTerm("--n-gpu-layers", aliases=("-n-gpu-layers",),
                   wrong_forms=("dash dash n gpu layers", "n gpu layers", "--ngpulayers")),
-    TechnicalTerm("C:\\Users\\sk\\AppData", aliases=("c:\\users\\sk\\appdata",),
-                  wrong_forms=("c colon backslash users backslash sk backslash appdata",
-                               "c users sk appdata")),
+    TechnicalTerm("C:\\Users\\me\\AppData", aliases=("c:\\users\\me\\appdata",),
+                  wrong_forms=("c colon backslash users backslash me backslash appdata",
+                               "c users me appdata")),
     TechnicalTerm("RTX", aliases=("rtx",)),
     TechnicalTerm("5090"),
     TechnicalTerm("UTF-8", aliases=("UTF8", "utf-8", "utf8"),
@@ -1360,7 +1360,7 @@ def hallucination_report(cases: Sequence[HallucinationCase]) -> HallucinationRep
     """Rate and the verbatim text, per plan.md §4.
 
     The text is reported because it is diagnostic and cheap: "Thank you." over trailing silence is
-    a known Whisper behaviour (plan.md §1.6, citing wan-dancer's own ``notes/transcribe.py``), and
+    a known Whisper behaviour (plan.md §1.6, citing another project's transcription script), and
     seeing it is what tells you the fault is the model rather than the VAD gate. It also means
     the output carries transcript text, so ``contains_transcript_text`` is set and plan.md §1.9's
     gitignore rule applies to any file holding it.

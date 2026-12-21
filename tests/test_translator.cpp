@@ -144,7 +144,7 @@ private:
 // ─── The command line ───────────────────────────────────────────────────────────────────────
 
 KD_TEST(translator, the_command_line_is_what_the_translator_expects) {
-    const std::wstring cmd = command_line_for("http://strixhalo.lan:10301");
+    const std::wstring cmd = command_line_for("http://your-gpu-box.lan:10301");
 
     // The image path is argv[0], quoted because it has a space in it. `CreateProcessW` is
     // additionally given the path as lpApplicationName, so this token is never consulted for
@@ -153,7 +153,7 @@ KD_TEST(translator, the_command_line_is_what_the_translator_expects) {
 
     // Loopback, always. Nothing the client builds can produce a non-loopback --listen.
     KD_CHECK(contains(cmd, L"--listen 127.0.0.1:10500"));
-    KD_CHECK(contains(cmd, L"--service http://strixhalo.lan:10301"));
+    KD_CHECK(contains(cmd, L"--service http://your-gpu-box.lan:10301"));
     // The parent always passes its own pid; the job object is the real guarantee and this is the
     // backup for a child that somehow ends up outside it.
     KD_CHECK(contains(cmd, L"--parent-pid 4242"));
@@ -294,7 +294,7 @@ KD_TEST(translator, the_service_url_is_rejected_before_it_reaches_argv) {
     KD_CHECK(!kd::validate_speech_service_url("http://host --service http://evil").empty());
     KD_CHECK(!kd::validate_speech_service_url("http://host\" --model x").empty());
     KD_CHECK(!kd::validate_speech_service_url("ws://127.0.0.1:10402/").empty());
-    KD_CHECK(kd::validate_speech_service_url("http://strixhalo.lan:10301").empty());
+    KD_CHECK(kd::validate_speech_service_url("http://your-gpu-box.lan:10301").empty());
 }
 
 // ─── The image path ─────────────────────────────────────────────────────────────────────────
@@ -400,7 +400,7 @@ KD_TEST(translator, launches_and_supervises_a_real_child_when_a_service_is_named
     //
     // Opt-in, because it needs a host:
     //
-    //     set KD_ASRD_SERVICE=http://strixhalo.lan:10301
+    //     set KD_ASRD_SERVICE=http://your-gpu-box.lan:10301
     //     kd_tests --suite translator
     //
     // Skipped otherwise. A test that silently required somebody's LAN would fail on every other

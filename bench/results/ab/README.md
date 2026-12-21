@@ -16,7 +16,7 @@ narrower question against the corpus that does exist — `src/corpus.h`'s captur
 
 ## Outcome — the incumbent stays, and the R2T2 host comes down (2026-09-21)
 
-**Decided: `Qwen/Qwen3-ASR-1.7B` on `strixhalo.lan:10301` keeps the dictation traffic, and the
+**Decided: `Qwen/Qwen3-ASR-1.7B` on `your-gpu-box.lan:10301` keeps the dictation traffic, and the
 R2T2 wrapper is being removed from the server.** The three runs below are unchanged; this
 section is what was done with them.
 
@@ -37,7 +37,7 @@ measurement here — but only somewhat, and not enough to pay for a second resid
   the far side, and the far side is being taken down, so its accuracy was never measured on a
   deployment that was working properly.
 * `adjudicate.md` — the only route from divergence to an accuracy number — was never scored and
-  now will not be. It is gitignored; the audio it points at is still in the corpus on H: if this
+  now will not be. It is gitignored; the audio it points at is still in the corpus if this
   is ever picked up again.
 
 This is a service worth using. The reason it is not running is operational, not quality.
@@ -46,15 +46,15 @@ This is a service worth using. The reason it is not running is operational, not 
 `server/kvit_asr/backends/openai_http.py` stays load-bearing — the model that ships is the one
 that invented words on *every* non-speech clip it was handed, and the gate is the only thing
 between that and the document. And the endpoints named in the manifests below,
-`192.168.138.186:10311` and `strixhalo.lan:10311`, no longer answer: rerunning any R2T2 row here
+`192.0.2.10:10311` and `your-gpu-box.lan:10311`, no longer answer: rerunning any R2T2 row here
 means standing the service back up first.
 
 ---
 
 ## 2026-09-20-qwen-vs-r2t2
 
-`Qwen/Qwen3-ASR-1.7B` at `strixhalo.lan:10301` (the incumbent — what `settings.json` points at)
-against `netease-youdao/Confucius4-R2T2` at `192.168.138.186:10311`.
+`Qwen/Qwen3-ASR-1.7B` at `your-gpu-box.lan:10301` (the incumbent — what `settings.json` points at)
+against `netease-youdao/Confucius4-R2T2` at `192.0.2.10:10311`.
 
 R2T2 is a streaming fine-tune **of Qwen3-ASR-1.7B**, trained for append-only output via a
 Longest Stable Prefix objective. So this is not two architectures; it is one model against its

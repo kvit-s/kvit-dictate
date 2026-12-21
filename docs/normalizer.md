@@ -172,7 +172,7 @@ recogniser's vocabulary and the rewriter's floor.
 
 Matching is case-insensitive and substring-based. `sm_120` inside `--arch=sm_120` counts as
 surviving; a token match would need this module to hold an opinion about word boundaries in
-`--n-gpu-layers` and `C:\Users\sk\AppData` that the model does not share, and every disagreement
+`--n-gpu-layers` and `C:\Users\me\AppData` that the model does not share, and every disagreement
 would be a false rejection of a good rewrite.
 
 ---

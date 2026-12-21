@@ -1,7 +1,7 @@
 # Settings for a first public release — review and proposal
 
 2026-11-30. Read against `src/settings.cpp` (`build_controls`, `Settings::normalise`) and the
-settings file the author dictates with every day on Aorus.
+settings file the author dictates with every day on this PC.
 
 **Done 2026-12-01:** §2's defaults, and the first group of §6 step 2 — Clean-up, the transcript
 log, the two refuse switches, and the two anchor-confidence controls (which nothing reads yet,
@@ -45,7 +45,7 @@ What makes it hard to read is not only the count:
 
 ## 2. The defaults a new user gets are not the ones you use
 
-| | Fresh install | Your settings on Aorus |
+| | Fresh install | Your settings on this PC |
 |---|---|---|
 | When text arrives | `immediate` — typed into the document while you speak | `end-of-session` — waits in the pill, typed when you finish |
 | Edit in the pill first | off (forced off by the cadence above) | on |

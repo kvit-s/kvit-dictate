@@ -6,7 +6,7 @@
 # and what was measured with this script, is in docs/copilot-speech-model.md.
 #
 #   python -m venv venv && venv\Scripts\pip install onnxruntime-genai==0.20.0
-#   venv\Scripts\python -I time_nemotron.py [--throttled] MODEL_DIR H:\kvit-corpus\<session>\audio.wav ...
+#   venv\Scripts\python -I time_nemotron.py [--throttled] MODEL_DIR D:\example\corpus\<session>\audio.wav ...
 #
 # Each WAV must be 16 kHz mono s16 (the corpus's audio.wav is). The audio is fed in 560 ms chunks,
 # the chunk size the int4 export was built for (genai_config.json chunk_samples = 8960), as fast

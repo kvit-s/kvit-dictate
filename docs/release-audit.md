@@ -13,8 +13,8 @@ installed copy recognises nothing without a speech server somewhere. The README 
 first lines, and `release-plan.md` §0 and `openai-translator.md` §1.4 put on-device dictation out
 of v1 on purpose.
 
-The installed copy on Aorus (`%LOCALAPPDATA%\Programs\kvit-dictate`, running) is pointed at
-`http://strixhalo.lan:10301`, model `Qwen/Qwen3-ASR-1.7B`.
+The installed copy on this PC (`%LOCALAPPDATA%\Programs\kvit-dictate`, running) is pointed at
+`http://your-gpu-box.lan:10301`, model `Qwen/Qwen3-ASR-1.7B`.
 
 The on-device work exists, outside the shipped path:
 
@@ -91,12 +91,13 @@ gitleaks.
 
 ## 3. Not secret, but personal, and public once pushed
 
-Published 2026-11-19 as `kvit-s/kvit-dictate` (see `docs/publish-github.md`).
+Published 2026-11-19 as `kvit-s/kvit-dictate` (see `docs/publish-github.md`). The replacements of
+2026-12-21 below are on main; git history, tags and releases stay as they are.
 
 | What | Where | Weight |
 |---|---|---|
 | A former work address as author | 92 commits' author line (87 more use `info@kvit.app`) | done: history rewritten before publishing, every commit now `Kvit <info@kvit.app>` or `Kvit Agent` |
-| Home network names: `strixhalo.lan`, `192.168.138.186` | 119 mentions in history; the Settings URL example (`src/settings.cpp:2445`, `:2527`); default in `server/kvit_asr/backends/openai_http.py:98`; `models.json` | done for what users see: Settings already showed `your-gpu-box.lan`, and `docs/setup.md` and the code comments now do too. Left on purpose: the Python server's default address and the two `models.json` entries that rely on it (the developer setup uses them), plus tests, bench records and design notes |
-| Local paths: `C:\Users\sk`, `D:\projects\wan-dancer`, `H:\kvit-corpus` | code comments, `server/kvit_asr/backends/*.py`, bench aggregates | low |
+| Home network names: the speech server's host name and its address on the network | 119 mentions in history; the Python server's default address and the two `models.json` entries that rely on it; tests, bench records and design notes | done 2026-12-21: replaced on main with `your-gpu-box.lan` and `192.0.2.10`, an address reserved for examples. The Python server reads the real address from `KVIT_ASR_SERVICE_URL` |
+| Names from one PC: the PC's name, the Windows account's folder, the folders of recordings, package cache and checkout, and the environments of two other projects | code comments, `server/kvit_asr/backends/*.py`, `models.json`, docs, tests, bench aggregates | done 2026-12-21: replaced on main with example or relative paths. `server/README.md` §5 lists the variables and the ignored file that hold the real ones |
 | Working notes about your own setup | `progress.md`, `plan.md`, `openai-translator.md`, `prd.md` | a choice: keep as design history or move out |
 | `.claude/` and `.kvit/` not listed in `.gitignore` | ignored here only by their own rules | done: both are in the root `.gitignore` |

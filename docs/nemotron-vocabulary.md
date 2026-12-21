@@ -4,7 +4,7 @@
 0.6B (English) and ignores the vocabulary list (`src/asrd/backend_nemotron.cpp`,
 `NemotronBackend::set_context`). Can it use the list, and at what cost?
 
-The list on Aorus has nine terms: `kvit-ui`, `kvit-hub`, `kvit-stow`, `kvit-notes`,
+The list on this PC has nine terms: `kvit-ui`, `kvit-hub`, `kvit-stow`, `kvit-notes`,
 `kvit-works`, `kvit-dictate`, `piperd`, `heic`, `jpeg`. Most are invented names, which no model
 has heard in training. That is the case vocabulary help exists for, and the hardest one.
 
@@ -38,7 +38,7 @@ hosted service (NIM) boosts words only server-side and only words already in its
 
 ## 3. Recommendation
 
-1. **Measure first.** Run Nemotron over the sessions on `H:\kvit-corpus` where you said these
+1. **Measure first.** Run Nemotron over the recorded sessions where you said these
    terms (found through Qwen's text, which had the list) and record what it writes for each. That
    says which option is needed: if it writes `kvit ui` or `quit ui`, A is enough; if it writes
    something unrelated, only B or C can help.

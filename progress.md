@@ -19,7 +19,7 @@ replaced it and how it was checked.
 ## 1. Where we are
 
 **Dictation works end to end against a real ASR model.** Press `Win+Y` in Notepad3, speak, and
-your words are transcribed by the Qwen3-ASR server on `strixhalo.lan` and typed into the document,
+your words are transcribed by the Qwen3-ASR server on `your-gpu-box.lan` and typed into the document,
 with a live preview at the caret that follows it as text commits.
 
 That sentence became true today. Before it, every word the product had ever produced came from a
@@ -37,9 +37,9 @@ repro, then verified in a real dictation on 2026-08-18 at 22:09 — 47 seconds i
 utterances committed, no violation. The two sessions it used to fail in died after about five. §3
 has the mechanism.
 
-**Since then the far end has moved under it, twice over** (2026-08-21): strixhalo switched to
-vLLM and got 4–5× faster, and grew a Silero VAD route. Both are now used — see §3b. Together they
-retired the two standing quality questions, and **Silero will not be run locally** (§6).
+**Since then the far end has moved under it, twice over** (2026-08-21): the speech server
+switched to vLLM and got 4–5× faster, and grew a Silero VAD route. Both are now used — see §3b.
+Together they retired the two standing quality questions, and **Silero will not be run locally** (§6).
 
 **And there is now a second real model that needs no far end at all** (2026-08-21, later):
 `windows-speech` runs Microsoft's on-device speech model — quantized Whisper Small, an optional
@@ -47,7 +47,7 @@ Windows component — entirely on this machine. It is the first configuration th
 §2's "no network access during dictation" in the letter and not only the spirit, so §6's standing
 question *"what does the product do when the far end is unreachable?"* now has an answer to choose
 rather than only a problem to state. It is slower than the LAN (≈3.0 s for a 5 s utterance against
-strixhalo's ≈550 ms) and its API is experimental. §3d has the whole thing.
+the speech server's ≈550 ms) and its API is experimental. §3d has the whole thing.
 
 ---
 
@@ -313,9 +313,9 @@ because that assertion has to fail even when the invention is plausible.
 |---|---|---|---|---|---|
 | decode | 1668 ms | 2203 ms | 2984 ms | 3686 ms | 10197 ms |
 
-strixhalo does 5 s in ≈550 ms (§3b), so this is ~5× slower. The **fixed floor** is the part with
-consequences: a one-second hop needs a 1.7 s decode every second, so a live preview cannot keep up
-and falls further behind within a sentence. `finalize_only` is therefore the default, which is the
+The speech server does 5 s in ≈550 ms (§3b), so this is ~5× slower. The **fixed floor** is the
+part with consequences: a one-second hop needs a 1.7 s decode every second, so a live preview cannot
+keep up and falls further behind within a sentence. `finalize_only` is therefore the default, which is the
 same shape as `qwen-asr-http-finalize` and invisible under end-of-session cadence (§3c).
 
 **3. The API is experimental, and the documentation is wrong about that.** Microsoft's page gives
@@ -560,7 +560,7 @@ Six things could be called "the VAD". Three of them run.
 | | where | what it decides | status |
 |---|---|---|---|
 | **energy/ZCR endpointer** | sidecar, `vad.py`, frame-wise on 32 ms frames | **when an utterance ends** (`--endpoint-silence-ms`, 1500 ms) and what reaches the decoder | **running** — this is "the local VAD" |
-| **`/v1/audio/vad`** (Silero) | strixhalo, batch, per window | **whether a window is speech at all**, before it is transcribed (§3b) | **running** — added 2026-08-21 |
+| **`/v1/audio/vad`** (Silero) | the speech server, batch, per window | **whether a window is speech at all**, before it is transcribed (§3b) | **running** — added 2026-08-21 |
 | **`silence_peak_threshold`** | `windows_speech.py`, per window | whether to spend a local decode at all | **running** — added 2026-08-21, and it is a *correctness* gate, not a saving (§3d) |
 | Silero ONNX in-process | sidecar, `SileroOnnxScorer` | would replace the energy scorer above | **not happening** — decided, see below |
 | the Windows model's own VAD | inside the speech component (`vad.all.onnxe`, `vadapi.dll`) | its internal segmentation | **runs, and is not ours** — no API exposes it, no setting reaches it, and it did not stop the Welsh sentence over silence (§3d) |
@@ -618,7 +618,7 @@ one the docstring's "detects sound, not speech" is really about.
 
 ## 4c. The service A/B, and the model that is not replacing Qwen — 2026-09-21
 
-`bench/ab_service.py` replays the corpus on H: through two transcription services and compares
+`bench/ab_service.py` replays the recorded corpus through two transcription services and compares
 them clip by clip. Three runs are recorded in `bench/results/ab/README.md`, which is where the
 numbers and the caveats live. This is what came of them.
 
@@ -641,8 +641,8 @@ service and the note above is the reason it is not running.
 flushed the unstable tail, and the fix was on the far side, so R2T2's accuracy was never measured
 on a working deployment and now will not be; `adjudicate.md`, the only route from divergence to
 an accuracy number, was never scored. And the 65-of-65 figure is §4's `"Yeah."` bullet in its
-measured form: `/v1/audio/vad` on strixhalo (§3b) is not a refinement of the pipeline, it is the
-only thing standing between an invented word and the document.
+measured form: `/v1/audio/vad` on the speech server (§3b) is not a refinement of the pipeline, it
+is the only thing standing between an invented word and the document.
 
 Two other runs sit in the same directory and are worth carrying:
 
@@ -693,7 +693,7 @@ The reasoning is measured in §4b: the energy scorer is *over*-inclusive (it pas
 speech the server's Silero found, losing nothing), so the only thing a local copy would buy is
 utterance-boundary precision — punctuation granularity, invisible under end-of-session cadence.
 The job that actually mattered, keeping invented words out of the document, is done by
-`/v1/audio/vad` on strixhalo, which is the same Silero with the operator's own tuning (§3b).
+`/v1/audio/vad` on the speech server, which is the same Silero with the operator's own tuning (§3b).
 `%LOCALAPPDATA%\screenpipe\vad\silero_vad.onnx` exists if this is ever revisited; it would need
 a reason connected to a user-visible problem, and a noisy room is the one case §4b does not cover.
 
@@ -731,10 +731,10 @@ Actually next:
    is a complete local path, so the dependency is no longer forced: plan.md §2 can be honoured by
    choosing that entry. What does *not* exist is any automatic behaviour. Selecting a model is a
    `settings.json` edit and a restart, so a LAN outage mid-session still ends that session; nothing
-   detects strixhalo being down and nothing falls back. Whether it should is the open question, and
-   it is a real one — a silent fallback would swap a 550 ms model for a 3 s one without saying so,
-   which is its own kind of wrong. Also still true: strixhalo serves *both* transcription and VAD,
-   so the qwen entries have two dependencies on it, not one.
+   detects the speech server being down and nothing falls back. Whether it should is the open
+   question, and it is a real one — a silent fallback would swap a 550 ms model for a 3 s one
+   without saying so, which is its own kind of wrong. Also still true: the speech server serves *both* transcription
+   and VAD, so the qwen entries have two dependencies on it, not one.
 4. **Dictate into VS Code with the paste method and read the log** (§3e). The restore is measured
    working against `tools/testtarget` and the log now prints `deferred clipboard restore ran after
    N ms`, but the report this fix came from was a real dictation into Code, and only a real
@@ -761,7 +761,8 @@ Actually next:
 * No header under `src/` includes `<windows.h>`; handles cross module boundaries as `uintptr_t`.
 * The sidecar core is stdlib-only. Only individual backends may import numpy/onnxruntime/torch,
   each inside its own module, so a missing runtime disables one backend rather than the server.
-* `..\wan-dancer\.venv` is **read-only**. Run its Whisper baseline; install nothing into it.
+* The other project's environment (plan.md §5.1) is **read-only**. Run its Whisper baseline;
+  install nothing into it.
 * Comments explain *why*. Where something is unverified, the code says so rather than asserting.
 * **Measurements and observations are different things**, and `docs/supported-targets.md` keeps
   them in different sections. Nothing not taken with the probe may fill in a cell.

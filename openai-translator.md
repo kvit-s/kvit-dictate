@@ -54,7 +54,7 @@ published WebSocket protocol to an endpoint the user names, and that part is goo
 
 **What it got wrong is the assumption underneath it: that the user's endpoint speaks this
 protocol.** It does not. The actual endpoint on this network is
-`http://strixhalo.lan:10301`, an OpenAI-compatible `/v1/audio/transcriptions` service. Under
+`http://your-gpu-box.lan:10301`, an OpenAI-compatible `/v1/audio/transcriptions` service. Under
 revision 1 the client spawned a translator; under revision 2 the translator still exists, still
 runs on the user's machine, and is now started by hand from a `.bat` file. The moving parts did
 not go away — the supervision of them did. From the user's seat that is strictly worse than
@@ -530,7 +530,7 @@ This is the part the whole document exists for. **The user configures one addres
 #### Settings schema
 
 `ServerSettings.url` today is a protocol WebSocket. `parse_server_url` treats `http://` and
-`https://` as **WebSocket synonyms**. Storing `http://strixhalo.lan:10301` in that field would
+`https://` as **WebSocket synonyms**. Storing `http://your-gpu-box.lan:10301` in that field would
 make the client attempt a WinHTTP upgrade against the OpenAI HTTP service — the failure this
 file exists to end.
 
@@ -552,7 +552,7 @@ Migration of an existing `settings.json` that has no `mode`:
 The Settings → Server page:
 
 ```
-Speech service   [ http://strixhalo.lan:10301        ]   ← the only thing most people type
+Speech service   [ http://your-gpu-box.lan:10301     ]   ← the only thing most people type
                  ( ) I run my own kvit-dictate server → ws://...
 Model (optional) [                                   ]
                  [Test]
@@ -629,7 +629,7 @@ The chosen port is logged (`KD_LOG_INFO`) and shown in Settings while the child 
 #### Standalone
 
 ```
-kvit-asrd.exe --listen 127.0.0.1:10402 --service http://strixhalo.lan:10301 [--model ...]
+kvit-asrd.exe --listen 127.0.0.1:10402 --service http://your-gpu-box.lan:10301 [--model ...]
 ```
 
 That is also how the translator runs on another machine. `--listen` on a non-loopback address
@@ -741,10 +741,10 @@ replaced by the narrower checks in §4.6.
 
 | Phase | Work | Gate | Status |
 |---|---|---|---|
-| **T0** | CMake: `kd_wire` + `kvit-asrd`. `ws_server` + the fixture corpus in the server role; a translator that completes a handshake and answers `ready` with a stub backend | `kd_probe --server ws://127.0.0.1:10402/` against a standalone `kvit-asrd.exe`, and the 21 fixtures green in both roles | **Done.** `kd_probe` against a standalone `kvit-asrd.exe` pointed at `http://strixhalo.lan:10301`: handshake 11 ms, ready 35 ms. Fixtures green in both roles — see `tests/test_asrd_fixtures.cpp`, which is explicit about what "the other role" can honestly mean for each kind. |
-| **T1** | Session loop, endpointing, the OpenAI backend in finalize-only mode, load-time connect, one-in-flight HTTP, cancel-aborts-POST | A full dictation into Notepad, through `kvit-asrd.exe` started by hand, against strixhalo, with no Python running anywhere. Observed, not asserted. | **Done, with the gate half-met by construction.** The dictating half needs a human at a microphone. The rest is `tests/test_asrd_session.cpp`: the real `IpcClient` against the real translator over a loopback socket, plus an opt-in case (`KD_ASRD_SERVICE`) that completes the whole path against strixhalo and gets a conforming `final` back. |
+| **T0** | CMake: `kd_wire` + `kvit-asrd`. `ws_server` + the fixture corpus in the server role; a translator that completes a handshake and answers `ready` with a stub backend | `kd_probe --server ws://127.0.0.1:10402/` against a standalone `kvit-asrd.exe`, and the 21 fixtures green in both roles | **Done.** `kd_probe` against a standalone `kvit-asrd.exe` pointed at `http://your-gpu-box.lan:10301`: handshake 11 ms, ready 35 ms. Fixtures green in both roles — see `tests/test_asrd_fixtures.cpp`, which is explicit about what "the other role" can honestly mean for each kind. |
+| **T1** | Session loop, endpointing, the OpenAI backend in finalize-only mode, load-time connect, one-in-flight HTTP, cancel-aborts-POST | A full dictation into Notepad, through `kvit-asrd.exe` started by hand, against the speech server, with no Python running anywhere. Observed, not asserted. | **Done, with the gate half-met by construction.** The dictating half needs a human at a microphone. The rest is `tests/test_asrd_session.cpp`: the real `IpcClient` against the real translator over a loopback socket, plus an opt-in case (`KD_ASRD_SERVICE`) that completes the whole path against the speech server and gets a conforming `final` back. |
 | **T2** | Stability tracker + pseudo-streaming window; live preview available and off by default | Property tests green (C++ tracker == Python tracker on `stable_bytes`). Live preview against a batch model produces either a conforming stream or a refused emission — never a `stability_violation` on the client | **Done.** 17 recorded cases in `tests/fixtures/stability/`, agreeing byte for byte, step 3's disputed reading included. The live-preview gate is `asrd_session.live_preview_against_a_revising_model_never_reaches_the_client_broken`, and what it finds is worth knowing: with N=2 a model that recases the first word collapses the common prefix to zero, so nothing is ever published and everything commits at the `final`. Exactly what `publish_stable_partials` predicts. |
-| **T3** | Translator spawn (always compiled); `build-release.ps1` grep rewrite; Settings → Server becomes one address (`server.mode`, Test talks to asrd); `docs/setup.md` and README teach the speech-service URL | Install from the installer on a machine with no Python, type `http://…:10301`, press Test, dictate. Existing `ws://` settings still open a protocol connection and do not spawn asrd | **Done, less the clean-machine install.** The release script produces an installer with both halves and its new gates pass. The spawn is verified against strixhalo by an opt-in test that launches a real child, gets `ready` in 46 ms, and confirms the job object killed it. The migration is unit-tested for every case; the author's own `settings.json`, which has a `ws://` URL and no mode, reads as `protocol` and spawns nothing. **A clean-VM install is still owed** — `release-plan.md` §3's gate, unchanged by this work. |
+| **T3** | Translator spawn (always compiled); `build-release.ps1` grep rewrite; Settings → Server becomes one address (`server.mode`, Test talks to asrd); `docs/setup.md` and README teach the speech-service URL | Install from the installer on a machine with no Python, type `http://…:10301`, press Test, dictate. Existing `ws://` settings still open a protocol connection and do not spawn asrd | **Done, less the clean-machine install.** The release script produces an installer with both halves and its new gates pass. The spawn is verified against the speech server by an opt-in test that launches a real child, gets `ready` in 46 ms, and confirms the job object killed it. The migration is unit-tested for every case; the author's own `settings.json`, which has a `ws://` URL and no mode, reads as `protocol` and spawns nothing. **A clean-VM install is still owed** — `release-plan.md` §3's gate, unchanged by this work. |
 | **T4** | Retire `run-server.bat`; delete the instructions that told the user to keep a Python window open | The file is gone, the docs do not mention it, and nothing in the shipped tree needs it | **Done.** |
 
 T0 does not include spawn. T3 does not start until §4.6's spawn contract and settings schema are

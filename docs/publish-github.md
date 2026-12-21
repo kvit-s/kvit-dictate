@@ -30,8 +30,8 @@ outside the project and are not reproduced here.
 ## What it changed
 
 * **Every commit ID on `main` changed.** The old ones are kept on this machine: in the track
-  branch, the reflog, and the backup
-  `D:/projects/kvit-dictate-backup/kvit-dictate-before-rewrite-2026-11-19.bundle`.
+  branch, the reflog, and a backup file outside the repository,
+  `kvit-dictate-before-rewrite-2026-11-19.bundle`.
 * **Six IDs quoted in files now point at old commits**: `41ef07e`, `4805a1d`, `89d012e`,
   `ea8d22f` in `progress.md` (`ea8d22f` is also in `src/injector.cpp`), `59b0a57` in
   `openai-translator.md` and `release-plan.md`, and `c6526cc` in `openai-translator.md`.

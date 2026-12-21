@@ -134,7 +134,7 @@ the way it is.
 |---|---|---|---|---|
 | `envs/onnx` | A′, B′, C, G(offline ONNX) | `onnxruntime` (or `onnxruntime-gpu`), `sherpa-onnx`, `numpy`, `soundfile` | **no** | few hundred MB. Also the Phase 5 in-process C++ path — sherpa-onnx ships prebuilt Windows static/shared libs and a C++ API. |
 | `envs/onnx-genai` | B″ | `onnxruntime-genai` | no | only if we want the int4 Foundry-Local export; distinct API from sherpa-onnx, so a distinct adapter. |
-| *(none — existing)* | D | **nothing** | n/a | `openai/whisper-large-v3-turbo` is already in `HF_HOME`; run through `..\wan-dancer\.venv` read-only, per §5.1. Verified present on disk today as `models--openai--whisper-large-v3-turbo`. |
+| *(none — existing)* | D | **nothing** | n/a | `openai/whisper-large-v3-turbo` is already in `HF_HOME`; run through another project's environment, read-only, per §5.1. Verified present on disk today as `models--openai--whisper-large-v3-turbo`. |
 | `envs/ct2` | E, E′ | `faster-whisper` (pulls `ctranslate2`, `av`, `tokenizers`, `onnxruntime` for its VAD) | no torch, **but** CUDA 12 + cuDNN 9 DLLs | see the Blackwell caveat in §6. |
 | `envs/nemo` | A, B, G (native) | `nemo_toolkit[asr]` + torch + `lightning` + `hydra` + a long tail — multi-GB | **yes** | **Only needed if the ONNX exports prove unfaithful.** Deciding this was the stated purpose of the ONNX column, and the answer is: NeMo need not be installed. |
 | `envs/qwen-asr` | F | `qwen-asr` (transformers backend) + torch; `qwen-asr[vllm]` for streaming | **yes** | vLLM on Windows is the blocker, not the model — see §5.3. |
@@ -144,15 +144,15 @@ Local environment facts confirmed today, not assumed:
 - `HF_HOME=c:\apps\llama-swap\gguf\hf` is set globally; the hub cache contains
   `models--openai--whisper-large-v3-turbo` and `models--Systran--faster-whisper-base.en`, matching
   plan.md §5.2.
-- `uv` is at `C:\Users\sk\.local\bin\uv.exe`.
+- `uv` is at `C:\Users\me\.local\bin\uv.exe`.
 - Before creating any env, set `UV_CACHE_DIR` to a directory **on D:** — uv hardlinks from cache
   into the venv and hardlinks cannot cross volumes, so a C: cache with D: venvs full-copies
   every package (plan.md §5.2.4).
 
-### Nothing is to be installed into `..\wan-dancer\.venv`
+### Nothing is to be installed into the other project's environment
 
 Stated explicitly because plan.md §5.1 reverses revision 1 on exactly this point and the
-reversal is load-bearing. `D:\projects\wan-dancer\.venv` is **read-only for this project**. We
+reversal is load-bearing. That environment is **read-only for this project**. We
 run its existing Whisper baseline (row D) and install nothing — not `faster-whisper`, not NeMo,
 not `qwen-asr`, not an "obviously compatible" pin, not under `--dry-run` justification. It is
 another project's working GPU stack containing `sageattention` compiled against that exact
@@ -172,7 +172,7 @@ Four adapters, three environments, one of which already exists.
 | **1. Nemotron streaming EN 0.6B via sherpa-onnx ONNX** (A′, all four chunk sizes, fp32 and int8) | **the streaming finalist candidate** | Only candidate that is natively streaming, has a *published* ONNX export in a runtime with a C++ API, and has independent third-party evidence (arXiv 2604.14493) that it wins this exact comparison. Its ONNX form is simultaneously the Phase 2 bake-off entry and the Phase 5 in-process C++ path, so the winner would already be in the runtime we eventually want. The per-chunk-size repos map one-to-one onto §4's `chunk_ms ∈ {80,160,320,640}` sweep. |
 | **2. Nemotron-3.5 streaming 0.6B via sherpa-onnx ONNX** (B′) | same adapter, one model swap | Newer, adds a 320 ms configuration that lands closer to §4's 320 ms cell than the English model's 160/560 gap, and is the version NVIDIA is actively developing. Kept as a variant, not a separate workstream — if it is not measurably better on the technical corpus, drop it, since English-only is our entire scope and multilingual capacity is dead weight. |
 | **3. Streaming zipformer EN via sherpa-onnx** (C) | **the context-biasing arm** | The *only* natively-streaming candidate that supports vocabulary biasing (transducer hotwords via `modified_beam_search`). §4 requires context-enabled and context-free modes to be compared separately; without this row the context-enabled column has no native-streaming entrant at all. Expected to lose on raw WER — that is fine, it is the reference point that tells us what biasing is worth. |
-| **4. `whisper-large-v3-turbo` in the existing venv** (D) | **baseline, zero install** | Already cached, already proven on this GPU by `wan-dancer\notes\transcribe.py`, costs nothing, and Phase 1's adapter is a near-copy of that script. It anchors the accuracy scale and is the natural partner for the manual `Win+H` comparison in §4. Pseudo-streaming, so per plan.md its latency numbers are *not* comparable to rows 1–3 and must be reported in a separate block. |
+| **4. `whisper-large-v3-turbo` in the existing venv** (D) | **baseline, zero install** | Already cached, already proven on this GPU by that project's transcription script, costs nothing, and Phase 1's adapter is a near-copy of that script. It anchors the accuracy scale and is the natural partner for the manual `Win+H` comparison in §4. Pseudo-streaming, so per plan.md its latency numbers are *not* comparable to rows 1–3 and must be reported in a separate block. |
 
 **Second tier — batch-only in Phase 1, excluded from the Phase 2 streaming sweep:**
 
@@ -334,4 +334,4 @@ Every fact above came from one of these, fetched 2026-08-16:
   `.../pretrained_models/online-transducer/zipformer-transducer-models.html`.
 
 Local state was read with PowerShell against `HF_HOME`; no venv was created, activated, or
-modified, and `..\wan-dancer\.venv` was not written to.
+modified, and the other project's environment was not written to.

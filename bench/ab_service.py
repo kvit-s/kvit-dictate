@@ -9,7 +9,8 @@ This is **not** `run_matrix.py`. That file is the plan.md §4 bake-off: a pre-re
 rule over a recorded corpus with written references, and it still has no corpus to run against.
 This file answers a smaller and more immediate question — *the service on port A is what ships;
 is the service on port B better?* — using the only corpus that actually exists on this machine:
-`src/corpus.h`'s capture of real sessions, at `H:\\kvit-corpus` by default.
+`src/corpus.h`'s capture of real sessions, in the folder `KVIT_CORPUS_DIR` names
+(`bench/corpus/sessions` when it is not set).
 
 What that corpus is and is not
 ──────────────────────────────
@@ -60,8 +61,8 @@ Stdlib only, CPython 3.12.
 Usage
 ─────
     py -3.12 bench/ab_service.py run \\
-        --a qwen=http://strixhalo.lan:10301,model=Qwen/Qwen3-ASR-1.7B \\
-        --b r2t2=http://192.168.138.186:10311,model=netease-youdao/Confucius4-R2T2 \\
+        --a qwen=http://your-gpu-box.lan:10301,model=Qwen/Qwen3-ASR-1.7B \\
+        --b r2t2=http://192.0.2.10:10311,model=netease-youdao/Confucius4-R2T2 \\
         --sample 150 --seed 7 --out bench/results/ab/<name>
 
     py -3.12 bench/ab_service.py report --out bench/results/ab/<name>
@@ -100,7 +101,9 @@ from kvit_asr.vad import VadConfig, VadEndpointer  # noqa: E402  - same
 SCHEMA_VERSION = 1
 HARNESS_NAME = "kvit-dictate/bench/ab_service.py"
 
-DEFAULT_CORPUS = Path(r"H:\kvit-corpus")
+# Where the app records sessions (`privacy.corpus.dir` in its settings.json) differs per machine, so
+# it comes from the environment. The default is inside bench/corpus/, which git ignores.
+DEFAULT_CORPUS = Path(os.environ.get("KVIT_CORPUS_DIR") or BENCH_DIR / "corpus" / "sessions")
 SAMPLE_RATE = 16000
 BYTES_PER_SAMPLE = 2
 

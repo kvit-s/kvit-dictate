@@ -27,6 +27,10 @@ __pycache__/
 # Python environment is a local fact, not a repository fact.
 server/.pytest-enabled
 
+# models.json with this machine's own interpreter paths; CMake copies it instead of models.json
+# (server/README.md §5).
+models.local.json
+
 # ── Audio and corpus ────────────────────────────────────────────────────────────────────────
 # plan.md §1.9: the corpus itself is gitignored, and so is anything containing verbatim
 # transcripts. No transcripts or audio are persisted by default; nothing recorded gets committed.

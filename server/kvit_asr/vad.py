@@ -26,7 +26,7 @@ future change makes this module able to end a session, that change is wrong.
 ─── Decoder gating is a correctness requirement, not an optimisation ───────────────────────────
 
 plan.md §1.6: *"Do not feed 60 seconds of silence to a streaming model — several ASR models
-hallucinate on it. `wan-dancer`'s own `notes/transcribe.py` carries a comment about Whisper
+hallucinate on it. Another project's transcription script carries a comment about Whisper
 emitting 'Thank you.' / 'Bye' over trailing silence with timestamps past the end of the audio."*
 
 So the session loop must **stop feeding the decoder and reset its state** at the endpoint, and

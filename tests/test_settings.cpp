@@ -85,7 +85,7 @@ kd::Settings unusual() {
 
     // The cadence above is end-of-session, which is the only one under which this may be on.
     s.normalizer.enabled = true;
-    s.normalizer.url = "http://strixhalo.lan:10301/v1/text/normalize";
+    s.normalizer.url = "http://your-gpu-box.lan:10301/v1/text/normalize";
     s.normalizer.timeout_ms = 2500;
     s.normalizer.max_bytes = 3000;
     s.normalizer.styling = "formal";
@@ -555,7 +555,7 @@ KD_TEST(settings, the_normalizer_is_forced_off_unless_the_cadence_is_end_of_sess
         kd::Settings s;
         s.stability.cadence = c;
         s.normalizer.enabled = true;
-        s.normalizer.url = "http://strixhalo.lan:10301/v1/text/normalize";
+        s.normalizer.url = "http://your-gpu-box.lan:10301/v1/text/normalize";
         s.normalise();
         KD_CHECK(!s.normalizer.enabled);
         // ...and forced, not rejected: a user who switches cadence back gets a working program,
@@ -569,10 +569,10 @@ KD_TEST(settings, the_normalizer_protects_the_terms_the_user_already_maintains) 
     // protected — the recogniser's vocabulary and the rewriter's floor.
     kd::Settings s;
     s.stability.cadence = kd::Cadence::EndOfSession;
-    s.context_terms = {"llama.cpp", "strixhalo"};
+    s.context_terms = {"llama.cpp", "gpubox"};
     s.normalise();
     KD_REQUIRE_EQ(s.normalizer.protect_terms.size(), size_t{2});
-    KD_CHECK_EQ(s.normalizer.protect_terms[1], std::string("strixhalo"));
+    KD_CHECK_EQ(s.normalizer.protect_terms[1], std::string("gpubox"));
 }
 
 KD_TEST(settings, the_derived_term_list_is_not_persisted) {
@@ -592,7 +592,7 @@ KD_TEST(settings, an_untrained_control_value_is_named_rather_than_ignored) {
     kd::Result<kd::Settings> parsed = kd::parse_settings(R"({
         "cadence": { "mode": "end-of-session" },
         "normalizer": { "enabled": true,
-                        "url": "http://strixhalo.lan:10301/v1/text/normalize",
+                        "url": "http://your-gpu-box.lan:10301/v1/text/normalize",
                         "styling": "breezy" }
     })");
     KD_REQUIRE(!parsed.is_ok());
@@ -603,7 +603,7 @@ KD_TEST(settings, a_file_that_enables_the_normalizer_under_end_of_session_loads)
     kd::Result<kd::Settings> parsed = kd::parse_settings(R"({
         "cadence": { "mode": "end-of-session" },
         "normalizer": { "enabled": true,
-                        "url": "http://strixhalo.lan:10301/v1/text/normalize",
+                        "url": "http://your-gpu-box.lan:10301/v1/text/normalize",
                         "timeout_ms": 2000 }
     })");
     KD_REQUIRE(parsed.is_ok());
@@ -633,7 +633,7 @@ KD_TEST(settings, a_file_with_no_server_block_has_no_server) {
 
 KD_TEST(settings, server_round_trips) {
     kd::Settings s;
-    s.server.url = "http://strixhalo.lan:10301/v1";
+    s.server.url = "http://your-gpu-box.lan:10301/v1";
     s.server.model = "parakeet-tdt";
     s.server.connect_timeout_ms = 9000;
     s.server.reconnect_initial_ms = 500;
@@ -662,7 +662,7 @@ KD_TEST(settings, a_malformed_url_is_rejected_by_validate_not_at_connect_time) {
     // The alternative is a dialog that accepts the typo and a tray icon that goes red minutes
     // later, in a different part of the screen, with no obvious connection to what was typed.
     kd::Settings s;
-    s.server.url = "strixhalo.lan:10402";  // no scheme
+    s.server.url = "your-gpu-box.lan:10402";  // no scheme
     KD_CHECK(!s.validate().is_ok());
     KD_CHECK(s.validate().message().find("server.url") != std::string::npos);
 
@@ -751,8 +751,8 @@ KD_TEST(settings, a_saved_copy_is_offered_a_name_that_says_which_setup_it_is) {
     kd::Settings s;
     KD_CHECK_EQ(kd::suggested_settings_file_name(s), std::string("settings"));
 
-    s.server.url = "http://strixhalo.lan:10301";
-    KD_CHECK_EQ(kd::suggested_settings_file_name(s), std::string("strixhalo.lan"));
+    s.server.url = "http://your-gpu-box.lan:10301";
+    KD_CHECK_EQ(kd::suggested_settings_file_name(s), std::string("your-gpu-box.lan"));
 
     // Two OpenRouter setups differ only in the model, so the model is in the name.
     s.server.url = "https://openrouter.ai/api";
@@ -819,7 +819,7 @@ KD_TEST(settings, an_http_url_without_a_mode_becomes_local_rather_than_being_upg
     // this as a WebSocket synonym; there is now somewhere better for it to go, and feeding it to
     // IpcClient::connect is the exact failure openai-translator.md was written about.
     kd::Result<kd::Settings> s =
-        kd::parse_settings(R"({"schema":1,"server":{"url":"http://strixhalo.lan:10301"}})");
+        kd::parse_settings(R"({"schema":1,"server":{"url":"http://your-gpu-box.lan:10301"}})");
     KD_REQUIRE(s.is_ok());
     KD_CHECK(s->server.mode == kd::ServerMode::Local);
     KD_CHECK(s->validate().ok());
@@ -872,12 +872,12 @@ KD_TEST(settings, validation_takes_only_a_speech_service_address) {
 
     kd::Settings speech;
     speech.server.mode = kd::ServerMode::Local;
-    speech.server.url = "http://strixhalo.lan:10301";
+    speech.server.url = "http://your-gpu-box.lan:10301";
     KD_CHECK(speech.validate().ok());
 }
 
 KD_TEST(settings, the_speech_service_guard_says_what_is_wrong) {
-    KD_CHECK(kd::validate_speech_service_url("http://strixhalo.lan:10301").empty());
+    KD_CHECK(kd::validate_speech_service_url("http://your-gpu-box.lan:10301").empty());
     KD_CHECK(kd::validate_speech_service_url("https://asr.example.com/v1").empty());
     KD_CHECK(kd::validate_speech_service_url("").empty());  // the first-run state
 
@@ -887,7 +887,7 @@ KD_TEST(settings, the_speech_service_guard_says_what_is_wrong) {
     KD_CHECK(ws.find("WebSocket") != std::string::npos);
     KD_CHECK(ws.find("http://") != std::string::npos);
 
-    KD_CHECK(!kd::validate_speech_service_url("strixhalo.lan:10301").empty());
+    KD_CHECK(!kd::validate_speech_service_url("your-gpu-box.lan:10301").empty());
     // The characters that would have to be quoted onto `kvit-asrd --service`. Rejected in the
     // dialog rather than at spawn time, because the user is looking at the field now.
     KD_CHECK(!kd::validate_speech_service_url("http://host x").empty());
@@ -1062,7 +1062,7 @@ constexpr const char* kEveryKeyFile = R"({
   "check_for_updates": false,
   "context": { "send": false, "terms": [ "llama.cpp", "Qwen3" ] },
   "affix": { "prefix": "[dictated: ", "suffix": "]" },
-  "normalizer": { "enabled": false, "url": "http://strixhalo.lan:10301/v1/text/normalize",
+  "normalizer": { "enabled": false, "url": "http://your-gpu-box.lan:10301/v1/text/normalize",
                   "timeout_ms": 2500 }
 })";
 

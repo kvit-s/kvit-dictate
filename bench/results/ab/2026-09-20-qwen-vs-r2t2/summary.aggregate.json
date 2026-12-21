@@ -12,17 +12,17 @@
     },
     "started": "2026-09-20T12:31:47",
     "finished": "2026-09-20T12:35:00",
-    "corpus_root": "H:\\kvit-corpus",
+    "corpus_root": "D:\\example\\corpus",
     "services": [
       {
         "name": "qwen",
-        "base_url": "http://strixhalo.lan:10301",
+        "base_url": "http://your-gpu-box.lan:10301",
         "model": "Qwen/Qwen3-ASR-1.7B",
         "language": "en"
       },
       {
         "name": "r2t2",
-        "base_url": "http://192.168.138.186:10311",
+        "base_url": "http://192.0.2.10:10311",
         "model": "netease-youdao/Confucius4-R2T2",
         "language": "en"
       }

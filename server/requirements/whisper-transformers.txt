@@ -11,7 +11,7 @@
 #   adapter is server/kvit_asr/backends/whisper_transformers.py.
 #
 # ITS ENVIRONMENT ALREADY EXISTS AND IS READ-ONLY
-#   D:\projects\wan-dancer\.venv — python 3.12.9, torch 2.10.0+cu130 (sm_120 compiled in),
+#   Another project's environment — python 3.12.9, torch 2.10.0+cu130 (sm_120 compiled in),
 #   transformers 5.14.1, numpy 2.4.4 (plan.md §5.1). models.json names that interpreter for this
 #   model, and selecting the model restarts the sidecar under it.
 #
@@ -32,9 +32,9 @@
 #   confirmed present in CANDIDATES.md §3), so there is nothing to fetch either.
 #
 # HOW TO RUN IT (server/README.md has the full form):
-#   D:\projects\wan-dancer\.venv\Scripts\python.exe -m kvit_asr ^
+#   D:\example\other-project\.venv\Scripts\python.exe -m kvit_asr ^
 #       --pipe \\.\pipe\kvit-dictate-<hex> --backend transformers-whisper ^
 #       --model openai/whisper-large-v3-turbo
-#   with PYTHONPATH pointing at D:\projects\kvit-dictate\server, because kvit_asr is NOT
+#   with PYTHONPATH pointing at this repository's server folder, because kvit_asr is NOT
 #   installed into that venv — it is imported from the source tree. That is possible only
 #   because the sidecar core has zero third-party dependencies (server/pyproject.toml).

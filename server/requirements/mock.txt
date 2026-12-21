@@ -15,12 +15,11 @@
 # place a reader looks for every other environment, rather than leaving its absence to be read
 # as an omission.
 #
-# CREATE IT:
-#   set UV_CACHE_DIR=D:\uv-cache
-#   uv venv --python 3.12 D:\projects\kvit-dictate\envs\mock
+# CREATE IT (from the repository root):
+#   set UV_CACHE_DIR=D:\example\cache
+#   uv venv --python 3.12 envs\mock
 #   (nothing else — do not `uv pip install` anything here; an empty environment is what proves
 #    the zero-dependency claim, and the unittest suite must pass inside it)
 #
 # RUN THE TESTS IN IT (-t makes server\ the import root, so `import kvit_asr` resolves):
-#   D:\projects\kvit-dictate\envs\mock\Scripts\python.exe -m unittest discover ^
-#       -s D:\projects\kvit-dictate\server\tests -t D:\projects\kvit-dictate\server
+#   envs\mock\Scripts\python.exe -m unittest discover -s server\tests -t server

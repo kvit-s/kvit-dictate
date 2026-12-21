@@ -4,7 +4,7 @@ Written 2026-12-03, for progress.md §6 item 3. Section 1 is what the code did b
 change, with the evidence for each line; section 3 the options; section 4 what was chosen on
 2026-12-04 — **B, no fallback, clear messages** — and what was built.
 
-"The service" is the address in Settings → Server (for example `http://strixhalo.lan:10301`).
+"The service" is the address in Settings → Server (for example `http://your-gpu-box.lan:10301`).
 The app never talks to it directly: it starts `kvit-asrd.exe` (the translator), connects to that
 once, and keeps that connection between dictations. The translator checks the service when the
 connection is made, and after that sends one HTTP request per utterance (more with live preview).
@@ -88,7 +88,7 @@ first. Without the model, every option below behaves like B.
 * Cost: the model loads on first use (once per run of the app) and then stays in memory.
 
 **B. No fallback; just be honest about it.** The pill stays up and says *"Speech service cannot
-be reached (strixhalo.lan)"* instead of vanishing, a press while it is down shows the same line
+be reached (your-gpu-box.lan)"* instead of vanishing, a press while it is down shows the same line
 instead of nothing, and the audio stays in the corpus. Retries carry on as now.
 
 **C. Fall back only when a session starts.** If the service is down at the press, the session

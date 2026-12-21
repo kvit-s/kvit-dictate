@@ -12,18 +12,18 @@
     },
     "started": "2026-09-20T14:21:55",
     "finished": "2026-09-20T14:23:54",
-    "corpus_root": "H:\\kvit-corpus",
+    "corpus_root": "D:\\example\\corpus",
     "services": [
       {
         "name": "qwen-run1",
-        "base_url": "http://strixhalo.lan:10301",
+        "base_url": "http://your-gpu-box.lan:10301",
         "model": "Qwen/Qwen3-ASR-1.7B",
         "language": "en",
         "prompt": null
       },
       {
         "name": "qwen-run2",
-        "base_url": "http://strixhalo.lan:10301",
+        "base_url": "http://your-gpu-box.lan:10301",
         "model": "Qwen/Qwen3-ASR-1.7B",
         "language": "en",
         "prompt": null

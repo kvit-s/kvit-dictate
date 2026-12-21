@@ -31,7 +31,7 @@
 # "no matching distribution", which is the intended behaviour — the pin is wrong, not the
 # package. Replace this file wholesale in the first installing session:
 #
-#   set UV_CACHE_DIR=D:\uv-cache
+#   set UV_CACHE_DIR=D:\example\cache
 #   uv pip compile --python-version 3.12 requirements\onnx.txt -o requirements\onnx.txt
 #
 # UV_CACHE_DIR MUST BE ON D: — uv hardlinks packages from its cache into the venv, hardlinks
@@ -49,8 +49,8 @@ onnxruntime==1.24.1
 # predating mid-2026 is certainly too old. Pin the resolved version here on first install.
 sherpa-onnx==1.12.14
 
-# Observed on this machine: plan.md §5.1 records numpy 2.4.4 in ..\wan-dancer\.venv. Same major
-# line is what the ONNX stack expects; this is the best-grounded pin in the file.
+# Observed on this machine: plan.md §5.1 records numpy 2.4.4 in the baseline's environment. Same
+# major line is what the ONNX stack expects; this is the best-grounded pin in the file.
 numpy==2.4.4
 
 # Audio file I/O for the bench harness (bench/record.py, run_matrix.py). Not used by the

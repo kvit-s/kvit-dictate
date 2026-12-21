@@ -512,7 +512,7 @@ class Session:
         """Speech goes to the decoder; silence is dropped.
 
         plan.md §1.6: "Do not feed 60 seconds of silence to a streaming model — several ASR models
-        hallucinate on it." ``wan-dancer``'s own ``notes/transcribe.py`` carries a comment about
+        hallucinate on it." Another project's transcription script carries a comment about
         Whisper emitting "Thank you." / "Bye" over trailing silence with timestamps past the end of
         the audio. Dropping silence here is decoder *gating*, not audio dropping in the §9 sense:
         the frame was received, accounted for in the timeline, and deliberately not decoded.

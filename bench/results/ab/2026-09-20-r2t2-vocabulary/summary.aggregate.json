@@ -12,18 +12,18 @@
     },
     "started": "2026-09-20T14:19:42",
     "finished": "2026-09-20T14:21:43",
-    "corpus_root": "H:\\kvit-corpus",
+    "corpus_root": "D:\\example\\corpus",
     "services": [
       {
         "name": "r2t2-noterms",
-        "base_url": "http://strixhalo.lan:10311",
+        "base_url": "http://your-gpu-box.lan:10311",
         "model": "netease-youdao/Confucius4-R2T2",
         "language": "en",
         "prompt": null
       },
       {
         "name": "r2t2-terms",
-        "base_url": "http://strixhalo.lan:10311",
+        "base_url": "http://your-gpu-box.lan:10311",
         "model": "netease-youdao/Confucius4-R2T2",
         "language": "en",
         "prompt": "kvit-ui, kvit-hub, kvit-stow, kvit-notes, kvit-works, kvit-dictate, piperd, heic, jpeg"

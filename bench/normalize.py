@@ -19,7 +19,7 @@ The prompts in `bench/prompts/*.jsonl` are already the ground truth of what the 
 Feed a *correct* transcript to a normalizer and a correct normalizer changes almost nothing: it
 is already written text. So sending the reference text itself is a pure damage test, and it is
 the test that decides whether this model is admissible to a program whose whole premise is
-getting `sm_120`, `--n-gpu-layers` and `C:\\uv-cache` exactly right.
+getting `sm_120`, `--n-gpu-layers` and `D:\\example\\cache` exactly right.
 
 `bench/metrics.py:675` predicted the failure before this model existed — `"sm 120"` is listed
 as a known-bad rendering of `sm_120`. This script is what turns that prediction into a number.
@@ -51,7 +51,7 @@ Recording that paired corpus is Phase 1 work. This script is the gate that comes
 USAGE
 ────────────────────────────────────────────────────────────────────────────────────────────
 
-    python bench/normalize.py --url http://strixhalo.lan:10301/v1/text/normalize
+    python bench/normalize.py --url http://your-gpu-box.lan:10301/v1/text/normalize
     python bench/normalize.py --url ... --category tech        # just the technical prompts
     python bench/normalize.py --url ... --json results.json    # machine-readable, for a ledger
     python bench/normalize.py --url ... --quant Q4_K_M         # recorded in the output header

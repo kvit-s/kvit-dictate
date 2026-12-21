@@ -24,8 +24,8 @@ each has a test whose failure would be a real defect rather than a regression in
 2. **A long pause must endpoint**, so the utterance finalises and punctuates while the session
    survives. Asserted in ``test_long_pause_endpoints_and_opens_a_new_utterance``.
 3. **The decoder gate must go false over silence.** This is not an optimisation: plan.md §1.6
-   records that several ASR models hallucinate on long silence — ``wan-dancer``'s own
-   ``notes/transcribe.py`` carries a comment about Whisper emitting "Thank you." / "Bye" over
+   records that several ASR models hallucinate on long silence — another project's
+   transcription script carries a comment about Whisper emitting "Thank you." / "Bye" over
    trailing silence with timestamps past the end of the audio. A gate that stayed open would feed
    that silence to the model and put invented words into the user's document. Asserted in
    ``test_decoder_gate_closes_over_silence`` and

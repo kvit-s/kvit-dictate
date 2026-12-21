@@ -75,7 +75,7 @@ std::string whole_text(const std::vector<Segment>& segs) {
 // ─── The service URL guard ──────────────────────────────────────────────────────────────────
 
 KD_TEST(asrd_backend, accepts_the_urls_a_user_would_actually_type) {
-    KD_CHECK(validate_service_url("http://strixhalo.lan:10301").empty());
+    KD_CHECK(validate_service_url("http://your-gpu-box.lan:10301").empty());
     KD_CHECK(validate_service_url("http://192.168.1.5:8000").empty());
     KD_CHECK(validate_service_url("https://asr.example.com").empty());
     KD_CHECK(validate_service_url("http://localhost:10301/").empty());
@@ -102,14 +102,14 @@ KD_TEST(asrd_backend, refuses_anything_that_would_need_quoting) {
     KD_CHECK(!validate_service_url("http://host\nx").empty());
     KD_CHECK(!validate_service_url("http://host\x01x").empty());
     KD_CHECK(!validate_service_url("").empty());
-    KD_CHECK(!validate_service_url("strixhalo.lan:10301").empty());  // no scheme
+    KD_CHECK(!validate_service_url("your-gpu-box.lan:10301").empty());  // no scheme
     KD_CHECK(!validate_service_url("file:///etc/passwd").empty());
 }
 
 KD_TEST(asrd_backend, parses_a_url_into_the_parts_winhttp_wants) {
     HttpUrl url;
-    KD_REQUIRE(parse_http_url("http://strixhalo.lan:10301/v1/audio/transcriptions", url));
-    KD_CHECK_EQ(url.host, std::string("strixhalo.lan"));
+    KD_REQUIRE(parse_http_url("http://your-gpu-box.lan:10301/v1/audio/transcriptions", url));
+    KD_CHECK_EQ(url.host, std::string("your-gpu-box.lan"));
     KD_CHECK_EQ(url.port, uint16_t{10301});
     KD_CHECK_EQ(url.path, std::string("/v1/audio/transcriptions"));
     KD_CHECK(!url.secure);

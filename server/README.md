@@ -49,8 +49,8 @@ convenience of a dependency:
 2. A backend whose runtime is missing disables **that backend**, not the server. Every third-party
    import lives inside a backend module and happens at load time, so the server can still answer
    `hello` and report `model_load_failed` with a message a human can act on.
-3. plan.md §5.1 keeps `..\wan-dancer\.venv` read-only, and the Whisper baseline runs *inside* that
-   venv under an interpreter this package must not add anything to. That is only possible because
+3. plan.md §5.1 keeps another project's environment read-only, and the Whisper baseline runs *inside*
+   that venv under an interpreter this package must not add anything to. That is only possible because
    importing `kvit_asr` pulls in nothing.
 
 Named-pipe I/O is therefore `ctypes` against `kernel32`, not `pywin32`, and the tests are stdlib
@@ -106,7 +106,7 @@ header explains at length why that "improvement" is wrong rather than merely unn
 
 **Finding `kvit_asr`.** The package is *not* installed into any of the environments below — the
 `mock` environment has nothing installed at all, which is the point of it. The launcher must
-therefore put `D:\projects\kvit-dictate\server` on the child's `PYTHONPATH` (or set its working
+therefore put this repository's `server` folder on the child's `PYTHONPATH` (or set its working
 directory there). An editable install would also work for the environments that have packages, but
 using it only for some of them would mean two launch mechanisms for no gain.
 
@@ -157,7 +157,7 @@ $pipe = New-Object System.IO.Pipes.NamedPipeServerStream(
     [System.IO.Pipes.PipeTransmissionMode]::Message,
     [System.IO.Pipes.PipeOptions]::None, 65540, 65540)
 
-$env:PYTHONPATH = "D:\projects\kvit-dictate\server"
+$env:PYTHONPATH = "$PWD\server"          # run this from the repository root
 $child = Start-Process -PassThru -NoNewWindow -FilePath "C:\Python312\python.exe" `
     -ArgumentList "-m","kvit_asr","--pipe","\\.\pipe\$name","--backend","mock","--log-level","debug"
 
@@ -201,11 +201,12 @@ Notes, because each of these has already caused a confusing minute:
 ## 4. One environment per backend, and why disk is the cheap side of that trade
 
 **The rule: every runtime gets its own locked environment, and nothing is ever installed into
-`..\wan-dancer\.venv`.** Not `faster-whisper`, not NeMo, not `qwen-asr`, not an "obviously
+another project's environment.** Not `faster-whisper`, not NeMo, not `qwen-asr`, not an "obviously
 compatible" pin, not under a `--dry-run` justification.
 
-The reason is plan.md §5.1, which reverses revision 1 on exactly this point. `D:\projects\wan-dancer\.venv`
-is **another project's working GPU stack** — python 3.12.9, torch 2.10.0+cu130 with `sm_120`
+The reason is plan.md §5.1, which reverses revision 1 on exactly this point. The environment
+the Whisper baseline runs in is **another project's working GPU stack** — python 3.12.9,
+torch 2.10.0+cu130 with `sm_120`
 compiled in, transformers 5.14.1, and `sageattention 2.2.0+cu130torch2.10.0andhigher.post6`
 compiled against that exact torch build. A clean dependency resolution is not evidence that an
 added package leaves an untested import or runtime path intact, and guarding three package names is
@@ -227,22 +228,37 @@ environment with no PyTorch at all, and **NeMo need never be installed**.
 | `envs/onnx` | `sherpa-onnx` (Nemotron ×2, zipformer) | no | ~60 MB | the Phase 1 workhorse; **CPU EP is the baseline plan** |
 | `envs/onnx-gpu` | same, CUDA execution provider | no | ~350 MB | the experiment — see `requirements/onnx-gpu.txt` |
 | `envs/ct2` | `faster-whisper` (rows E, E′) | no | ~150 MB (+CUDA DLLs) | second tier; not needed until picks 1–4 have run |
-| *(none — existing)* | `transformers-whisper` (row D) | yes, already there | 0 | `..\wan-dancer\.venv`, **read-only** |
+| *(none — existing)* | `transformers-whisper` (row D) | yes, already there | 0 | another project's environment, **read-only** |
 | ~~`envs/nemo`~~ | — | — | multi-GB | **do not create.** CANDIDATES.md §5.2: the ONNX exports make it unnecessary |
 | ~~`envs/qwen-asr`~~ | — | — | multi-GB | no adapter exists; Qwen3-ASR is a batch reference only (CANDIDATES.md §5.3) |
 
 `envs/` is gitignored (plan.md §2). The authoritative, reproducible definitions live in
 `server/requirements/` **in this repository**, so kvit-dictate is rebuildable on its own;
-`..\wan-dancer\asr-models.md` is a useful cross-reference ledger, not a dependency.
+the other project's list of speech models is a useful cross-reference ledger, not a dependency.
 
 ---
 
-## 5. Two things to set before creating anything
+## 5. Things to set on your own machine
+
+### Addresses and folders
+
+The addresses and full paths in this repository are examples. The code reads yours from the
+environment (`setx NAME value` sets one for every new process):
+
+| Variable | What it names | Used by |
+|---|---|---|
+| `KVIT_ASR_SERVICE_URL` | the speech server, such as `http://your-gpu-box.lan:10301` | the `openai-http` backend, unless `--backend-opt base_url=…` names one |
+| `KVIT_ASR_WHISPER_PYTHON` | the `python.exe` that already has torch, for the Whisper baseline | the message shown when that backend is started with another one |
+| `KVIT_CORPUS_DIR` | the folder the app records sessions in (`privacy.corpus.dir` in its `settings.json`) | `bench/ab_service.py`, unless `--corpus` names one |
+
+The interpreter for each model is in `models.json`, which has to give a full path. To use your own,
+copy it to `models.local.json` (ignored by git), change the paths there, and configure and build
+again: CMake puts that file beside the executable instead of `models.json`.
 
 ### `UV_CACHE_DIR` must be on `D:`
 
 ```bat
-set UV_CACHE_DIR=D:\uv-cache
+set UV_CACHE_DIR=D:\example\cache
 ```
 
 uv **hardlinks** packages out of its cache into each venv rather than copying them. Hardlinks cannot
@@ -251,7 +267,7 @@ package in every environment — no error, no warning, just several gigabytes an
 looks normal (plan.md §5.2 item 4). Set it in the shell you create environments in, or set it once
 for the user; either is fine as long as it is set *before* the first `uv venv`.
 
-`uv` is at `C:\Users\sk\.local\bin\uv.exe`.
+`uv` installs itself as `C:\Users\me\.local\bin\uv.exe`.
 
 ### `HF_HOME` is shared, already set, and already populated
 
@@ -282,7 +298,7 @@ off outside a specific debugging session.
 
 ## 6. Creating each environment
 
-Run these from `D:\projects\kvit-dictate`. Nothing below has been executed by any agent — plan.md's
+Run these from the repository root. Nothing below has been executed by any agent — plan.md's
 "install nothing" scope holds until a human decides otherwise, which is also why every pin in
 `requirements/` is marked provisional and should be regenerated with `uv pip compile` on first
 install.
@@ -290,7 +306,7 @@ install.
 ### `envs/mock` — do this one first
 
 ```bat
-set UV_CACHE_DIR=D:\uv-cache
+set UV_CACHE_DIR=D:\example\cache
 uv venv --python 3.12 envs\mock
 ```
 
@@ -300,7 +316,7 @@ the zero-dependency claim in §1, and the test suite must pass inside it.
 ### `envs/onnx` — the Phase 1 workhorse (CPU execution provider)
 
 ```bat
-set UV_CACHE_DIR=D:\uv-cache
+set UV_CACHE_DIR=D:\example\cache
 uv venv --python 3.12 envs\onnx
 uv pip install --python envs\onnx\Scripts\python.exe -r server\requirements\onnx.txt
 ```
@@ -308,7 +324,7 @@ uv pip install --python envs\onnx\Scripts\python.exe -r server\requirements\onnx
 ### `envs/onnx-gpu` — the experiment, not the baseline
 
 ```bat
-set UV_CACHE_DIR=D:\uv-cache
+set UV_CACHE_DIR=D:\example\cache
 uv venv --python 3.12 envs\onnx-gpu
 uv pip install --python envs\onnx-gpu\Scripts\python.exe -r server\requirements\onnx-gpu.txt
 envs\onnx-gpu\Scripts\python.exe -c "import onnxruntime as o; print(o.__version__, o.get_available_providers())"
@@ -324,7 +340,7 @@ provide the same module and which one wins is an installation-order accident.
 ### `envs/ct2` — faster-whisper, second tier
 
 ```bat
-set UV_CACHE_DIR=D:\uv-cache
+set UV_CACHE_DIR=D:\example\cache
 uv venv --python 3.12 envs\ct2
 uv pip install --python envs\ct2\Scripts\python.exe -r server\requirements\ct2.txt
 ```
@@ -345,12 +361,12 @@ envs\ct2\Scripts\python.exe -m kvit_asr --pipe \\.\pipe\... --backend faster-whi
 ### The Whisper baseline — nothing to create
 
 ```bat
-D:\projects\wan-dancer\.venv\Scripts\python.exe -m kvit_asr --pipe \\.\pipe\... ^
+D:\example\other-project\.venv\Scripts\python.exe -m kvit_asr --pipe \\.\pipe\... ^
     --backend transformers-whisper --model openai/whisper-large-v3-turbo
 ```
 
-with `PYTHONPATH=D:\projects\kvit-dictate\server`. Read §4 again before typing `uv pip install` with
-that interpreter for any reason.
+with `PYTHONPATH` set to the full path of this repository's `server` folder. Read §4 again
+before typing `uv pip install` with that interpreter for any reason.
 
 ### Model weights, when a backend needs one that is not cached
 

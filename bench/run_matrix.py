@@ -356,9 +356,9 @@ MODEL_CATALOGUE: tuple[ModelSpec, ...] = (
     ),
     ModelSpec(
         id="whisper-large-v3-turbo",
-        label="openai/whisper-large-v3-turbo via ..\\wan-dancer\\.venv (read-only)",
+        label="openai/whisper-large-v3-turbo via another project's environment (read-only)",
         adapter="whisper_transformers",
-        env="wan-dancer/.venv (read-only, plan.md §5.1)",
+        env="another project's environment (read-only, plan.md §5.1)",
         streaming_mode="pseudo-streaming",
         supports_context=True,
         context_kind="prompt",

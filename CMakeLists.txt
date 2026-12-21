@@ -377,9 +377,17 @@ set_target_properties(kvit-dictate PROPERTIES LINK_FLAGS "/MANIFEST:NO")
 # a *development* tree still able to launch a local sidecar. Deleting this copy step would break
 # the bench; shipping the file would put a "mock" model in front of a new user, and the mock
 # types invented sentences.
+#
+# The committed file has example paths where an interpreter's location differs per machine. A
+# models.local.json beside it (same schema, ignored by git) is copied in its place; configure
+# again after creating or deleting it.
+set(KD_MODELS_JSON "${CMAKE_CURRENT_SOURCE_DIR}/models.json")
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/models.local.json")
+    set(KD_MODELS_JSON "${CMAKE_CURRENT_SOURCE_DIR}/models.local.json")
+endif()
 add_custom_command(TARGET kvit-dictate POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${CMAKE_CURRENT_SOURCE_DIR}/models.json"
+            "${KD_MODELS_JSON}"
             "$<TARGET_FILE_DIR:kvit-dictate>/models.json"
     COMMENT "Copying models.json next to kvit-dictate.exe"
     VERBATIM

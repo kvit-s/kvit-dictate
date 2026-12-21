@@ -186,8 +186,8 @@ constexpr uint64_t kActivationWaitMs = 30000;
 constexpr uint64_t kHintMs = 2500;
 
 // How long the pill keeps saying that dictation could not happen — "Speech service cannot be
-// reached (strixhalo.lan:10301)" — once nothing else needs it (docs/speech-service-down.md). Long
-// enough to be read by somebody who looked back at the document first; the next hotkey press
+// reached (your-gpu-box.lan:10301)" — once nothing else needs it (docs/speech-service-down.md).
+// Long enough to be read by somebody who looked back at the document first; the next hotkey press
 // clears it sooner, and the tray keeps saying it until the next session starts.
 constexpr uint64_t kNoticeMs = 10000;
 

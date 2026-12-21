@@ -307,7 +307,7 @@ already ends the session, covering essentially every real "I'm done" moment. `ne
 legitimate setting.
 
 **VAD-gate the decoder during silence.** Do not feed 60 seconds of silence to a streaming
-model — several ASR models hallucinate on it. `wan-dancer`'s own `notes/transcribe.py` carries
+model — several ASR models hallucinate on it. Another project's transcription script carries
 a comment about Whisper emitting "Thank you." / "Bye" over trailing silence with timestamps
 past the end of the audio. Stop feeding at the endpoint, reset decoder state, resume on speech
 onset. Silence-only and noise-only hallucination tests are part of the bake-off (§4).
@@ -460,7 +460,8 @@ a component of a product whose defining interaction is unproven.
    and whether NeMo need ever be installed (§5).
 3. Backfill with models known real regardless: `nvidia/parakeet-tdt-0.6b-v2`, faster-whisper
    large-v3 / distil-large-v3, sherpa-onnx prebuilt streaming transducers.
-4. Produce reproducible lock files per backend. **Install nothing into `..\wan-dancer\.venv`.**
+4. Produce reproducible lock files per backend. **Install nothing into the other
+   project's environment (§5.1).**
 
 **Exit:** `bench/CANDIDATES.md`. Torch/sm_120 is already verified (§5) — that gate is closed.
 
@@ -598,9 +599,9 @@ replace. Shipping something worse than the built-in would be the real failure.
 
 ## 5. Environment (verified 2026-08-16)
 
-### 5.1 Python — `..\wan-dancer\.venv` is read-only
+### 5.1 Python — another project's environment, read-only
 
-That venv is a working GPU stack and reusing its **Whisper baseline** removes the plan's
+That environment is a working GPU stack and reusing its **Whisper baseline** removes the plan's
 biggest unknown:
 
 ```
@@ -615,7 +616,7 @@ CPU drop. **Phase 0A's torch gate is closed before it opened.**
 
 Two facts about that environment:
 
-**(a) Whisper is not installed as a package.** `wan-dancer\notes\transcribe.py` runs Whisper
+**(a) Whisper is not installed as a package.** That project's transcription script runs Whisper
 through the `transformers` pipeline against a cached `openai/whisper-large-v3-turbo`. That is a
 proven-working Whisper baseline on this GPU and Phase 1's baseline adapter can be a near-copy
 of it. But `faster-whisper`, `openai-whisper` and `whisper.cpp` are all absent, each pulling its
@@ -635,12 +636,13 @@ worse and less reversible cost than disk.
 
 ### 5.2 Keeping environment count down without risking that one
 
-Scanned `C:\apps`, `D:\projects` and the conda envs — exactly two torch installs exist:
+Scanned the application folder, the projects folder and the conda envs — exactly two torch
+installs exist:
 
 | Environment | torch | Usable for GPU ASR? |
 |---|---|---|
-| `D:\projects\wan-dancer\.venv` | 2.10.0+cu130, sm_120 | Whisper baseline only, read-only |
-| `C:\Users\sk\miniconda3\envs\marketenv` | 2.9.1+**cpu** | no — CPU-only build |
+| another project's environment | 2.10.0+cu130, sm_120 | Whisper baseline only, read-only |
+| another project's conda environment | 2.9.1+**cpu** | no — CPU-only build |
 
 The concern about proliferating multi-GB PyTorch environments is addressed by **not needing
 torch**, rather than by sharing one:
@@ -660,8 +662,8 @@ count and nothing is downloaded twice. Already cached: `whisper-large-v3-turbo` 
 `Systran/faster-whisper-base.en` (141 MB), `ggerganov/whisper.cpp` ggml (42 MB).
 
 **Authoritative lock files live in this repository** (`server/`), so kvit-dictate is
-reproducible on its own. `..\wan-dancer\asr-models.md` remains a useful cross-reference ledger
-of what was added where, but is not required to rebuild this project.
+reproducible on its own. The other project's list of speech models remains a useful
+cross-reference ledger of what was added where, but is not required to rebuild this project.
 
 llama-swap (`C:\apps\llama-swap`, OpenAI-compatible on `127.0.0.1:8080`, not always running)
 serves local GGUF models including `Qwen3.6-27B-MTP` — relevant only if second-pass correction
@@ -694,7 +696,7 @@ is revived in Phase 5, and explicitly out of scope until then.
 | Corpus recorded through a different chain than production | Real `audio_capture` built in Phase 1, before recording |
 | Subjective model selection after seeing results | Dev/held-out split; decision rule pre-registered in §4 |
 | A second GPU torch env eats another 4 GB | ONNX-first (no torch); shared `HF_HOME`; `UV_CACHE_DIR` on D: |
-| Breaking wan-dancer's video pipeline | Read-only; nothing installed there (§5.1) |
+| Breaking the other project's environment | Read-only; nothing installed there (§5.1) |
 | `BitBlt` black under HDR/MPO | Detect, fall back to WGC — with its real UX prototyped in Phase 0B |
 | Antivirus flags keyboard hook + synthetic input | Expected — this looks like a keylogger to heuristics. Sign early; test under Defender before Phase 4 closes |
 | Scope creep into a transcription app | Non-goals below |

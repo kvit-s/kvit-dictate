@@ -199,7 +199,7 @@ GuardResult guard_verdict(std::string_view raw, std::string_view normalized,
 
     // Case-insensitive substring, so `sm_120` inside `--arch=sm_120` counts as surviving. The
     // alternative — tokenising both sides — would need this module to hold an opinion about word
-    // boundaries in `--n-gpu-layers` and `C:\Users\sk\AppData` that the model does not share, and
+    // boundaries in `--n-gpu-layers` and `C:\Users\me\AppData` that the model does not share, and
     // every disagreement would show up as a false rejection of a perfectly good rewrite.
     const std::string raw_l = ascii_lower(raw);
     const std::string norm_l = ascii_lower(normalized);

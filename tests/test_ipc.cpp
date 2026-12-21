@@ -386,8 +386,8 @@ KD_TEST(ipc, private_hosts) {
     KD_CHECK(kd::host_is_private(L"fe80::abcd"));     // link-local
     KD_CHECK(kd::host_is_private(L"localhost"));
     KD_CHECK(kd::host_is_private(L"LocalHost"));
-    KD_CHECK(kd::host_is_private(L"strixhalo"));      // unqualified: a machine on this network
-    KD_CHECK(kd::host_is_private(L"strixhalo.lan"));
+    KD_CHECK(kd::host_is_private(L"your-gpu-box"));      // unqualified: a machine on this network
+    KD_CHECK(kd::host_is_private(L"your-gpu-box.lan"));
     KD_CHECK(kd::host_is_private(L"nas.local"));
 }
 

@@ -76,7 +76,7 @@ The silence-hallucination guard (plan.md §1.6)
 ──────────────────────────────────────────────────────────────────────────────────────────────
 
 Whisper emits "Thank you." / "Bye" over trailing silence *with timestamps past the end of the
-audio* — the observation plan.md §1.6 takes from `..\\wan-dancer\\notes\\transcribe.py`. That is a
+audio* — the observation plan.md §1.6 takes from another project's transcription script. That is a
 property of the weights, not of the runtime, so CTranslate2 inherits it whole.
 
 The guard is therefore **imported from `whisper_transformers.py` rather than reimplemented**. Two
@@ -204,8 +204,9 @@ KNOWN_MODELS: dict[str, tuple[str, str]] = {
 }
 
 # The environment this backend expects, quoted in error messages so a human reading a log does not
-# have to open models.json or CANDIDATES.md to find out which python.exe was meant.
-ENV_DIR = r"D:\projects\kvit-dictate\envs\ct2"
+# have to open models.json or CANDIDATES.md to find out which python.exe was meant. Relative to the
+# repository root, like REQUIREMENTS_FILE.
+ENV_DIR = r"envs\ct2"
 EXPECTED_INTERPRETER = ENV_DIR + r"\Scripts\python.exe"
 REQUIREMENTS_FILE = r"server\requirements\ct2.txt"
 
@@ -307,7 +308,7 @@ class FasterWhisperConfig:
     task: str = "transcribe"
     temperature: tuple[float, ...] = (0.0, 0.2, 0.4, 0.6, 0.8, 1.0)
     compression_ratio_threshold: float = 1.35
-    """faster-whisper's own default is 2.4; 1.35 is what `..\\wan-dancer\\notes\\transcribe.py` uses
+    """faster-whisper's own default is 2.4; 1.35 is what another project's transcription script uses
     and what the transformers baseline inherited from it. Kept for comparability, and configurable
     because it was tuned there for sung vocals over a dense mix, which is not our workload."""
 
@@ -327,7 +328,8 @@ class FasterWhisperConfig:
     hallucination_guard: bool = True
     guard_tolerance_s: float = 0.0
     """Seconds of slack past the end of the audio before a segment is dropped. 0.0 reproduces
-    `notes/transcribe.py` (`start < duration` keeps). Raise it only with a measurement in hand."""
+    the other project's script (`start < duration` keeps). Raise it only with a measurement in
+    hand."""
 
     silence_peak_floor: int = 0
     """Skip decoding a window whose peak |sample| is <= this. 0 means "skip only digital silence",
@@ -1273,8 +1275,8 @@ def _dll_message(exc: Exception) -> str:
         "On Windows this is almost always a missing CUDA 12 / cuDNN 9 runtime DLL rather than a "
         "broken Python package. bench/CANDIDATES.md §3 records that envs/ct2 needs those DLLs and "
         "carries no torch to supply them — which is exactly the difference between this "
-        "environment and the wan-dancer venv the transformers baseline uses, where torch ships its "
-        "own CUDA runtime.\n"
+        "environment and the other project's venv the transformers baseline uses, where torch "
+        "ships its own CUDA runtime.\n"
         "A CPU-only run avoids the whole question: --backend-opt device=cpu"
     )
 
@@ -1287,11 +1289,12 @@ def _missing_runtime_message(package: str, exc: ImportError) -> str:
         "This backend needs its own environment — bench/CANDIDATES.md §3 calls it envs/ct2 — "
         "because faster-whisper pulls ctranslate2, av, tokenizers and onnxruntime, and none of "
         "those may be added to an existing environment. In particular NOTHING is to be installed "
-        "into D:\\projects\\wan-dancer\\.venv: it belongs to another project, it is read-only for "
-        "kvit-dictate, and plan.md §5.1 is explicit that corrupting a working GPU stack is a worse "
-        "and far less reversible cost than disk.\n"
-        "A human creates it once (server/README.md has the full form):\n\n"
-        "    set UV_CACHE_DIR=D:\\uv-cache\n"
+        "into the environment the Whisper baseline runs in: it belongs to another project, it is "
+        "read-only for kvit-dictate, and plan.md §5.1 is explicit that corrupting a working GPU "
+        "stack is a worse and far less reversible cost than disk.\n"
+        "A human creates it once, from the repository root (server/README.md has the full "
+        "form):\n\n"
+        "    set UV_CACHE_DIR=D:\\example\\cache\n"
         f"    uv venv --python 3.12 {ENV_DIR}\n"
         f"    uv pip install --python {EXPECTED_INTERPRETER} -r {REQUIREMENTS_FILE}\n\n"
         "UV_CACHE_DIR must be on D:. uv hardlinks packages from its cache into the venv, hardlinks "

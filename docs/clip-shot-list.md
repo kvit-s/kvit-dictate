@@ -8,7 +8,7 @@ same clip goes at the top of `README.md`, where an HTML comment marks its place.
 It has to show three things in one take, without cuts, so that nobody can read it as staged:
 
 1. Words appear in the pill while you talk, recognised by your own OpenAI-compatible speech
-   service (`http://strixhalo.lan:10301`, Qwen3-ASR 1.7B).
+   service (`http://your-gpu-box.lan:10301`, Qwen3-ASR 1.7B).
 2. A word the model got wrong is fixed in the pill, in the middle of the dictation.
 3. Enter puts the corrected text into an agent's prompt box, and the agent starts on it.
 
@@ -17,7 +17,7 @@ It has to show three things in one take, without cuts, so that nobody can read i
 | Step | Why |
 |---|---|
 | Install the build the README will link to: today's main, or a pre-release made from it. | v1.0.0-rc5 has the older five-tab Settings window, so a viewer who installs it sees something other than the clip and the README describe. |
-| Settings → **A speech service**: address `http://strixhalo.lan:10301`, model `Qwen/Qwen3-ASR-1.7B`, **Show words as they are recognised** ticked. Press **Test** and wait for the green result. | Without the tick nothing appears in the pill until you pause. With it the pill updates about once a second: on 2026-12-11 a 14-second recording replayed through today's translator against this service gave 9 updates, the first 1.8 s in. |
+| Settings → **A speech service**: address `http://your-gpu-box.lan:10301`, model `Qwen/Qwen3-ASR-1.7B`, **Show words as they are recognised** ticked. Press **Test** and wait for the green result. | Without the tick nothing appears in the pill until you pause. With it the pill updates about once a second: on 2026-12-11 a 14-second recording replayed through today's translator against this service gave 9 updates, the first 1.8 s in. |
 | Settings → **Advanced settings** → The pill: **untick "Hide the pill from screenshots and screen sharing"**. Tick it again when you are done. | It is on by default and on in your settings. While it is on, Windows leaves the pill out of every screen recording, so the clip would show text arriving from nowhere. |
 | Record a region about 1600 × 900 around the agent's prompt box, not the whole screen. Snipping Tool's **Record** mode does this. | The pill's text is 14 px. On your 3840 × 2160 screen at 100 % scaling, a full-screen recording shrunk to GitHub's player width makes it unreadable. |
 | Choose the agent window you already dictate into. VS Code's integrated terminal has worked before; Windows Terminal is listed as not yet measured in `docs/supported-targets.md`. | The clip should show ordinary use, in a window where you know the text lands. |

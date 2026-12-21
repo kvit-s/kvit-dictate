@@ -110,7 +110,7 @@ notices a corpus that has been reorganised by hand.
 py -3.12 bench\record.py --help
 py -3.12 bench\record.py devices
 py -3.12 bench\record.py status
-py -3.12 bench\record.py record --category tech --operator sk --notes "AT2020, 20 cm"
+py -3.12 bench\record.py record --category tech --operator me --notes "AT2020, 20 cm"
 py -3.12 bench\record.py verify
 
 py -3.12 bench\run_matrix.py plan --phase 1

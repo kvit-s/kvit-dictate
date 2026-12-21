@@ -127,12 +127,12 @@ log = logging.getLogger(__name__)
 PROTOCOL_SAMPLE_RATE = 16000
 
 # The install step, quoted verbatim in the error message a human will actually see. uv is at
-# C:\Users\sk\.local\bin\uv.exe (CANDIDATES.md §3); UV_CACHE_DIR must be on D: because uv hardlinks
+# C:\Users\me\.local\bin\uv.exe (CANDIDATES.md §3); UV_CACHE_DIR must be on D: because uv hardlinks
 # from its cache into the venv and hardlinks cannot cross volumes (plan.md §5.2.4).
 INSTALL_COMMAND = (
-    "set UV_CACHE_DIR=D:\\uv-cache\r\n"
-    "uv venv D:\\projects\\kvit-dictate\\envs\\onnx --python 3.12\r\n"
-    "uv pip install --python D:\\projects\\kvit-dictate\\envs\\onnx\\Scripts\\python.exe "
+    "set UV_CACHE_DIR=D:\\example\\cache\r\n"
+    "uv venv envs\\onnx --python 3.12\r\n"
+    "uv pip install --python envs\\onnx\\Scripts\\python.exe "
     "sherpa-onnx onnxruntime numpy"
 )
 
@@ -381,10 +381,10 @@ def _import_sherpa_onnx() -> Any:
             "sherpa-onnx is not importable in this interpreter "
             f"({sys.executable}), so the ONNX streaming backend is unavailable.\n"
             "The server does not install anything — plan.md §1.9 makes environment creation an "
-            "explicit, user-initiated action. A human runs, once:\n\n"
+            "explicit, user-initiated action. A human runs, once, from the repository root:\n\n"
             f"{INSTALL_COMMAND}\n\n"
             "then re-selects this model. Nothing may be installed into "
-            "D:\\projects\\wan-dancer\\.venv (plan.md §5.1)."
+            "the other project's environment that the Whisper baseline uses (plan.md §5.1)."
         ) from exc
     return sherpa_onnx
 
