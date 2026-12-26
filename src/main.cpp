@@ -48,6 +48,7 @@
 #include "commit_engine.h"
 #include "corpus.h"
 #include "history.h"
+#include "recordings.h"
 #include "hotkey.h"
 #include "normalizer.h"
 #include "injector.h"
@@ -236,6 +237,7 @@ constexpr UINT kMenuHistory = 107;
 // speech_habits.h: repeats, broken sentences and hedges by week, from the same corpus, so it is
 // offered where the history is. 108 is kMenuCheckUpdates.
 constexpr UINT kMenuSpeechHabits = 109;
+constexpr UINT kMenuRecordings = 110;
 // "Check for updates…", or "Install kvit-dictate X…" once a check found X. The settings dialog's
 // button posts the same id, which is why it lives in settings.h.
 constexpr UINT kMenuCheckUpdates = kd::kCommandCheckForUpdates;
@@ -790,6 +792,7 @@ private:
     // the worse of the two mistakes, and so would its opposite.
     kd::Corpus corpus_;
     bool corpus_skip_ = false;
+    kd::webcam::State camera_state_ = kd::webcam::State::Off;
 
     // The opening half of the dictation marker has been typed into this session's target and
     // the closing half has not (settings.h, TextAffix). Only ever true under a streaming
@@ -856,7 +859,7 @@ void App::on_audio(const kd::audio::AudioChunk& chunk) {
     // The same samples that go on the wire, on the capture thread that already owns them. This
     // is the one call here that touches the corpus, and `Corpus` is documented as expecting
     // exactly that: one writer for the audio, the UI thread for everything else.
-    corpus_.append_audio(chunk.samples, chunk.count);
+    corpus_.append_audio(chunk.samples, chunk.count, chunk.qpc_first_sample);
     if (hwnd_ != nullptr) PostMessageW(hwnd_, kMsgAudioQueue, 0, 0);
 }
 
@@ -1563,6 +1566,10 @@ LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp) {
                     // claim zero bytes and play as silence.
                     corpus_.flush_sizes();
                 }
+                if (const auto state = corpus_.video_state(); state != camera_state_) {
+                    camera_state_ = state;
+                    update_tray();
+                }
                 // And the scrolled-back view, on the same tick and for a sharper reason.
                 //
                 // `Overlay::scroll_by_lines` unpins the view permanently, and the only things
@@ -1647,11 +1654,18 @@ LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp) {
                     // this is that the thing they did not want recorded is being said.
                     if (corpus_skip_ && corpus_.active()) {
                         const std::filesystem::path dir = corpus_.session_dir();
+                        corpus_.discard_video();
                         corpus_.close("skipped by the user", kd::json::Value::object());
                         std::error_code ec;
                         std::filesystem::remove_all(dir, ec);
-                        KD_LOG_INFO("corpus: this session was skipped and %s removed",
-                                    dir.string().c_str());
+                        if (ec) {
+                            KD_LOG_WARN("could not remove skipped recording (%d)", ec.value());
+                            MessageBoxW(hwnd_, L"Some files from this dictation could not be deleted. "
+                                        L"Check the corpus folder from the tray menu.",
+                                        L"kvit-dictate", MB_OK | MB_ICONWARNING);
+                        } else {
+                            KD_LOG_INFO("corpus: this session was skipped and removed");
+                        }
                     } else if (!corpus_skip_ && target_.has_value() && !corpus_.active()) {
                         corpus_open();
                     }
@@ -1664,6 +1678,9 @@ LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp) {
                                   SW_SHOWNORMAL);
                     return 0;
                 }
+                case kMenuRecordings:
+                    kd::recordings::show(corpus_root(settings_));
+                    return 0;
                 case kMenuHistory:
                     open_corpus_page(corpus_root(settings_), &kd::write_history_page,
                                      "dictation history");
@@ -2581,6 +2598,7 @@ void App::begin_editing() {
     // the tray state is driven from it, so nothing else may hold the device open." A pill that
     // said *paused* over a lit microphone light would break the one promise the product makes
     // about the microphone.
+    corpus_.stop_video();
     if (audio_running_) {
         capture_->stop();
         audio_running_ = false;
@@ -2643,6 +2661,7 @@ void App::resume_dictation() {
     }
     audio_running_ = true;
     editing_ = false;
+    corpus_.start_video();
 
     // §3.3: a stateful backend must not be told that nothing happened. The gap is real — the
     // device was closed for it — and plan.md §1.6 forbids papering over a gap by padding or
@@ -3065,6 +3084,7 @@ void App::end_dictation(kd::LocalEvent why) {
     if (session_ == nullptr || !target_.has_value() || finalizing_) return;
 
     KD_LOG_INFO("dictation ending: %s", kd::to_string(why));
+    corpus_.stop_video();
 
     // Esc is the one gesture that means "throw this away" (plan.md §1.8 cancels rather than
     // finalises, so the undecoded tail is dropped too). Under Cadence::EndOfSession that has to
@@ -3085,6 +3105,7 @@ void App::end_dictation(kd::LocalEvent why) {
         capture_->stop();
         audio_running_ = false;
     }
+    if (why == kd::LocalEvent::EscPressed) corpus_.discard_video();
     hotkey_->note_session_ended();
 
     finalizing_ = true;
@@ -3478,6 +3499,8 @@ void App::corpus_open() {
         // that misses a session; a dictation that refuses to start because of it would be a
         // research tool breaking the tool it is researching.
         KD_LOG_WARN("not recording this session: %s", st.message().c_str());
+    } else if (audio_running_) {
+        corpus_.start_video();
     }
 }
 
@@ -4306,6 +4329,12 @@ void App::apply_settings(kd::Settings next) {
     const bool previous_update_check = settings_.check_for_updates;
     const bool diagnostics_file_changed =
         next.diagnostics_file_enabled != settings_.diagnostics_file_enabled;
+    if (corpus_.active() && (!next.corpus.enabled ||
+                             next.corpus.dir != settings_.corpus.dir ||
+                             next.corpus.video_device_id != settings_.corpus.video_device_id)) {
+        // Never restart a previously selected camera on resume after consent changes.
+        corpus_.close("recording settings changed", kd::json::Value::object());
+    }
     settings_ = std::move(next);
 
     if (const kd::Status st = kd::save_settings(settings_, kd::default_settings_path()); !st.ok()) {
@@ -4464,6 +4493,13 @@ void App::update_tray() {
     // is not answering; retrying in 8 s" are the same OverlayState and completely different
     // things to know, and the tray tooltip is the only place a user will read either.
     std::wstring tip = tray_reason_.empty() ? std::wstring(text) : tray_reason_;
+    switch (corpus_.video_state()) {
+        case kd::webcam::State::Starting: tip += L"\nStarting webcam"; break;
+        case kd::webcam::State::Recording: tip += L"\nRecording webcam video"; break;
+        case kd::webcam::State::Stopping: tip += L"\nFinishing webcam recording"; break;
+        case kd::webcam::State::Failed: tip += L"\nWebcam recording failed"; break;
+        case kd::webcam::State::Off: break;
+    }
     if (!loaded_model_.empty()) tip += L"\n" + widen(loaded_model_);
 
     NOTIFYICONDATAW nid{};
@@ -4526,7 +4562,13 @@ void App::show_tray_menu() {
     if (settings_.corpus.enabled) {
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         if (corpus_.active()) {
-            AppendMenuW(menu, MF_STRING | MF_DISABLED, 0, L"● Recording to the corpus");
+            const auto camera = corpus_.video_state();
+            const wchar_t* label = camera == kd::webcam::State::Recording
+                ? L"● Saving audio and webcam video"
+                : camera == kd::webcam::State::Failed ? L"Webcam unavailable — saving audio only"
+                : camera == kd::webcam::State::Starting ? L"● Saving audio — starting webcam"
+                : audio_running_ ? L"● Recording to the corpus" : L"Recording paused";
+            AppendMenuW(menu, MF_STRING | MF_DISABLED, 0, label);
         } else if (corpus_skip_) {
             AppendMenuW(menu, MF_STRING | MF_DISABLED, 0, L"Corpus: skipping this session");
         } else {
@@ -4535,6 +4577,7 @@ void App::show_tray_menu() {
         AppendMenuW(menu, MF_STRING | (corpus_skip_ ? MF_CHECKED : MF_UNCHECKED), kMenuCorpusSkip,
                     L"Do not record this session");
         AppendMenuW(menu, MF_STRING, kMenuHistory, L"Dictation history…");
+        AppendMenuW(menu, MF_STRING, kMenuRecordings, L"Recording summary…");
         AppendMenuW(menu, MF_STRING, kMenuSpeechHabits, L"Speech habits…");
         AppendMenuW(menu, MF_STRING, kMenuCorpusOpen, L"Open the corpus folder");
     }
@@ -4705,6 +4748,7 @@ void App::shutdown() {
     KillTimer(hwnd_, kHeartbeatTimer);
     KillTimer(hwnd_, kUpdateTimer);
     if (hotkey_ != nullptr) hotkey_->stop();
+    corpus_.stop_video();
     if (audio_running_ && capture_ != nullptr) capture_->stop();
     if (anchor_ != nullptr) anchor_->stop();
     if (ipc_ != nullptr) ipc_->stop();  // the job object kills the child even if it ignores us

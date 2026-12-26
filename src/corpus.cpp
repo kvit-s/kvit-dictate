@@ -8,14 +8,18 @@
 #include "corpus.h"
 
 #include <algorithm>
+#include <atomic>
 #include <array>
 #include <cstring>
 #include <chrono>
 #include <cstdio>
 #include <ctime>
 #include <fstream>
+#include <mutex>
 #include <numeric>
 #include <vector>
+
+#include <windows.h>
 
 #include "util/log.h"
 #include "util/wav.h"
@@ -119,7 +123,13 @@ struct Corpus::Impl {
     std::FILE* wav = nullptr;
     std::ofstream events;
     std::filesystem::path dir;
-    uint64_t samples = 0;
+    std::mutex wav_mutex;
+    std::atomic<uint64_t> samples{0};
+    webcam::Recorder camera;
+    std::string camera_id;
+    bool video_1080p = false;
+    unsigned video_part = 0;
+    uint64_t frequency = 0;
     bool closed = true;
 };
 
@@ -202,8 +212,8 @@ void prune_store(const std::filesystem::path& root, const CorpusConfig& cfg) {
 Status Corpus::open(const CorpusConfig& cfg, std::string_view session_id,
                     const json::Value& header) {
     if (!impl_->closed) close("superseded", json::Value::object());
+    impl_->camera.wait();
     impl_->samples = 0;
-    impl_->closed = true;
 
     if (!cfg.enabled) return Status::success();
 
@@ -215,8 +225,8 @@ Status Corpus::open(const CorpusConfig& cfg, std::string_view session_id,
 
     const std::filesystem::path dir = root / (stamp_now() + "-" + std::string(session_id));
     std::error_code ec;
-    std::filesystem::create_directories(dir, ec);
-    if (ec) {
+    if (!std::filesystem::create_directories(dir, ec)) {
+        if (!ec) return Status{StatusCode::Unavailable, "session folder already exists"};
         return Status{StatusCode::Unavailable,
                       "could not create " + dir.string() + ": " + ec.message()};
     }
@@ -239,11 +249,22 @@ Status Corpus::open(const CorpusConfig& cfg, std::string_view session_id,
         return Status{StatusCode::Unavailable, "could not open events.jsonl"};
     }
 
-    impl_->wav = f;
     impl_->dir = dir;
-    impl_->closed = false;
+    impl_->video_part = 0;
+    {
+        std::lock_guard lock(impl_->wav_mutex);
+        impl_->camera_id = cfg.video_device_id;
+        impl_->video_1080p = cfg.video_1080p;
+        impl_->camera.audio.reset();
+        LARGE_INTEGER frequency{};
+        QueryPerformanceFrequency(&frequency);
+        impl_->frequency = static_cast<uint64_t>(frequency.QuadPart);
+        impl_->wav = f;
+        impl_->closed = false;
+    }
 
     json::Value start = header;
+    start.set("webcam_requested", json::Value::boolean(!impl_->camera_id.empty()));
     start.set("sample_rate", json::Value::number(static_cast<int64_t>(kSampleRate)));
     start.set("channels", json::Value::number(static_cast<int64_t>(kChannels)));
     event("start", std::move(start));
@@ -252,13 +273,47 @@ Status Corpus::open(const CorpusConfig& cfg, std::string_view session_id,
     return Status::success();
 }
 
-void Corpus::append_audio(const int16_t* samples, size_t count) {
+void Corpus::append_audio(const int16_t* samples, size_t count, uint64_t qpc_first_sample) {
+    std::lock_guard lock(impl_->wav_mutex);
     if (!active() || samples == nullptr || count == 0) return;
+    if (!impl_->camera_id.empty()) {
+        impl_->camera.audio.mark(qpc_first_sample, impl_->frequency, impl_->samples.load());
+    }
     const size_t wrote = std::fwrite(samples, sizeof(int16_t), count, impl_->wav);
     impl_->samples += wrote;
     if (wrote != count) {
         KD_LOG_WARN("the corpus recording is short by %zu samples; the disk may be full",
                     count - wrote);
+    }
+}
+
+namespace {
+std::filesystem::path video_path(const std::filesystem::path& dir, unsigned part) {
+    return dir / (part == 1 ? "video.mp4" : "video-" + std::to_string(part) + ".mp4");
+}
+}  // namespace
+
+void Corpus::start_video() {
+    if (!active() || impl_->camera_id.empty()) return;
+    if (impl_->video_part) impl_->camera.audio.reset();
+    const auto path = video_path(impl_->dir, ++impl_->video_part);
+    impl_->camera.start(path, impl_->camera_id, impl_->video_1080p);
+}
+
+void Corpus::stop_video() { impl_->camera.stop(); }
+
+webcam::State Corpus::video_state() const noexcept { return impl_->camera.state(); }
+
+void Corpus::discard_video() {
+    if (!active()) return;
+    impl_->camera.wait();
+    for (unsigned i = 1; i <= impl_->video_part; ++i) {
+        auto path = video_path(impl_->dir, i);
+        for (const auto* ext : {L".mp4", L".csv"}) {
+            std::error_code error;
+            std::filesystem::remove(path.replace_extension(ext), error);
+            if (error) KD_LOG_WARN("could not remove cancelled webcam recording (%d)", error.value());
+        }
     }
 }
 
@@ -274,35 +329,43 @@ void Corpus::event(std::string_view type, json::Value body) {
     impl_->events.flush();
 }
 
-void Corpus::flush_sizes() {
-    if (!active()) return;
-    const uint64_t data_bytes = impl_->samples * sizeof(int16_t);
+namespace {
+void write_sizes(std::FILE* file, uint64_t samples) {
+    const uint64_t data_bytes = samples * sizeof(int16_t);
     unsigned char buf[4];
-    std::fflush(impl_->wav);
-    const long here = std::ftell(impl_->wav);
+    std::fflush(file);
+    const long here = std::ftell(file);
 
     wav::put_u32_le(buf, static_cast<uint32_t>(wav::kHeaderBytes - 8 + data_bytes));
-    std::fseek(impl_->wav, wav::kRiffSizeOffset, SEEK_SET);
-    std::fwrite(buf, 1, 4, impl_->wav);
+    std::fseek(file, wav::kRiffSizeOffset, SEEK_SET);
+    std::fwrite(buf, 1, 4, file);
 
     wav::put_u32_le(buf, static_cast<uint32_t>(data_bytes));
-    std::fseek(impl_->wav, wav::kDataSizeOffset, SEEK_SET);
-    std::fwrite(buf, 1, 4, impl_->wav);
+    std::fseek(file, wav::kDataSizeOffset, SEEK_SET);
+    std::fwrite(buf, 1, 4, file);
 
-    std::fseek(impl_->wav, here, SEEK_SET);
-    std::fflush(impl_->wav);
+    std::fseek(file, here, SEEK_SET);
+    std::fflush(file);
+}
+}  // namespace
+
+void Corpus::flush_sizes() {
+    std::lock_guard lock(impl_->wav_mutex);
+    if (active()) write_sizes(impl_->wav, impl_->samples.load());
 }
 
 void Corpus::close(std::string_view reason, const json::Value& tail) {
     if (impl_->closed) return;
+    stop_video();
+    std::lock_guard lock(impl_->wav_mutex);
 
     json::Value end = tail;
     end.set("reason", json::Value::string(std::string(reason)));
     end.set("audio_ms", json::Value::number(static_cast<int64_t>(audio_ms())));
     event("end", std::move(end));
 
-    flush_sizes();
     if (impl_->wav != nullptr) {
+        write_sizes(impl_->wav, impl_->samples.load());
         std::fclose(impl_->wav);
         impl_->wav = nullptr;
     }

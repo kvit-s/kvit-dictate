@@ -868,7 +868,7 @@ Status check_model_launchable(const ModelManifest& m, std::string_view model_id)
 //                    "crash_recovery": true,
 //                    "keep_last_submission": true,
 //                    "corpus": { "enabled": false, "dir": "", "max_bytes": 8589934592,
-//                                "max_age_days": 0 },        // 0 = no bound
+//                                "max_age_days": 0, "video_device_id": "", "video_1080p": false },
 //                    "transcript": { "enabled": false, "file": "", "max_bytes": 1048576,
 //                                    "max_age_days": 7 } },
 //     "start_with_windows": false,
@@ -1479,6 +1479,8 @@ std::string serialize_settings(const Settings& s) {
         put_bool(o, "keep_last_submission", s.keep_last_submission);
         json::Value c = json::Value::object();
         put_bool(c, "enabled", s.corpus.enabled);
+        put_str(c, "video_device_id", s.corpus.video_device_id);
+        put_bool(c, "video_1080p", s.corpus.video_1080p);
         put_str(c, "dir", path_to_utf8(s.corpus.dir));
         put_u64(c, "max_bytes", s.corpus.max_bytes);
         put_u64(c, "max_age_days", s.corpus.max_age_days);
@@ -1837,6 +1839,8 @@ Result<Settings> parse_settings(std::string_view json_text) {
         if (const json::Value* cv = v->find("corpus")) {
             Obj c(*cv, "settings.privacy.corpus");
             c.bool_opt("enabled", s.corpus.enabled);
+            c.str_opt("video_device_id", s.corpus.video_device_id);
+            c.bool_opt("video_1080p", s.corpus.video_1080p);
             std::string dir = path_to_utf8(s.corpus.dir);
             c.str_opt("dir", dir);
             s.corpus.dir = path_from_utf8(dir);
@@ -2025,6 +2029,9 @@ enum : int {
     // speech service after another and being able to return to the one that worked.
     kIdSaveSnapshot,
     kIdRestoreSnapshot,
+    kIdSaveRecordings,
+    kIdWebcam,
+    kIdVideo1080,
 };
 
 constexpr int kPageMain = 0;
@@ -2045,6 +2052,7 @@ struct DialogState {
     Settings settings;                       // the working copy; only copied out on OK
     const ModelManifest* manifest = nullptr;
     std::vector<audio::DeviceInfo> devices;  // parallel to the audio combo's items, minus item 0
+    std::vector<webcam::Device> cameras;
     std::vector<HWND> page_controls[kPageCount];
     HFONT font = nullptr;
     int dpi = 96;
@@ -3273,6 +3281,23 @@ void load_controls(HWND dlg, DialogState& st) {
     // The log-level list went to the settings file; the one switch is the log file
     // (settings.h, set_diagnostic_log).
     CheckDlgButton(dlg, kIdDiagFile, s.diagnostics_file_enabled ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(dlg, kIdSaveRecordings, s.corpus.enabled ? BST_CHECKED : BST_UNCHECKED);
+    HWND camera = GetDlgItem(dlg, kIdWebcam);
+    SendMessageW(camera, CB_RESETCONTENT, 0, 0);
+    combo_add(camera, L"Off");
+    size_t selected = 0;
+    for (size_t i = 0; i < st.cameras.size(); ++i) {
+        combo_add(camera, st.cameras[i].name.c_str());
+        if (st.cameras[i].id == s.corpus.video_device_id) selected = i + 1;
+    }
+    if (!s.corpus.video_device_id.empty() && selected == 0) {
+        combo_add(camera, L"Selected camera unavailable");
+        selected = st.cameras.size() + 1;
+    }
+    SendMessageW(camera, CB_SETCURSEL, selected, 0);
+    EnableWindow(camera, s.corpus.enabled);
+    CheckDlgButton(dlg, kIdVideo1080, s.corpus.video_1080p ? BST_CHECKED : BST_UNCHECKED);
+    EnableWindow(GetDlgItem(dlg, kIdVideo1080), s.corpus.enabled && selected > 0);
     CheckDlgButton(dlg, kIdStartup, s.start_with_windows ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(dlg, kIdUpdateCheck, s.check_for_updates ? BST_CHECKED : BST_UNCHECKED);
 
@@ -3386,6 +3411,14 @@ bool read_controls(HWND dlg, DialogState& st, Settings& out) {
         combo_selected_value(GetDlgItem(dlg, kIdTheme), static_cast<LPARAM>(s.overlay_style.theme)));
 
     set_diagnostic_log(s, IsDlgButtonChecked(dlg, kIdDiagFile) == BST_CHECKED);
+    s.corpus.enabled = IsDlgButtonChecked(dlg, kIdSaveRecordings) == BST_CHECKED;
+    s.corpus.video_1080p = IsDlgButtonChecked(dlg, kIdVideo1080) == BST_CHECKED;
+    const LRESULT camera = SendDlgItemMessageW(dlg, kIdWebcam, CB_GETCURSEL, 0, 0);
+    if (!s.corpus.enabled || camera == 0) {
+        s.corpus.video_device_id.clear();
+    } else if (camera > 0 && static_cast<size_t>(camera) <= st.cameras.size()) {
+        s.corpus.video_device_id = st.cameras[static_cast<size_t>(camera) - 1].id;
+    }
     s.start_with_windows = IsDlgButtonChecked(dlg, kIdStartup) == BST_CHECKED;
     s.check_for_updates = IsDlgButtonChecked(dlg, kIdUpdateCheck) == BST_CHECKED;
 
@@ -3685,6 +3718,13 @@ void build_controls(HWND dlg, DialogState& st) {
         c.section(L"Diagnostics");
         c.check(L"Keep a diagnostic log for bug reports", kIdDiagFile);
         c.note(L"Timings and the names of apps and windows, never what you said.", 2);
+
+        c.section(L"Dictation recordings");
+        c.check(L"Save audio and transcripts for each dictation", kIdSaveRecordings);
+        c.label_combo(L"Also save webcam video while the microphone is on", kIdWebcam);
+        c.check(L"Prefer 1080p video when available", kIdVideo1080);
+        c.note(L"Full camera view. About 1.35 GB per hour at 720p or 2.7 GB at 1080p. "
+               L"Video shares the audio folder and size limit. Older dictations may be deleted sooner.", 4);
     }
     {
         Cursor c{dlg, inst, &st, kPageAdvanced, col2_x, top, top, col_w};
@@ -3917,6 +3957,14 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     // where it lands, in the same corner.
                     SetFocus(GetDlgItem(hwnd, kIdBack));
                     return 0;
+                case kIdSaveRecordings:
+                case kIdWebcam: {
+                    const bool enabled = IsDlgButtonChecked(hwnd, kIdSaveRecordings) == BST_CHECKED;
+                    EnableWindow(GetDlgItem(hwnd, kIdWebcam), enabled);
+                    EnableWindow(GetDlgItem(hwnd, kIdVideo1080),
+                                 enabled && SendDlgItemMessageW(hwnd, kIdWebcam, CB_GETCURSEL, 0, 0) > 0);
+                    return 0;
+                }
                 case kIdBack:
                     show_page(hwnd, *st, kPageMain);
                     SetFocus(GetDlgItem(hwnd, kIdAdvanced));
@@ -4120,6 +4168,7 @@ bool show_settings_dialog(uintptr_t instance, uintptr_t owner, Settings& s,
     // The device list is a snapshot taken when the dialog opens. It does not follow a device
     // arriving while the dialog is up; that is a known limit of the no-data-binding approach and
     // is why the "Windows default microphone" entry is first and is the default.
+    st.cameras = webcam::devices();
     if (Result<std::vector<audio::DeviceInfo>> devices = audio::enumerate_capture_devices()) {
         st.devices = std::move(*devices);
     } else {

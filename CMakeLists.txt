@@ -184,6 +184,7 @@ set(KD_CORE_SOURCES
     src/settings.cpp
     src/corpus.cpp
     src/history.cpp
+    src/recordings.cpp
     src/speech_habits.cpp
     src/edit_buffer.cpp
     src/listening_note.cpp
@@ -196,6 +197,7 @@ set(KD_CORE_SOURCES
     src/normalizer.cpp
     src/hotkey.cpp
     src/audio_capture.cpp
+    src/webcam.cpp
     src/ipc_client.cpp
     src/anchor.cpp
     src/injector.cpp
@@ -211,6 +213,7 @@ set(KD_CORE_HEADERS
     src/commit_engine.h
     src/anchor.h
     src/audio_capture.h
+    src/webcam.h
     src/hotkey.h
     src/injector.h
     src/ipc_client.h
@@ -220,6 +223,7 @@ set(KD_CORE_HEADERS
     src/tray_icon.h
     src/corpus.h
     src/history.h
+    src/recordings.h
     src/speech_habits.h
     src/edit_buffer.h
     src/listening_note.h
@@ -316,6 +320,8 @@ target_link_libraries(kd_core PUBLIC kd_common_flags kd_wire)
 #               a design change, not a build change.
 
 target_link_libraries(kd_core PUBLIC
+    # webcam.cpp uses Media Foundation for the camera, H.264 and the MP4 container.
+    mf mfplat mfreadwrite mfuuid delayimp
     user32
     gdi32
     advapi32
@@ -346,8 +352,11 @@ target_link_libraries(kd_core PUBLIC
 # (anchor.cpp:801) when PerMonitorV2 is missing, so every scaled monitor was a live correctness
 # bug. See packaging/windows/kvit-dictate.manifest for the rest of the argument.
 #
-add_executable(kvit-dictate WIN32 src/main.cpp packaging/windows/kvit-dictate.rc)
+add_executable(kvit-dictate WIN32 src/main.cpp packaging/windows/kvit-dictate.rc
+    packaging/windows/recordings.rc)
 target_link_libraries(kvit-dictate PRIVATE kd_core)
+# Windows N without the Media Feature Pack must still support audio dictation.
+target_link_options(kvit-dictate PRIVATE /DELAYLOAD:mf.dll /DELAYLOAD:mfplat.dll /DELAYLOAD:mfreadwrite.dll)
 
 # The version numbers come from project(), so the .rc and the binary cannot drift. Passed as
 # bare tokens and stringified inside the .rc rather than quoted here: a quoted define has to
@@ -483,7 +492,7 @@ if(KD_BUILD_TOOLS)
 
     # A PNG of the Settings window opened on a settings file you name, never the live one: for
     # reviewing a change to the window without installing it. WIC writes the PNG.
-    add_executable(kd_settings_preview tools/settings-preview/main.cpp)
+    add_executable(kd_settings_preview tools/settings-preview/main.cpp packaging/windows/recordings.rc)
     target_link_libraries(kd_settings_preview PRIVATE kd_core windowscodecs ole32)
 endif()
 
@@ -507,6 +516,9 @@ if(KD_BUILD_TESTS)
         tests/test_tray_icon.cpp
         tests/test_settings.cpp
         tests/test_corpus.cpp
+        tests/test_webcam.cpp
+        tests/test_recordings.cpp
+        packaging/windows/recordings.rc
         tests/test_speech_habits.cpp
         tests/test_edit_buffer.cpp
         tests/test_listening_note.cpp

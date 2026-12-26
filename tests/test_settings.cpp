@@ -109,6 +109,25 @@ kd::Settings round_trip(const kd::Settings& in, bool& ok) {
 
 }  // namespace
 
+KD_TEST(settings, webcam_is_off_including_for_existing_audio_recordings) {
+    KD_CHECK(kd::Settings{}.corpus.video_device_id.empty());
+    auto old = kd::parse_settings(R"({"privacy":{"corpus":{"enabled":true,"max_bytes":0}}})");
+    KD_REQUIRE(old.is_ok());
+    KD_CHECK(old->corpus.enabled);
+    KD_CHECK(old->corpus.video_device_id.empty());
+    KD_CHECK(!old->corpus.video_1080p);
+    old->corpus.video_1080p = true;
+    old->corpus.video_device_id = R"(\\?\usb#sample-camera#1)";
+    bool ok = false;
+    const auto saved = round_trip(*old, ok);
+    KD_REQUIRE(ok);
+    KD_CHECK_EQ(saved.corpus.video_device_id, old->corpus.video_device_id);
+    KD_CHECK(saved.corpus.video_1080p);
+    KD_CHECK(saved.corpus.dir == old->corpus.dir);
+    KD_CHECK_EQ(saved.corpus.max_bytes, uint64_t{0});
+    KD_CHECK(!kd::parse_settings(R"({"privacy":{"corpus":{"video_device_id":true}}})").is_ok());
+}
+
 // ═══════════════════════════════════════════════════════════════════════════════════════════
 //  The round trip
 // ═══════════════════════════════════════════════════════════════════════════════════════════

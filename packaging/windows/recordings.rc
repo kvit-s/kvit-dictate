@@ -1,0 +1,29 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#include <windows.h>
+#include <commctrl.h>
+#include "../../src/recordings.h"
+
+IDD_RECORDINGS DIALOGEX 0, 0, 488, 321
+STYLE DS_SETFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
+CAPTION "Recording summary"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT "Recordings", IDC_RECORDING_HEADER, 10, 8, 150, 11
+    LTEXT "Audio and video", IDC_PAIRS_HEADER, 174, 8, 145, 11
+    LTEXT "Voice and background", IDC_LABELS_HEADER, 326, 8, 152, 11
+    LTEXT "Reading folders...", IDC_RECORDING_TOTALS, 10, 21, 157, 26
+    LTEXT "", IDC_RECORDING_PAIRS, 174, 21, 145, 26
+    LTEXT "", IDC_RECORDING_LABELS, 326, 21, 152, 26
+    CONTROL "", IDC_RECORDING_LIST, "SysListView32", WS_TABSTOP | WS_BORDER | LVS_REPORT | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER, 10, 51, 468, 171
+    LTEXT "", IDC_RECORDING_STATUS, 10, 228, 468, 12
+    LTEXT "&Voice", -1, 10, 247, 148, 10
+    COMBOBOX IDC_RECORDING_VOICE, 10, 259, 148, 100, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT "&Background", -1, 168, 247, 148, 10
+    COMBOBOX IDC_RECORDING_BACKGROUND, 168, 259, 148, 100, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    PUSHBUTTON "&Apply to selection", IDC_RECORDING_APPLY, 326, 258, 152, 16
+    PUSHBUTTON "Open &folder", IDC_RECORDING_OPEN, 10, 294, 75, 16
+    PUSHBUTTON "&Refresh", IDC_RECORDING_REFRESH, 337, 294, 66, 16
+    PUSHBUTTON "Close", IDCANCEL, 412, 294, 66, 16
+END

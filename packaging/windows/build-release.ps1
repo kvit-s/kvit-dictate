@@ -243,7 +243,7 @@ Write-Host "[release] engine staged in nemotron\ with the Visual C++ runtime fro
 foreach ($f in @('LICENSE', 'LICENSE-APACHE', 'README.md')) {
     Copy-Item (Join-Path $repo $f) $stageDir
 }
-foreach ($f in @('setup.md', 'protocol.md', 'supported-targets.md')) {
+foreach ($f in @('setup.md', 'protocol.md', 'supported-targets.md', 'webcam-dictation.md')) {
     $src = Join-Path $repo "docs\$f"
     if (Test-Path $src) { Copy-Item $src (Join-Path $stageDir 'docs') }
 }

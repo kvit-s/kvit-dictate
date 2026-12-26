@@ -96,8 +96,24 @@ The source is public and this build is not code-signed. Decide accordingly.
 
 ## Privacy, exactly
 
-No cloud service. No telemetry. No account. Recognised text is never written to a log unless you
-switch that on, and that switch is compiled out of release builds entirely.
+Kvit Dictate has no cloud service, telemetry or account.
+
+**Dictation recordings are off by default.** Under Settings → Advanced settings →
+Dictation recordings, you can save audio and transcripts, then select a webcam to
+save the full camera view alongside them. Kvit Dictate uses the camera only during
+dictation and pauses it while you edit. It does not send video to the speech service.
+The tray menu shows recording status. Choose **Do not record this session** to
+remove the current recording, including audio. Esc discards the video and leaves
+the normal audio history in place. [Recording files and storage limits](docs/webcam-dictation.md#recording-files)
+include the extra space needed for video.
+
+Kvit prefers 720p by default. Select **Prefer 1080p video when available** for
+more detail. During recording Kvit asks the camera to maintain its frame rate
+in low light, which can make the picture darker. Open **Recording summary**
+from the tray to see the measured camera rate, start delay, audio duration,
+time paired with video and disk usage. Select recordings to label the voice and
+background separately. For a quiet whisper in a noisy room, choose **Whispered**
+and **Noisy**. Kvit saves these labels beside the recording for later comparisons.
 
 **Updates are asked about, never installed behind your back.** Once a day the app asks GitHub's
 release list whether a newer version exists; the request carries nothing but the version number.

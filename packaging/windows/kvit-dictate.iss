@@ -216,9 +216,9 @@ begin
   if DirExists(ExpandConstant('{localappdata}\kvit-dictate')) then
   begin
     RemoveSettings := SuppressibleMsgBox(
-      'Also remove your kvit-dictate settings and logs?' + #13#10#13#10 +
-      'This deletes ' + ExpandConstant('{localappdata}\kvit-dictate') + ', including the server '
-      + 'address you configured. Choose No if you plan to reinstall.',
+      'Also remove settings, logs and dictation recordings in the default folder?' + #13#10#13#10 +
+      'This deletes ' + ExpandConstant('{localappdata}\kvit-dictate') + ', including any audio, '
+      + 'transcripts and webcam videos saved there. Recordings outside this folder stay in place.',
       mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES;
   end;
 end;

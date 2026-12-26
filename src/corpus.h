@@ -58,6 +58,7 @@
 #include <string>
 #include <string_view>
 
+#include "webcam.h"
 #include "util/json.h"
 #include "util/result.h"
 
@@ -83,12 +84,15 @@ struct CorpusConfig {
     // nothing. Old sessions go when the disk bound needs the room, not because of a date.
     uint64_t max_bytes = 8ull * 1024 * 1024 * 1024;
     uint32_t max_age_days = 0;
+
+    // Empty by default, even for existing audio collections. Never substitute another camera.
+    std::string video_device_id;
+    bool video_1080p = false;
 };
 
-// One session's recording. Not thread-safe: `append_audio` is called from the capture thread and
-// everything else from the UI thread, so the caller must keep those apart — in practice the
-// capture thread's chunks are already funnelled through `App::on_audio`, which is the only
-// writer while a session is open.
+// The microphone thread calls append_audio. The UI thread controls the session,
+// including file open, flush and close, under the same WAV lock. The camera
+// worker writes its own video and timing files and reads the audio clock.
 class Corpus {
 public:
     Corpus();
@@ -106,9 +110,15 @@ public:
     [[nodiscard]] const std::filesystem::path& session_dir() const noexcept;
     [[nodiscard]] uint64_t audio_ms() const noexcept;
 
-    // 16 kHz mono s16, exactly what was put on the wire — post-resampler and post-gate, so a
-    // replay is a fair comparison rather than an approximation of one.
-    void append_audio(const int16_t* samples, size_t count);
+    // Converted microphone audio before speech detection. The first sample time aligns
+    // camera frames with positions in this WAV, including after editing or a device gap.
+    void append_audio(const int16_t* samples, size_t count, uint64_t qpc_first_sample);
+
+    // One video per uninterrupted period of microphone capture.
+    void start_video();
+    void stop_video();
+    void discard_video();
+    [[nodiscard]] webcam::State video_state() const noexcept;
 
     // One JSON object per line. `type` becomes the object's "t" and the millisecond offset into
     // this session's audio becomes its "ms", so every event indexes the recording.

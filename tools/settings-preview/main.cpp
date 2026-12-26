@@ -4,6 +4,7 @@
 // kd_settings_preview — a picture of the Settings window, from a settings file you name.
 //
 //     kd_settings_preview --settings C:\temp\try.json --page main|advanced --out shot.png
+//     kd_settings_preview --recordings FIXTURE_FOLDER --out shot.png
 //
 // Opens the real dialog (show_settings_dialog) on the file given, never on the user's own
 // %LOCALAPPDATA%\kvit-dictate\settings.json, and writes nothing back: the file is only read, and
@@ -34,6 +35,7 @@
 #include <string>
 
 #include "settings.h"
+#include "recordings.h"
 
 // Common controls 6, as kvit-dictate.exe gets from its manifest: without it every control is
 // drawn in the Windows 2000 style and the picture shows a window nobody will ever see.
@@ -165,11 +167,26 @@ void CALLBACK on_tick(HWND, UINT, UINT_PTR, DWORD) {
 
 int wmain(int argc, wchar_t** argv) {
     std::wstring settings_path;
+    std::wstring recordings;
     for (int i = 1; i + 1 < argc; i += 2) {
         const std::wstring key = argv[i];
         if (key == L"--settings") settings_path = argv[i + 1];
+        else if (key == L"--recordings") recordings = argv[i + 1];
         else if (key == L"--out") g_out = argv[i + 1];
         else if (key == L"--page") g_advanced = std::wstring(argv[i + 1]) == L"advanced";
+    }
+    if (!recordings.empty() && !g_out.empty()) {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        const auto dlg = reinterpret_cast<HWND>(kd::recordings::create_window(recordings));
+        if (!dlg) return 1;
+        SetWindowPos(dlg, nullptr, GetSystemMetrics(SM_XVIRTUALSCREEN) - 4000, 0, 0, 0,
+                     SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW);
+        RedrawWindow(dlg, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+        const bool saved = save_png(dlg, g_out);
+        DestroyWindow(dlg);
+        CoUninitialize();
+        return saved ? 0 : 1;
     }
     if (settings_path.empty() || g_out.empty()) {
         std::fwprintf(stderr,

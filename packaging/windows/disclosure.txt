@@ -31,6 +31,10 @@ That audio is sent unencrypted, and the service is not asked who you are. Run it
 
 There is no bundled recogniser. Until you configure one in Settings, the hotkey will not open your microphone and the tray will say so.
 
+6. It can save dictation recordings if you enable them.
+
+Dictation recordings are off by default. In Advanced settings you can save audio and transcripts, then select a webcam to save its full view during dictation. The camera pauses while you edit. Video stays in the same folder as the audio. The app does not send video to the speech service. To remove the current recording, choose "Do not record this session" in the tray menu.
+
 What it does not do
 -------------------
 
@@ -42,7 +46,8 @@ Where it puts things
 The program:  %LOCALAPPDATA%\Programs\kvit-dictate
 Settings:     %LOCALAPPDATA%\kvit-dictate\settings.json
 Logs:         %LOCALAPPDATA%\kvit-dictate\logs
+Recordings:   %LOCALAPPDATA%\kvit-dictate\corpus (if enabled, unless configured elsewhere)
 
 Both executables go in the first of those. Settings and logs survive an uninstall unless you ask for them to be removed, so reinstalling keeps the address you configured.
 
-Nothing is written outside your own user profile, and the installer never asks for administrator rights.
+The installer never asks for administrator rights.
