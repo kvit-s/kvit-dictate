@@ -18,7 +18,7 @@
     release and no certificate exists yet; a script that quietly produced unsigned output while
     looking like it signed would be worse than one that says so. It says so, at the end.
 
-    The staged payload is **two** executables, one engine folder and documents. No models.json,
+    The staged payload is **two** executables, two folders and documents. No models.json,
     no Python, no CRT redistributable installer — both executables are /MT (CMakeLists.txt), and
     the engine folder carries the few Visual C++ runtime DLLs its third-party DLLs import.
     models.json is NOT staged: release-plan.md §2.2 makes it a bench file, and shipping it would
@@ -31,6 +31,9 @@
         nemotron\          onnxruntime-genai and onnxruntime from Microsoft's NuGet packages,
                            pinned, with their licences and the Visual C++ runtime DLLs. About
                            33 MB. The 728 MB model is downloaded by Settings, not shipped.
+        lips\              the lip reading worker: Python source and the parts of Hush it uses,
+                           about 0.2 MB. Python itself, the packages and the model are downloaded
+                           by Settings, not shipped.
 
     ── The spawn check changed, and it is worth reading before "fixing" it ────────────────────
 
@@ -239,11 +242,25 @@ foreach ($dll in @('msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_atomic_wait.dll',
 }
 Write-Host "[release] engine staged in nemotron\ with the Visual C++ runtime from $crt"
 
+# ─── Lip reading (src/lip_setup.h) ──────────────────────────────────────────────────────────
+#
+# Only source files. Everything large is downloaded by the app when the user asks for it, and the
+# lip reading model must never be in here (docs/lip-reading.md says why).
+$lipsSource = Join-Path $buildDir 'bin\Release\lips'
+$lipsDir = Join-Path $stageDir 'lips'
+Copy-Item -Recurse $lipsSource $lipsDir
+foreach ($f in @('worker.py', 'reading.py', 'session.py', 'takes.py', 'metrics.py', 'sentences.txt', 'LICENSE', 'hush\flare.py')) {
+    if (-not (Test-Path (Join-Path $lipsDir $f))) { throw "lips\$f is missing from the stage directory" }
+}
+$unexpected = @(Get-ChildItem -Recurse -File $lipsDir | Where-Object { $_.Extension -notin @('.py', '.txt', '.npy', '') -or $_.Length -gt 200KB })
+if ($unexpected.Count -gt 0) { throw "unexpected files in lips\: $($unexpected.Name -join ', ')" }
+Write-Host "[release] lip reading worker staged in lips\"
+
 # The whole payload, and the list is short on purpose (release-plan.md §3.2).
-foreach ($f in @('LICENSE', 'LICENSE-APACHE', 'README.md')) {
+foreach ($f in @('LICENSE', 'LICENSE-APACHE', 'README.md', 'THIRD-PARTY-NOTICES.md')) {
     Copy-Item (Join-Path $repo $f) $stageDir
 }
-foreach ($f in @('setup.md', 'protocol.md', 'supported-targets.md', 'webcam-dictation.md')) {
+foreach ($f in @('setup.md', 'protocol.md', 'supported-targets.md', 'webcam-dictation.md', 'lip-reading.md')) {
     $src = Join-Path $repo "docs\$f"
     if (Test-Path $src) { Copy-Item $src (Join-Path $stageDir 'docs') }
 }

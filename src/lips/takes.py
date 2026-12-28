@@ -1,0 +1,211 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+"""From camera frames to sentences: find where the lips start and stop, and cut the crops the model reads.
+
+The model reads a finished clip, so nothing here is a live guess. What can be done early is done
+early: crops are cut while the person is still speaking, and the first half of the model runs on
+them (reading.py), so that less is left to do once the lips stop.
+
+Every number computed early equals the one a single pass over the finished clip gives. That is what
+`LOOK` is for: a crop is smoothed over 6 pictures on each side, so it is cut only once those exist.
+"""
+from bisect import bisect_right
+from collections import deque
+
+import cv2
+import numpy as np
+
+from hush.flare import face_crops
+from hush.roi import crop_mouth, interpolate, resample_to_25fps, smoothed_landmarks
+from hush.segmenter import MouthActivity
+
+LOOK = 6                # pictures of smoothing on each side of a crop (hush/roi.py, hush/flare.py)
+BEFORE = 0.40           # seconds kept from before the lips were seen to move
+AFTER = 0.30            # seconds kept after the last movement
+EARLY = 0.45            # lips still for this long: start reading, in case the sentence is over
+LONGEST = 15.0          # the model learned from clips up to about this long
+CUT_FROM = 12.0         # a sentence that reaches LONGEST is cut at the stillest moment after this
+SHORTEST = 0.5
+FACE_SHARE = 0.70       # below this share of pictures with a face, a sentence is not read
+
+
+def quality(gray, marks):
+    """(width of the mouth in pixels, contrast around it from 0 to 255), or zeros without a face."""
+    if marks is None:
+        return 0, 0
+    a, b = marks[48], marks[54]
+    width = np.linalg.norm(a - b)
+    x, y = (a + b) / 2
+    patch = gray[max(0, int(y - .45 * width)):max(0, int(y + .45 * width)),
+                 max(0, int(x - .65 * width)):max(0, int(x + .65 * width))]
+    if not patch.size:
+        return 0, 0
+    low, high = np.percentile(patch, [10, 90])
+    return round(float(width)), round(float(high - low))
+
+
+class Crops:
+    """The mouth and face crops of one sentence, 25 a second, cut as its frames arrive."""
+
+    def __init__(self):
+        self.times, self.grays, self.marks = [], [], []
+        self.lips, self.faces = [], []
+        self._freed = 0
+
+    def add(self, t, gray, marks):
+        self.times.append(t)
+        self.grays.append(gray)
+        self.marks.append(marks)
+
+    def _cut(self, until, final):
+        """New crops from the first one not cut yet, for frames up to the time `until`."""
+        nothing = [], [], self._freed
+        n = bisect_right(self.times, until)
+        if n < 2:
+            return nothing
+        index = resample_to_25fps(self.times[:n])
+        marks = [self.marks[i] for i in index]
+        seen = [i for i, m in enumerate(marks) if m is not None]
+        if not seen:
+            return nothing
+        total, done = len(index), len(self.lips)
+        # A gap in tracking is filled from both of its sides, so it waits for the far side.
+        upto = total if final else min(total, seen[-1] + 1) - LOOK
+        if upto <= done:
+            return nothing
+        marks = np.stack(interpolate(marks))
+        lips = [crop_mouth(self.grays[index[i]], smoothed_landmarks(marks, i, 2 * LOOK, total))
+                for i in range(done, upto)]
+        a, b = max(0, done - LOOK), min(total, upto + LOOK)
+        # The neighbours only lend their landmarks. Their pictures may be gone, so a blank stands in.
+        blank = np.zeros((8, 8), np.uint8)
+        pictures = [self.grays[index[i]] if done <= i < upto else blank for i in range(a, b)]
+        faces = face_crops(pictures, list(marks[a:b]))[done - a:upto - a]
+        return lips, list(faces), int(index[upto]) if upto < total else n
+
+    def advance(self, until):
+        """Cut what can no longer change, given that the sentence lasts at least to `until`."""
+        lips, faces, needed_from = self._cut(until, False)
+        if not lips:
+            return False
+        self.lips += lips
+        self.faces += faces
+        for i in range(self._freed, needed_from):
+            self.grays[i] = None
+        self._freed = max(self._freed, needed_from)
+        return True
+
+    def whole(self, until):
+        """All crops as if the sentence ended at `until`. Changes nothing, so it can be asked early."""
+        lips, faces, _ = self._cut(until, True)
+        if not self.lips and not lips:
+            return None
+        return np.stack(self.lips + lips), np.stack(self.faces + faces)
+
+    def stats(self, until):
+        n = bisect_right(self.times, until)
+        if n < 2:
+            return dict(seconds=0.0, fps=0.0, tracked=0.0, gap=0.0)
+        times = np.array(self.times[:n])
+        gaps = np.diff(times)
+        return dict(seconds=float(times[-1] - times[0]), fps=float(len(gaps) / gaps.sum()),
+                    tracked=sum(m is not None for m in self.marks[:n]) / n, gap=float(gaps.max()))
+
+
+class Sentence:
+    """One sentence on its way through. The camera thread fills it, the model thread reads it."""
+
+    def __init__(self, number):
+        self.number = number
+        self.crops = Crops()
+        self.snapshot = None    # (until, lips, faces) while the lips are still; final once `over`
+        self.over = False
+
+
+class Splitter:
+    """Watches the lips and hands out sentences. `say(kind, sentence, reason)` is told about each:
+    started, cropped (there is more to read), ended, dropped."""
+
+    def __init__(self, pause, say):
+        self.say = say
+        self.watch = MouthActivity(stop_after_s=pause, min_len_s=SHORTEST)
+        self.recent = deque()
+        self.current, self.count = None, 0
+        self.moves = deque(maxlen=240)      # (movement, time) of the last pictures
+
+    def _open(self, frames):
+        self.count += 1
+        self.current = Sentence(self.count)
+        for f in frames:
+            self.current.crops.add(*f)
+        self.say("started", self.current, "")
+
+    def _drop(self, reason):
+        s, self.current = self.current, None
+        self.say("dropped", s, reason)
+
+    def _close(self, until):
+        s = self.current
+        if s.crops.stats(until)["tracked"] < FACE_SHARE:
+            return self._drop("face")
+        if s.snapshot is None or s.snapshot[0] != until:
+            crops = s.crops.whole(until)
+            if crops is None:
+                return self._drop("face")
+            s.snapshot = (until, *crops)
+        self.current = None
+        s.crops.grays.clear()
+        s.over = True
+        self.say("ended", s, "")
+
+    def frame(self, t, gray, marks):
+        if marks is None:
+            self.watch.prev = None      # or a face that comes back elsewhere would count as a movement
+        event = self.watch.update(marks, t)
+        self.moves.append((float(np.mean(self.watch.hist)), t))
+        self.recent.append((t, gray, marks))
+        while self.recent[0][0] < t - BEFORE:
+            self.recent.popleft()
+        if event == "start":
+            return self._open(self.recent)
+        s = self.current
+        if s is None:
+            return
+        s.crops.add(t, gray, marks)
+        first, end = s.crops.times[0], self.watch.t_last_active + AFTER
+        if event == "stop":
+            return self._close(end)
+        if event == "discard":
+            return self._drop("short")
+        if t - first >= LONGEST:
+            return self._split(t)
+        # Nothing after CUT_FROM is final until it is known where a long sentence will be cut.
+        if len(s.crops.times) % 4 == 0 and s.crops.advance(min(t, end, first + CUT_FROM)):
+            self.say("cropped", s, "")
+        if s.snapshot is not None and s.snapshot[0] != end:
+            s.snapshot = None                   # the lips moved on
+        elif s.snapshot is None and t - self.watch.t_last_active >= EARLY:
+            crops = s.crops.whole(end)
+            if crops is not None:
+                s.snapshot = (end, *crops)
+                self.say("cropped", s, "")
+
+    def _split(self, t):
+        """Too long for the model: cut where the lips moved least, and go on in a new sentence."""
+        c = self.current.crops
+        choices = [m for m in self.moves if c.times[0] + CUT_FROM < m[1] < t - SHORTEST]
+        cut = min(choices)[1] if choices else t
+        rest = [f for f in zip(c.times, c.grays, c.marks) if f[0] > cut]
+        self._close(cut)
+        self._open(rest)
+        self.watch.t_start = cut
+
+    def finish(self, t):
+        """The person is done: what they are in the middle of saying is a sentence as it stands."""
+        if self.current is None:
+            return
+        self.watch.active = False
+        if self.watch.t_last_active - self.watch.t_start < SHORTEST:
+            return self._drop("short")
+        self._close(min(t, self.watch.t_last_active + AFTER))

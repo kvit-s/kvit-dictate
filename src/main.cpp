@@ -54,6 +54,8 @@
 #include "model_download.h"
 #include "injector.h"
 #include "ipc_client.h"
+#include "lip_reader.h"
+#include "lip_setup.h"
 #include "listening_note.h"
 #include "speech_habits.h"
 #include "translator.h"
@@ -115,6 +117,10 @@ constexpr UINT kMsgNormalized  = WM_APP + 7;
 constexpr UINT kMsgPillAction  = WM_APP + 8;
 // The update threads (updater.h): something is in the UpdateMailbox.
 constexpr UINT kMsgUpdate      = WM_APP + 9;
+// Lip reading (lip_reader.h): the helper connected (wParam 0, the ConnState in lParam) or is gone
+// (wParam 1). Not kMsgIpcState, because one of those can still arrive after a switch to the other
+// input and must not be taken for news about this one.
+constexpr UINT kMsgLips        = WM_APP + 10;
 
 // The daily update check: the first one a couple of minutes after start, so it never competes
 // with the model loading or with the first dictation, then once a day for as long as it runs.
@@ -172,6 +178,14 @@ void CALLBACK heartbeat_timer_proc(HWND, UINT, UINT_PTR, DWORD) { kd::note_ui_al
 // because a real model's flush is not instant, finite because a child that never answers must not
 // strand the session forever.
 constexpr uint64_t kFinalizeGraceMs = 5000;
+
+// The same for lip reading, which may have two sentences left to read at up to 3.5 s each on a
+// fast PC. And for a press that waits for its model: 5.4 s on that PC, longer when the files come
+// from a slow disk.
+constexpr uint64_t kLipFinalizeGraceMs = 30000;
+constexpr uint64_t kLipActivationWaitMs = 90000;
+// Without "Keep the model loaded", its 2.2 GB of memory are given back after this long.
+constexpr uint64_t kLipUnloadMs = 600000;
 
 // How long a scrolled-back pill stays where the wheel left it before following the newest words
 // again. Long enough to read the paragraph the user scrolled to, short enough that a notch they
@@ -266,8 +280,11 @@ constexpr UINT kMenuHistory = 107;
 // offered where the history is. 108 is kMenuCheckUpdates.
 constexpr UINT kMenuSpeechHabits = 109;
 constexpr UINT kMenuRecordings = 110;
-constexpr UINT kMenuCopyPending = 111;
-constexpr UINT kMenuClearText = 112;
+constexpr UINT kMenuInputVoice = 111;
+constexpr UINT kMenuInputLips = 112;
+// 113 and 114 are kCommandPauseLips and kCommandMicrophoneCheck (settings.h).
+constexpr UINT kMenuCopyPending = 115;
+constexpr UINT kMenuClearText = 116;
 // "Check for updates…", or "Install kvit-dictate X…" once a check found X. The settings dialog's
 // button posts the same id, which is why it lives in settings.h.
 constexpr UINT kMenuCheckUpdates = kd::kCommandCheckForUpdates;
@@ -315,8 +332,10 @@ struct HookNote {
         ForeignKey,      // §4.4's Ignore class: name the key in the pill and do nothing
         PillPointer,     // the mouse inside the pill (§5.2)
         DismissReview,   // any real input while the post-submission pill is up (overlay.h)
+        OtherHotkey,     // the hotkey of the input that is not in use, during a dictation
     };
     Kind kind = Kind::Activate;
+    kd::InputKind input = kd::InputKind::Voice;  // Activate only
     kd::StopInputReason reason = kd::StopInputReason::Keystroke;
     int32_t x = 0;
     int32_t y = 0;
@@ -382,7 +401,10 @@ public:
     int run();
 
     // ── IHotkeyListener (hook thread — post only, never touch state) ────────────────────────
-    void on_activate() override { post_hook(HookNote{HookNote::Kind::Activate}); }
+    void on_activate(kd::InputKind kind) override {
+        post_hook(HookNote{HookNote::Kind::Activate, kind});
+    }
+    void on_other_hotkey() override { post_hook(HookNote{HookNote::Kind::OtherHotkey}); }
     void on_finalize() override { post_hook(HookNote{HookNote::Kind::Finalize}); }
     void on_cancel() override { post_hook(HookNote{HookNote::Kind::Cancel}); }
     void on_commit() override { post_hook(HookNote{HookNote::Kind::Commit}); }
@@ -452,9 +474,13 @@ private:
     bool submit_before_frame();
     void apply_overlay_mode();
 
-    void begin_dictation();
-    void try_begin_dictation();
+    void begin_dictation(kd::InputKind kind);
+    // False when no dictation came of the press and none will: the keyboard is let go again.
+    bool try_dictation(kd::InputKind kind);
+    // The press that is held until a model is loaded, or not any more.
+    void hold_press(uint64_t wait_ms);
     void cancel_pending_activation();
+    void drop_press(const char* why);  // the same, and the pill goes too
     void end_dictation(kd::LocalEvent why);
     void finish_dictation(const char* why);
     // Holds the display awake for as long as a session is running. See the definition for why a
@@ -543,6 +569,82 @@ private:
 #endif
     bool connect_server();
     bool start_engine();
+
+    // ── The two inputs ──────────────────────────────────────────────────────────────────────
+    //
+    // Voice and lip reading have a hotkey each, and both engines can be loaded at once, so either
+    // key starts at once. What each engine has of its own is here. Everything else in this class,
+    // the pill, the target and the text among it, belongs to the one dictation there can be.
+    struct Engine {
+        std::unique_ptr<kd::SessionMachine> session;
+        std::string model;    // once it is loaded
+        std::wstring reason;  // what the tray says instead of the state's stock text, if anything
+        kd::OverlayState state = kd::OverlayState::Idle;
+        std::deque<kd::proto::Message> queue;  // under ipc_mutex_
+    };
+    Engine engines_[kd::kInputKinds];
+    // The input in use. Lip reading from its press until its dictation, or the notice about it, is
+    // over. Voice for the rest of the time, which is what the tray then shows.
+    kd::InputKind input_ = kd::InputKind::Voice;
+    // Set while news from one engine is dealt with, whichever input is in use: a voice connection
+    // may come back during a lip reading dictation.
+    std::optional<kd::InputKind> about_;
+    class About {
+    public:
+        About(App& app, std::optional<kd::InputKind> kind)
+            : app_(app), before_(std::exchange(app.about_, kind)) {}
+        ~About() { app_.about_ = before_; }
+        About(const About&) = delete;
+        About& operator=(const About&) = delete;
+
+    private:
+        App& app_;
+        std::optional<kd::InputKind> before_;
+    };
+    [[nodiscard]] kd::InputKind kind() const noexcept { return about_.value_or(input_); }
+    [[nodiscard]] Engine& engine() noexcept { return engines_[static_cast<size_t>(kind())]; }
+    [[nodiscard]] bool lips() const noexcept { return kind() == kd::InputKind::Lips; }
+    // False for news about the engine that is not in use. It must not touch the dictation.
+    [[nodiscard]] bool in_use() const noexcept { return kind() == input_; }
+    void use(kd::InputKind kind);
+    void show_no_server_state();
+    void show_other_hotkey_hint();
+    kd::Status install_hotkeys();
+
+    // ── Lip reading (lip_reader.h) ──────────────────────────────────────────────────────────
+    //
+    // Downloaded, and with a webcam chosen. Until then its hotkey is not taken from Windows.
+    [[nodiscard]] bool lips_ready() const;
+    [[nodiscard]] kd::HotkeySpec lips_hotkey() const;
+    bool start_lips();
+    void stop_lips(const char* why, const wchar_t* reason = L"");
+    // After the settings, the files or the camera may have changed: stop it, start it, or both.
+    void sync_lips();
+    void on_lips_lost();
+    void pause_lips();  // until Settings closes: it is about to use the camera or the files
+    // What the pill says about the camera, once per tick. publish_listening_state() for voice.
+    void publish_lip_state();
+    // Enter, or the end of a hold, while a sentence is not read yet. The camera closes and the
+    // text is shown first, so that nothing is typed that the person has not seen. False when there
+    // is nothing to wait for and the session can end.
+    bool show_unread_first();
+    std::unique_ptr<kd::lips::LipReader> lips_;
+    bool lips_paused_ = false;
+    bool settings_lips_page_ = false;      // open Settings on the Lip reading page
+    // What it was started with, and when it was last used.
+    std::filesystem::path lips_personal_;  // the fine-tuned model, or empty
+    std::string lips_camera_id_;
+    uint32_t lips_pause_ms_ = 0;
+    uint64_t lips_used_ms_ = 0;
+    std::string lips_problem_;      // why it is not running, in words for the person
+    std::string lips_lost_;         // the same, written by the helper's thread under ipc_mutex_
+    bool review_first_ = false;     // show_unread_first() is holding the session
+    uint64_t lips_moving_ms_ = 0;   // when the session was last told that somebody is speaking
+    kd::webcam::State lips_camera_ = kd::webcam::State::Off;  // as last logged
+
+    // The device of the chosen input: the microphone, or the camera.
+    kd::Status open_input();
+    void close_input();
     [[nodiscard]] bool has_local_sidecar_option() const {
         if (settings_.server.mode == kd::ServerMode::ThisPc)
             return kd::verify_model_dir(kd::nemotron_en_catalog_model(),
@@ -634,7 +736,6 @@ private:
     kd::ModelManifest manifest_;
     kd::SteadyClock clock_;
 
-    std::unique_ptr<kd::SessionMachine> session_;
     std::unique_ptr<kd::CommitEngine> commit_;
     std::unique_ptr<kd::Injector> injector_;
     std::unique_ptr<kd::IpcClient> ipc_;
@@ -717,7 +818,6 @@ private:
     // persistent nor about the text.
     uint64_t hint_expires_ms_ = 0;
 
-    kd::OverlayState tray_state_ = kd::OverlayState::Idle;
     // The icon currently in the notification area, and the taskbar scheme it was drawn for.
     // Owned here: tray_icon.h's icons are ours to destroy, and the old one is only released
     // *after* the shell has been handed its replacement.
@@ -727,8 +827,7 @@ private:
     // What apply_overlay_mode() last pushed to the overlay, so the transition is logged
     // once rather than on every tick that carries an anchor.
     kd::OverlayMode overlay_mode_applied_ = kd::OverlayMode::Hidden;
-    std::string loaded_model_;
-    bool audio_running_ = false;
+    bool audio_running_ = false;    // open_input() was called and close_input() was not
     bool display_awake_ = false;    // an ES_DISPLAY_REQUIRED request is outstanding
     unsigned respawn_attempts_ = 0;
 
@@ -738,8 +837,6 @@ private:
     // the machine hosting their server is switched off, so it is a state with its own words
     // rather than a silence.
     bool no_server_ = false;
-    // Non-empty when the tray should say something more specific than its state's stock text.
-    std::wstring tray_reason_;
     // Monotonic ms at which to try connecting again; 0 = not scheduled. Exponential between
     // settings_.server.reconnect_initial_ms and reconnect_max_ms.
     uint64_t reconnect_at_ms_ = 0;
@@ -763,7 +860,6 @@ private:
     uint64_t activation_deadline_ms_ = 0;
 
     std::mutex ipc_mutex_;
-    std::deque<kd::proto::Message> ipc_queue_;
     std::mutex audio_mutex_;
     std::vector<int16_t> audio_queue_;
 
@@ -913,7 +1009,7 @@ void App::on_discontinuity(uint32_t gap_ms, const char* reason) {
     // plan.md §1.6 and docs §6.1: a WASAPI glitch is reported, never papered over. Padding or
     // splicing hands the decoder a lie it cannot detect.
     KD_LOG_WARN("audio discontinuity: %u ms (%s)", gap_ms, reason != nullptr ? reason : "?");
-    if (session_ != nullptr && hwnd_ != nullptr) {
+    if (engine().session != nullptr && hwnd_ != nullptr) {
         PostMessageW(hwnd_, kMsgHotkeyQueue, 0, 0);  // wake the loop; the tick applies the event
     }
 }
@@ -1010,10 +1106,11 @@ bool App::startup() {
                             instance_, this);
     if (hwnd_ == nullptr) return false;
 
-    session_ = std::make_unique<kd::SessionMachine>(clock_, settings_.session);
-    commit_ = std::make_unique<kd::CommitEngine>(clock_, settings_.stability);
+    for (Engine& e : engines_) e.session = std::make_unique<kd::SessionMachine>(clock_, settings_.session);
+    commit_ = std::make_unique<kd::CommitEngine>(clock_, settings_.stability_in_effect(input_));
     injector_ = std::make_unique<kd::Injector>(settings_.inject);
     ipc_ = std::make_unique<kd::IpcClient>();
+    lips_ = std::make_unique<kd::lips::LipReader>(clock_);
     capture_ = std::make_unique<kd::audio::AudioCapture>();
     hotkey_ = std::make_unique<kd::HotkeyManager>();
 
@@ -1052,12 +1149,6 @@ bool App::startup() {
     // character stops the session that produced it.
     hotkey_->set_injection_mark(kd::injection_mark().extra_info);
 
-    // docs/editing.md §12/§16. Before start(), so the very first chord is classified against the
-    // user's configuration rather than against EditingConfig's defaults — and unconditionally,
-    // because Settings::normalise() has already forced `enabled` off for any cadence but
-    // end-of-session and this is the one place that answer is consumed.
-    hotkey_->set_editing(settings_.editing);
-
     // Said out loud at startup, because the way this feature disappears is silent.
     // docs/editing.md §16: `editing.enabled` defaults to true and Cadence::Immediate is still the
     // default in commit_engine.h, so a user who has changed nothing has a compose buffer that
@@ -1065,13 +1156,12 @@ bool App::startup() {
     // `min_confidence` and `is_usable()` verbatim, and one line in the log is the difference
     // between "the pill will not let me edit" and an hour of looking for the bug.
     KD_LOG_INFO("compose buffer: %s (cadence=%s, mouse=%d, on_foreign_key=%s)",
-                settings_.editing.enabled ? "ENABLED" : "off - it needs cadence=end-of-session",
+                settings_.editing_in_effect(kd::InputKind::Voice).enabled ? "ENABLED"
+                                                      : "off - it needs cadence=end-of-session",
                 kd::to_string(settings_.stability.cadence), settings_.editing.mouse ? 1 : 0,
                 kd::to_string(settings_.editing.on_foreign_key));
 
-    if (const kd::Status st = hotkey_->start(settings_.hotkey,
-                                             reinterpret_cast<uintptr_t>(hwnd_), this);
-        !st.ok()) {
+    if (const kd::Status st = install_hotkeys(); !st.ok()) {
         MessageBoxW(hwnd_,
                     L"The global hotkey could not be installed. Another program may already own "
                     L"it, or a security product may be blocking low-level keyboard hooks.",
@@ -1133,7 +1223,7 @@ bool App::startup() {
     //
     // Posted rather than called: `create_window()` has not returned, so the tray icon and the
     // message loop are not yet in a state to own a modal dialog.
-    if (!has_local_sidecar_option()) {
+    if (!lips_ready() && !has_local_sidecar_option()) {
         PostMessageW(hwnd_, kMsgShowSettings, 0, 0);
     }
 
@@ -1146,6 +1236,7 @@ bool App::startup() {
     }
 
     start_engine();
+    sync_lips();
     return true;
 }
 
@@ -1161,9 +1252,7 @@ bool App::start_engine() {
     if (!manifest_.models.empty()) return spawn_sidecar();
 #endif
 
-    no_server_ = true;
-    tray_reason_ = L"Open Settings to download the English model or choose a speech service.";
-    set_tray_state(kd::OverlayState::Error);
+    show_no_server_state();
     KD_LOG_INFO("speech setup is incomplete");
     return false;
 }
@@ -1212,12 +1301,12 @@ kd::Result<std::wstring> App::resolve_server_url() {
 
 bool App::connect_server() {
     no_server_ = false;
-    tray_reason_.clear();
+    engine().reason.clear();
 
     const kd::Result<std::wstring> url = resolve_server_url();
     if (!url) {
         KD_LOG_ERROR("could not start the translator: %s", url.status().message().c_str());
-        tray_reason_ = L"kvit-dictate — " + widen(url.status().message());
+        engine().reason = L"kvit-dictate — " + widen(url.status().message());
         set_tray_state(kd::OverlayState::Error);
         update_tray();
         return false;
@@ -1238,7 +1327,7 @@ bool App::connect_server() {
     cb.on_message = [this](const kd::proto::Message& m) {
         {
             std::lock_guard<std::mutex> lock(ipc_mutex_);
-            ipc_queue_.push_back(m);
+            engines_[static_cast<size_t>(kd::InputKind::Voice)].queue.push_back(m);
         }
         PostMessageW(hwnd_, kMsgIpcQueue, 0, 0);
     };
@@ -1257,7 +1346,7 @@ bool App::connect_server() {
     };
 
     set_tray_state(kd::OverlayState::ModelLoading);
-    tray_reason_ = settings_.server.mode == kd::ServerMode::ThisPc
+    engine().reason = settings_.server.mode == kd::ServerMode::ThisPc
                        ? std::wstring(L"kvit-dictate — loading the speech model on this PC")
                        : L"kvit-dictate — connecting to " + widen(settings_.server.url);
     // Deliberately the *user's* address rather than `ep.url`: in Local mode `ep.url` is a
@@ -1268,12 +1357,288 @@ bool App::connect_server() {
         KD_LOG_ERROR("could not connect to %s: %s", server_label().c_str(),
                      st.message().c_str());
         no_server_ = st.code() == kd::StatusCode::InvalidArgument;
-        tray_reason_ = L"kvit-dictate — " + widen(st.message());
+        engine().reason = L"kvit-dictate — " + widen(st.message());
         set_tray_state(kd::OverlayState::Error);
         update_tray();
         return false;
     }
     return true;
+}
+
+// ─── The two inputs ─────────────────────────────────────────────────────────────────────────
+
+void App::show_no_server_state() {
+    const About about(*this, kd::InputKind::Voice);
+    no_server_ = true;
+    // Lip reading alone is a complete setup, so then nothing is wrong.
+    const bool fine = lips_ready();
+    engine().reason =
+        fine ? L"kvit-dictate — ready for lip reading; voice is not set up"
+             : L"Open Settings to download the English model or choose a speech service.";
+    set_tray_state(fine ? kd::OverlayState::Idle : kd::OverlayState::Error);
+    if (in_use()) update_tray();
+}
+
+void App::use(kd::InputKind kind) {
+    if (input_ == kd::InputKind::Lips) lips_used_ms_ = clock_.now_ms();
+    if (input_ == kind) return;
+    input_ = kind;
+    if (overlay_ != nullptr) overlay_->set_status({});
+    update_tray();
+}
+
+void App::show_other_hotkey_hint() {
+    if (overlay_ == nullptr || !target_.has_value() || finalizing_) return;
+    const kd::InputKind other = lips() ? kd::InputKind::Voice : kd::InputKind::Lips;
+    overlay_->set_hint((composing() ? "Press Enter or Esc first, then " : "Finish this dictation first, then ") +
+                       settings_.hotkey_of(other).to_display_string());
+    hint_expires_ms_ = clock_.now_ms() + kHintMs;
+}
+
+kd::Status App::install_hotkeys() {
+    hotkey_->stop();
+    // docs/editing.md §12/§16. Before start(), so the very first chord is classified against the
+    // user's configuration rather than against EditingConfig's defaults — and unconditionally,
+    // because Settings::normalise() has already forced `enabled` off for any cadence but
+    // end-of-session and this is the one place that answer is consumed.
+    for (const auto kind : {kd::InputKind::Voice, kd::InputKind::Lips}) {
+        hotkey_->set_editing(settings_.editing_in_effect(kind), kind);
+    }
+    hotkey_->set_hotkey(lips_hotkey(), kd::InputKind::Lips);
+    return hotkey_->start(settings_.hotkey, reinterpret_cast<uintptr_t>(hwnd_), this);
+}
+
+// ─── Lip reading ────────────────────────────────────────────────────────────────────────────
+
+bool App::lips_ready() const {
+    return !settings_.lips.camera_id.empty() && kd::lips::installed(kd::lips::default_root());
+}
+
+kd::HotkeySpec App::lips_hotkey() const {
+    kd::HotkeySpec k = settings_.lips.hotkey;
+    if (!lips_ready()) k.vk = 0;
+    return k;
+}
+
+void App::sync_lips() {
+    const About about(*this, kd::InputKind::Lips);
+    if (lips_paused_ || quitting_) return;
+    const bool ready = lips_ready();
+    const std::filesystem::path personal =
+        settings_.lips.use_personal ? kd::lips::newest_personal(kd::lips::default_root())
+                                    : std::filesystem::path();
+    if (lips_->running() && (!ready || personal != lips_personal_ ||
+                             settings_.lips.camera_id != lips_camera_id_ ||
+                             settings_.lip_pause_ms() != lips_pause_ms_)) {
+        stop_lips("the lip reading settings changed");
+    }
+    if (hotkey_ != nullptr && hotkey_->is_running()) hotkey_->set_hotkey(lips_hotkey(), kd::InputKind::Lips);
+    if (ready && settings_.lips.keep_loaded && !lips_->running()) {
+        start_lips();
+    } else if (!lips_->running()) {
+        lips_problem_.clear();
+        engine().reason.clear();
+        set_tray_state(kd::OverlayState::Idle);
+    }
+}
+
+bool App::start_lips() {
+    lips_problem_.clear();
+
+    kd::lips::LipReader::Config cfg;
+    cfg.root = kd::lips::default_root();
+    cfg.scripts = kd::lips::scripts_dir();
+    if (settings_.lips.use_personal) cfg.personal = kd::lips::newest_personal(cfg.root);
+    cfg.camera_id = settings_.lips.camera_id;
+    cfg.pause_ms = settings_.lip_pause_ms();
+
+    kd::lips::LipReader::Callbacks cb;  // on other threads: enqueue and wake
+    cb.on_message = [this](const kd::proto::Message& m) {
+        {
+            std::lock_guard<std::mutex> lock(ipc_mutex_);
+            engines_[static_cast<size_t>(kd::InputKind::Lips)].queue.push_back(m);
+        }
+        PostMessageW(hwnd_, kMsgIpcQueue, 0, 0);
+    };
+    cb.on_state = [this](kd::proto::ConnState state) {
+        PostMessageW(hwnd_, kMsgLips, 0, static_cast<LPARAM>(state));
+    };
+    cb.on_lost = [this](const std::string& why) {
+        {
+            std::lock_guard<std::mutex> lock(ipc_mutex_);
+            lips_lost_ = why;
+        }
+        PostMessageW(hwnd_, kMsgLips, 1, 0);
+    };
+    lips_personal_ = cfg.personal;
+    lips_camera_id_ = cfg.camera_id;
+    lips_pause_ms_ = cfg.pause_ms;
+    lips_used_ms_ = clock_.now_ms();
+    const kd::Status st =
+        kd::lips::installed(cfg.root) && cfg.camera_id.empty()
+            ? kd::Status{kd::StatusCode::NotFound, "Choose a webcam for lip reading in Settings."}
+            : lips_->start(std::move(cfg), std::move(cb));
+    if (!st.ok()) {
+        KD_LOG_WARN("lip reading did not start: %s", st.to_string().c_str());
+        lips_problem_ = st.message();
+        engine().reason = L"kvit-dictate — " + widen(lips_problem_);
+        set_tray_state(kd::OverlayState::Error);
+        update_tray();
+        return false;
+    }
+    engine().reason = L"kvit-dictate — loading the lip reading model";
+    set_tray_state(kd::OverlayState::ModelLoading);
+    update_tray();
+    return true;
+}
+
+void App::on_lips_lost() {
+    // The last words of a helper that was stopped or replaced since are not about this one.
+    if (quitting_ || lips_paused_ || lips_->running()) return;
+    std::string why;
+    {
+        std::lock_guard<std::mutex> lock(ipc_mutex_);
+        why = lips_lost_;
+    }
+    const bool wanted = in_use();
+    // What was read and corrected before this goes where Enter would have sent it.
+    const bool dictating = wanted && target_.has_value();
+    stop_lips("lip reading stopped", (L"kvit-dictate — " + widen(why)).c_str());
+    // Then the pill may already say that the text was not inserted, and where to get it.
+    const bool said = dictating && notice_expires_ms_ != 0;
+    lips_problem_ = why;
+    set_tray_state(kd::OverlayState::Error);
+    // Not started again by itself: the usual cause is memory, and it would be the same again. The
+    // next press of the hotkey starts it. When nobody is using it, the tray menu is where it says so.
+    if (wanted && !said) show_notice(lips_problem_);
+}
+
+void App::stop_lips(const char* why, const wchar_t* reason) {
+    const About about(*this, kd::InputKind::Lips);
+    if (in_use()) {
+        drop_press(why);
+        if (target_.has_value()) finish_dictation(why);
+    }
+    lips_->stop();
+    {
+        std::lock_guard<std::mutex> lock(ipc_mutex_);
+        engine().queue.clear();
+    }
+    engine().model.clear();
+    apply(engine().session->on_transport(kd::TransportEvent::BrokenPipe));
+    engine().reason = reason;
+    set_tray_state(kd::OverlayState::Idle);
+    if (in_use()) update_tray();
+    KD_LOG_INFO("the lip reading model is not loaded: %s", why);
+}
+
+void App::pause_lips() {
+    lips_paused_ = true;
+    stop_lips("Settings needs the camera or the lip reading files",
+              L"kvit-dictate \x2014 lip reading waits until Settings is closed");
+}
+
+kd::Status App::open_input() {
+    if (lips()) {
+        lips_->watch();
+        lips_moving_ms_ = 0;
+    } else {
+        kd::audio::CaptureConfig cfg;
+        cfg.device_id = settings_.audio_device_id;
+        if (const kd::Status st = capture_->start(cfg, this); !st.ok()) return st;
+    }
+    audio_running_ = true;
+    return kd::Status::success();
+}
+
+void App::close_input() {
+    if (!audio_running_) return;
+    if (lips()) {
+        lips_->rest();
+    } else {
+        capture_->stop();
+    }
+    audio_running_ = false;
+}
+
+bool App::show_unread_first() {
+    if (!lips() || !target_.has_value() || finalizing_ || activation_pending_) return false;
+    if (lips_->snapshot().unread == 0) return false;
+    if (!editing_) {
+        KD_LOG_INFO("a sentence is not read yet; the camera closes and its text is shown first");
+        begin_editing();
+        review_first_ = true;
+    } else if (overlay_ != nullptr) {
+        overlay_->set_hint("Still reading the last sentence");
+        hint_expires_ms_ = clock_.now_ms() + kHintMs;
+    }
+    return true;
+}
+
+void App::publish_lip_state() {
+    if (overlay_ == nullptr) return;
+    if (!target_.has_value()) {
+        overlay_->set_status({});
+        return;
+    }
+    const kd::lips::LipReader::Snapshot now = lips_->snapshot();
+    if (now.camera != lips_camera_) {
+        lips_camera_ = now.camera;
+        if (now.camera == kd::webcam::State::Recording) KD_LOG_INFO("the camera is on");
+        if (now.camera == kd::webcam::State::Off) KD_LOG_INFO("the camera is off");
+    }
+
+    constexpr const char* kCamera = "\xF0\x9F\x93\xB7 ";  // U+1F4F7
+    if (finalizing_) {
+        overlay_->set_status(now.unread > 0 ? "Reading your lips\xE2\x80\xA6" : "");
+        return;
+    }
+    if (editing_ || !audio_running_) {
+        overlay_->set_status(now.unread > 0 ? "Camera off \xE2\x80\x94 reading the last sentence\xE2\x80\xA6"
+                             : review_first_ ? "Camera off \xE2\x80\x94 check the text, then press Enter"
+                                             : "Editing \xE2\x80\x94 camera off");
+        return;
+    }
+    if (now.camera == kd::webcam::State::Failed) {
+        KD_LOG_WARN("the camera did not open, or stopped");
+        lips_problem_ = "The webcam cannot be used. Is another app using it?";
+        if (edit_.empty() && now.unread == 0) {
+            notice_after_session_ = true;
+            end_dictation(kd::LocalEvent::EscPressed);
+        } else {
+            begin_editing();
+            overlay_->set_hint(lips_problem_);
+            hint_expires_ms_ = clock_.now_ms() + kNoticeMs;
+        }
+        return;
+    }
+
+    const kd::lips::Advice advice = kd::lips::advise(now.view);
+    std::string line = kCamera;
+    if (now.camera != kd::webcam::State::Recording) {
+        line += "Opening the camera\xE2\x80\xA6";
+    } else if (advice != kd::lips::Advice::None) {
+        line += kd::lips::advice_text(advice);
+    } else if (now.unread > 0 && !now.view.moving) {
+        line += "Reading\xE2\x80\xA6";
+    } else {
+        line += now.view.moving ? "Watching your lips \xE2\x80\xA2" : "Watching your lips";
+    }
+    overlay_->set_status(line);
+
+    // Moving lips are what a voice is to the session: they keep it open, and they are the
+    // difference between Listening and Speaking.
+    if (now.view.moving && clock_.now_ms() - lips_moving_ms_ >= 1000) {
+        lips_moving_ms_ = clock_.now_ms();
+        apply(engine().session->on_local(kd::LocalEvent::SpeechDetected));
+    }
+    if (engine().state != kd::OverlayState::Listening && engine().state != kd::OverlayState::Speaking) return;
+    const kd::OverlayState want =
+        now.view.moving ? kd::OverlayState::Speaking : kd::OverlayState::Listening;
+    if (engine().state != want) {
+        set_tray_state(want);
+        overlay_->set_state(want);
+    }
 }
 
 // docs/protocol.md §10.3 step 5: reconnect backoff is a Client policy matter, not protocol, but
@@ -1297,7 +1662,7 @@ void App::schedule_reconnect() {
     const std::wstring what = service_problem_.empty()
                                   ? std::wstring(L"the server is not answering")
                                   : widen(kd::service_unreachable_note(settings_.server.url, false));
-    tray_reason_ = L"kvit-dictate — " + what + L"; retrying in " +
+    engine().reason = L"kvit-dictate — " + what + L"; retrying in " +
                    std::to_wstring((reconnect_delay_ms_ + 999) / 1000) + L" s";
     set_tray_state(kd::OverlayState::Error);
     update_tray();
@@ -1365,7 +1730,7 @@ bool App::spawn_sidecar() {
     cb.on_message = [this](const kd::proto::Message& m) {
         {
             std::lock_guard<std::mutex> lock(ipc_mutex_);
-            ipc_queue_.push_back(m);
+            engines_[static_cast<size_t>(kd::InputKind::Voice)].queue.push_back(m);
         }
         PostMessageW(hwnd_, kMsgIpcQueue, 0, 0);
     };
@@ -1425,6 +1790,10 @@ LRESULT CALLBACK App::wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp) {
+    // A dialog's own loop can bring a message here while news from one engine is being dealt with.
+    // Each message starts from the input in use.
+    const About in_use_now(*this, std::nullopt);
+
     // The hook callback is forbidden from calling a listener — arbitrary UI work on the hook
     // thread is how a low-level hook gets slow enough for Windows to remove it — so it posts here
     // instead, and this call is where IHotkeyListener is finally invoked, on this thread
@@ -1456,20 +1825,35 @@ LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
 
         case kMsgIpcQueue:
-            drain_ipc_queue();
+            for (const auto kind : {kd::InputKind::Voice, kd::InputKind::Lips}) {
+                const About about(*this, kind);
+                drain_ipc_queue();
+            }
             return 0;
 
         case kMsgAudioQueue:
             drain_audio_queue();
             return 0;
 
-        case kMsgIpcState:
+        case kMsgLips: {
+            const About about(*this, kd::InputKind::Lips);
+            if (wp == 1) {
+                on_lips_lost();
+            } else if (lips_->running()) {
+                on_conn_state(static_cast<kd::proto::ConnState>(lp));
+            }
+            return 0;
+        }
+
+        case kMsgIpcState: {
+            const About about(*this, kd::InputKind::Voice);
             if (wp == 1 || wp == 2) {
                 on_sidecar_lost();
             } else if (wp == 3) {
                 on_conn_state(static_cast<kd::proto::ConnState>(lp));
             }
             return 0;
+        }
 
         case WM_TIMER:
             if (wp == kUpdateTimer) {
@@ -1499,7 +1883,8 @@ LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp) {
                         cancel_normalize();
                     } else {
                         KD_LOG_WARN("no `stopped` within %llu ms of `stop`; releasing the target",
-                                    static_cast<unsigned long long>(kFinalizeGraceMs));
+                                    static_cast<unsigned long long>(lips() ? kLipFinalizeGraceMs
+                                                                           : kFinalizeGraceMs));
                     }
                     finish_dictation("finalize grace expired");
                 }
@@ -1509,12 +1894,12 @@ LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp) {
                 // elevated target, secure desktop, app policy — is decided against the window
                 // that has focus at this moment. Seconds passed while the model loaded, and
                 // plan.md §1.7 is emphatic that a target is not allowed to drift under a session.
-                if (activation_pending_ && session_ != nullptr &&
-                    session_->state() == kd::proto::ConnState::Idle) {
+                if (activation_pending_ && engine().session != nullptr &&
+                    engine().session->state() == kd::proto::ConnState::Idle) {
                     activation_pending_ = false;
                     activation_deadline_ms_ = 0;
                     KD_LOG_INFO("model ready; starting the activation that was waiting for it");
-                    begin_dictation();
+                    begin_dictation(input_);
                 }
                 if (activation_pending_ && clock_.now_ms() >= activation_deadline_ms_) {
                     // Held long enough. Said out loud with the state it is stuck in, because "I
@@ -1522,8 +1907,9 @@ LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp) {
                     cancel_pending_activation();
                     KD_LOG_WARN("the model did not become ready within %llu ms of the hotkey "
                                 "press (connection is %s); the activation was dropped",
-                                static_cast<unsigned long long>(kActivationWaitMs),
-                                session_ != nullptr ? kd::proto::to_string(session_->state())
+                                static_cast<unsigned long long>(lips() ? kLipActivationWaitMs
+                                                                       : kActivationWaitMs),
+                                engine().session != nullptr ? kd::proto::to_string(engine().session->state())
                                                     : "(no session machine)");
                     set_tray_state(kd::OverlayState::Error);
                     // Said on the pill and then taken down. Setting the Error state alone left
@@ -1535,6 +1921,7 @@ LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp) {
                 if (reconnect_at_ms_ != 0 && clock_.now_ms() >= reconnect_at_ms_) {
                     reconnect_at_ms_ = 0;
                     KD_LOG_INFO("reconnecting to %s", server_label().c_str());
+                    const About about(*this, kd::InputKind::Voice);
                     connect_server();
                 }
                 // The review pill goes away when focus leaves the window its text went into.
@@ -1552,6 +1939,15 @@ LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp) {
                 }
                 if (notice_expires_ms_ != 0 && clock_.now_ms() >= notice_expires_ms_) {
                     expire_notice();
+                }
+                // Lip reading is over, so voice is what the tray shows again.
+                if (input_ == kd::InputKind::Lips && !target_.has_value() && !finalizing_ &&
+                    !activation_pending_ && notice_expires_ms_ == 0) {
+                    use(kd::InputKind::Voice);
+                }
+                if (!settings_.lips.keep_loaded && input_ != kd::InputKind::Lips && lips_->running() &&
+                    clock_.now_ms() - lips_used_ms_ >= kLipUnloadMs) {
+                    stop_lips("it was not used for ten minutes");
                 }
                 // The recovery copy, on the tick so that a burst of edits or a fast passage of
                 // speech costs one write rather than one write each. A second is the most speech
@@ -1593,7 +1989,10 @@ LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp) {
                     tray_theme_tick_ = 0;
                     poll_taskbar_theme();
                 }
-                if (session_ != nullptr) apply(session_->on_tick());
+                for (const auto kind : {kd::InputKind::Voice, kd::InputKind::Lips}) {
+                    const About about(*this, kind);
+                    if (engine().session != nullptr) apply(engine().session->on_tick());
+                }
                 if (commit_ != nullptr) perform_commit(commit_->on_tick());
                 // A chunk held back while the recogniser was busy needs a way out that does not
                 // depend on another utterance being committed — otherwise the last one of a
@@ -1617,7 +2016,11 @@ LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp) {
                     // arrived meant set_text() marked the overlay dirty and nothing ever painted
                     // it — the preview was invisible for a whole session unless a new anchor
                     // happened to land in the same 50 ms tick.
-                    publish_listening_state();
+                    if (lips()) {
+                        publish_lip_state();
+                    } else {
+                        publish_listening_state();
+                    }
                     overlay_->render();
                     publish_pill_rect();
                 }
@@ -1644,12 +2047,8 @@ LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp) {
                     update_tray();
                     return TRUE;
                 case kMenuToggle:
-                    if (session_ != nullptr) {
-                        if (target_.has_value()) {
-                            end_dictation(kd::LocalEvent::FinalisePressed);
-                        } else {
-                            begin_dictation();
-                        }
+                    if (target_.has_value() && !show_unread_first()) {
+                        end_dictation(kd::LocalEvent::FinalisePressed);
                     }
                     return 0;
                 case kMenuCorpusSkip:
@@ -1661,6 +2060,7 @@ LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp) {
                             recovery_dirty_ = false;
                             clear_saved_text(true, false);
                         }
+                        if (lips() && corpus_.active()) lips_->discard_saved();
                         if (!corpus_.discard()) {
                             MessageBoxW(hwnd_, L"Windows could not delete all files for this recording. "
                                         L"Choose Open the recordings folder in the tray menu.",
@@ -1721,8 +2121,22 @@ LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp) {
                     }
                     return 0;
                 }
+                case kMenuInputVoice:
+                    begin_dictation(kd::InputKind::Voice);
+                    return 0;
+                case kMenuInputLips:
+                    if (lips_ready()) {
+                        begin_dictation(kd::InputKind::Lips);
+                    } else {
+                        settings_lips_page_ = true;
+                        PostMessageW(hwnd_, kMsgShowSettings, 0, 0);
+                    }
+                    return 0;
                 case kMenuSettings:
                     PostMessageW(hwnd_, kMsgShowSettings, 0, 0);
+                    return 0;
+                case kd::kCommandPauseLips:
+                    pause_lips();
                     return 0;
                 case kMenuCheckUpdates:
                     start_update_flow();
@@ -1790,9 +2204,13 @@ void App::drain_hook_queue() {
         }
         switch (n.kind) {
             case HookNote::Kind::Activate:
-                begin_dictation();
+                begin_dictation(n.input);
+                break;
+            case HookNote::Kind::OtherHotkey:
+                show_other_hotkey_hint();
                 break;
             case HookNote::Kind::Finalize:
+                if (show_unread_first()) break;
                 end_dictation(kd::LocalEvent::FinalisePressed);
                 break;
             case HookNote::Kind::Cancel:
@@ -1805,6 +2223,7 @@ void App::drain_hook_queue() {
                 // swallowed the Enter, so the target never receives it and the session's text can
                 // no longer land after a line break the user meant to come *after* it (§2).
                 KD_LOG_INFO("commit: Enter");
+                if (show_unread_first()) break;
                 end_dictation(kd::LocalEvent::FinalisePressed);
                 break;
             case HookNote::Kind::StopInput:
@@ -1846,11 +2265,7 @@ void App::drain_hook_queue() {
                 break;
             case HookNote::Kind::HookLost:
                 KD_LOG_ERROR("keyboard hook was removed by the system; reinstalling");
-                if (hotkey_ != nullptr) {
-                    hotkey_->stop();
-                    hotkey_->set_editing(settings_.editing);
-                    hotkey_->start(settings_.hotkey, reinterpret_cast<uintptr_t>(hwnd_), this);
-                }
+                if (hotkey_ != nullptr) (void)install_hotkeys();
                 break;
         }
     }
@@ -1861,12 +2276,12 @@ void App::drain_ipc_queue() {
         kd::proto::Message m;
         {
             std::lock_guard<std::mutex> lock(ipc_mutex_);
-            if (ipc_queue_.empty()) return;
-            m = ipc_queue_.front();
-            ipc_queue_.pop_front();
+            if (engine().queue.empty()) return;
+            m = std::move(engine().queue.front());
+            engine().queue.pop_front();
         }
 
-        if (const auto* ack = m.get_if<kd::proto::HelloAckMsg>()) {
+        if (const auto* ack = m.get_if<kd::proto::HelloAckMsg>(); ack != nullptr && !lips()) {
             // docs/protocol.md §5.2: did the translator agree to say what it hears? Per
             // connection — a reconnect asks again — and logged, because "why did the pill say
             // still transcribing" is answered by whether it had anything better to go on.
@@ -1878,27 +2293,29 @@ void App::drain_ipc_queue() {
                                 : "falls back to the level meter alone");
         }
         if (const auto* ready = m.get_if<kd::proto::ReadyMsg>()) {
-            loaded_model_ = ready->model;
-            respawn_attempts_ = 0;
-            // A connection that reached `ready` is a healthy one, so the next failure starts its
-            // backoff from the bottom again. Without this, one bad afternoon would leave the app
-            // waiting 30 seconds to notice a server that came back an hour ago.
-            reconnect_delay_ms_ = 0;
-            tray_reason_.clear();
+            engine().model = ready->model;
+            if (!lips()) {
+                respawn_attempts_ = 0;
+                // A connection that reached `ready` is a healthy one, so the next failure starts
+                // its backoff from the bottom again. Without this, one bad afternoon would leave
+                // the app waiting 30 seconds to notice a server that came back an hour ago.
+                reconnect_delay_ms_ = 0;
+            }
+            engine().reason.clear();
             set_tray_state(kd::OverlayState::Idle);
             // The service answered the translator's check, so "cannot be reached" is no longer
             // true. A press held for this retry takes the pill over on the next tick; without
             // one, the notice is out of date and goes now.
-            if (!service_problem_.empty()) {
+            if (!lips() && !service_problem_.empty()) {
                 KD_LOG_INFO("the speech service answers again");
                 service_problem_.clear();
             }
-            if (notice_expires_ms_ != 0 && !activation_pending_) expire_notice();
+            if (in_use() && notice_expires_ms_ != 0 && !activation_pending_) expire_notice();
         } else if (m.get_if<kd::proto::LoadingMsg>() != nullptr) {
             set_tray_state(kd::OverlayState::ModelLoading);
         }
 
-        const kd::SessionMachine::Outcome outcome = session_->on_message(m);
+        const kd::SessionMachine::Outcome outcome = engine().session->on_message(m);
         apply(outcome, &m);
 
         // §6.2: `stopped` is terminal for the session, and only now is the target free. The
@@ -1924,13 +2341,13 @@ void App::drain_ipc_queue() {
             const auto* p = m.get_if<kd::proto::PartialMsg>();
             const auto* f = m.get_if<kd::proto::FinalMsg>();
             if ((p != nullptr && !p->text.empty()) || (f != nullptr && !f->text.empty())) {
-                apply(session_->on_local(kd::LocalEvent::SpeechDetected));
+                apply(engine().session->on_local(kd::LocalEvent::SpeechDetected));
                 // Also the newest moment the user has seen their own words. publish_listening_
                 // state() measures the pill's silence from here, which is why it is stamped on
                 // text arriving rather than on any message: a `stopped` or an `error` is not
                 // something the speaker can read.
-                listening_.on_text(clock_.now_ms());
-                if (!service_problem_.empty()) {
+                if (in_use()) listening_.on_text(clock_.now_ms());
+                if (!lips() && !service_problem_.empty()) {
                     KD_LOG_INFO("the speech service answers again");
                     service_problem_.clear();
                 }
@@ -1940,13 +2357,13 @@ void App::drain_ipc_queue() {
         // docs/protocol.md §6.2: the translator's endpointer started or stopped hearing speech.
         // The machine has already dropped one for a session that is over or being discarded.
         if (const auto* sp = m.get_if<kd::proto::SpeechMsg>();
-            sp != nullptr && outcome.verdict == kd::Verdict::Accept) {
+            sp != nullptr && outcome.verdict == kd::Verdict::Accept && in_use()) {
             listening_.on_heard(sp->heard, clock_.now_ms());
             corpus_note_speech(*sp);
         }
 
         if (m.get_if<kd::proto::StoppedMsg>() != nullptr &&
-            outcome.verdict == kd::Verdict::Accept) {
+            outcome.verdict == kd::Verdict::Accept && in_use()) {
             // The last utterance's `final` arrives moments before `stopped`, so its chunk is
             // almost always still in flight right here. Committing now would make the last
             // utterance of every session the one utterance that never gets normalized. The
@@ -1977,12 +2394,13 @@ void App::drain_audio_queue() {
         batch.swap(audio_queue_);
     }
     if (batch.empty() || ipc_ == nullptr) return;
+    const About about(*this, kd::InputKind::Voice);
 
     // A full queue is fatal by design (docs §9): silently dropping or delaying audio produces
     // mysteriously bad transcription, which is far harder to diagnose than a loud failure.
     if (const kd::Status st = ipc_->send_audio(batch.data(), batch.size()); !st.ok()) {
         KD_LOG_ERROR("audio send failed: %s", st.message().c_str());
-        apply(session_->on_local(kd::LocalEvent::AudioQueueFull));
+        apply(engine().session->on_local(kd::LocalEvent::AudioQueueFull));
     }
 }
 
@@ -2005,7 +2423,7 @@ void App::apply(const kd::SessionMachine::Outcome& o, const kd::proto::Message* 
         // In the recording too, so a session the service cut short says so beside its audio
         // rather than ending with an unexplained "stopped". Not a transcript: the message is the
         // translator's own words about the failure.
-        if (corpus_.active()) {
+        if (in_use() && corpus_.active()) {
             kd::json::Value e = kd::json::Value::object();
             e.set("code",
                   kd::json::Value::string(std::string(kd::proto::to_string(o.error->code))));
@@ -2017,12 +2435,16 @@ void App::apply(const kd::SessionMachine::Outcome& o, const kd::proto::Message* 
         // retry line names the service, and a session it ended shows the notice when it closes.
         if (o.error->code == kd::proto::ErrorCode::service_unreachable) {
             service_problem_ = o.error->msg;
-            if (!o.error->fatal) notice_after_session_ = true;
+            if (!o.error->fatal && in_use()) notice_after_session_ = true;
         }
     }
 
     for (const kd::proto::Message& m : o.to_send) {
-        if (ipc_ != nullptr) ipc_->send_control(m);
+        if (lips()) {
+            lips_->send(m);
+        } else if (ipc_ != nullptr) {
+            ipc_->send_control(m);
+        }
     }
 
     for (const kd::Effect e : o.effects) {
@@ -2037,23 +2459,25 @@ void App::apply(const kd::SessionMachine::Outcome& o, const kd::proto::Message* 
                 // A gap means we may have missed an injection, so the commit-differencing
                 // history no longer describes the document. Guessing from it would be worse
                 // than admitting we do not know (plan.md §1.5).
-                if (anchor_ != nullptr) anchor_->reset_confidence();
+                if (in_use() && anchor_ != nullptr) anchor_->reset_confidence();
                 break;
 
             case kd::Effect::ResetCommitEngine:
-                if (commit_ != nullptr) commit_->reset();
+                if (in_use() && commit_ != nullptr) commit_->reset();
                 break;
 
             case kd::Effect::ApplyText:
-                if (src != nullptr) apply_text(*src);
+                // Not when it comes so late that the other input's dictation is running: it would
+                // be typed into that one.
+                if (src != nullptr && in_use()) apply_text(*src);
                 break;
 
             case kd::Effect::FlushPendingAudio:
-                if (ipc_ != nullptr) ipc_->flush_audio(2000);
+                if (ipc_ != nullptr && !lips()) ipc_->flush_audio(2000);
                 break;
 
             case kd::Effect::DropQueuedAudio:
-                if (ipc_ != nullptr) ipc_->discard_queued_audio();
+                if (ipc_ != nullptr && !lips()) ipc_->discard_queued_audio();
                 break;
 
             case kd::Effect::SurfaceWarning:
@@ -2076,12 +2500,12 @@ void App::apply(const kd::SessionMachine::Outcome& o, const kd::proto::Message* 
                     break;
                 }
                 set_tray_state(kd::OverlayState::Warning);
-                if (overlay_ != nullptr) {
+                if (in_use() && overlay_ != nullptr) {
                     if (o.error.has_value()) {
                         overlay_->flag_violation(o.error->msg);
-                    } else if (session_ != nullptr &&
-                               session_->refusal() != kd::InjectStatus::Ok) {
-                        overlay_->flag_violation(kd::to_string(session_->refusal()));
+                    } else if (engine().session != nullptr &&
+                               engine().session->refusal() != kd::InjectStatus::Ok) {
+                        overlay_->flag_violation(kd::to_string(engine().session->refusal()));
                     } else {
                         overlay_->flag_violation("the session was refused");
                     }
@@ -2093,7 +2517,11 @@ void App::apply(const kd::SessionMachine::Outcome& o, const kd::proto::Message* 
                 break;
 
             case kd::Effect::KillChild:
-                if (ipc_ != nullptr) ipc_->stop();
+                if (lips()) {
+                    lips_->stop();
+                } else if (ipc_ != nullptr) {
+                    ipc_->stop();
+                }
                 break;
 
             case kd::Effect::RespawnChild:
@@ -2102,7 +2530,9 @@ void App::apply(const kd::SessionMachine::Outcome& o, const kd::proto::Message* 
                 // still "spawn a new child with a new random pipe name". Either way it is a new
                 // session_id space, so a late message from the dead connection can never be
                 // mistaken for a live one.
-                if (settings_.server.configured()) {
+                if (lips()) {
+                    // on_lips_lost() has said why, and the next press starts it.
+                } else if (settings_.server.configured()) {
                     sidecar_respawn_ = true;
                     schedule_reconnect();
 #ifdef KD_ENABLE_SIDECAR_SPAWN
@@ -2131,7 +2561,7 @@ void App::apply(const kd::SessionMachine::Outcome& o, const kd::proto::Message* 
 
     if (o.verdict == kd::Verdict::Refused) {
         set_tray_state(kd::OverlayState::Unsupported);
-        if (overlay_ != nullptr) {
+        if (in_use() && overlay_ != nullptr) {
             overlay_->set_state(kd::OverlayState::Unsupported);
             overlay_->show();
         }
@@ -2277,7 +2707,7 @@ void App::perform_commit(const kd::CommitEngine::Result& r) {
                 KD_LOG_WARN("salvage injection failed: %s", kd::to_string(ir.status));
             }
         }
-        apply(session_->on_local(kd::LocalEvent::StabilityViolation));
+        apply(engine().session->on_local(kd::LocalEvent::StabilityViolation));
         return;
     }
 
@@ -2302,7 +2732,7 @@ void App::perform_commit(const kd::CommitEngine::Result& r) {
     // Keep the final words even if the user has already moved to another window.
     // Never type into a new target or replace the user's clipboard.
     if (!kd::validate_target(*target_)) {
-        if (settings_.stability.cadence == kd::Cadence::EndOfSession) {
+        if (settings_.stability_in_effect(input_).cadence == kd::Cadence::EndOfSession) {
             edit_.append(text);
             recovery_dirty_ = true;
         } else {
@@ -2322,7 +2752,7 @@ void App::perform_commit(const kd::CommitEngine::Result& r) {
     // differencing around the caret, and source A re-reads the caret "after each commit"; with
     // nothing injected the document has not changed and the caret has not moved, so submitting a
     // before/after frame pair would ask the estimator to find a change that does not exist.
-    if (settings_.stability.cadence == kd::Cadence::EndOfSession) {
+    if (settings_.stability_in_effect(input_).cadence == kd::Cadence::EndOfSession) {
         // §1's invariant: dictation only ever appends, at the end, never at the caret.
         //
         // Whether the caret goes with it is the one thing that depends on which half of the
@@ -2334,7 +2764,8 @@ void App::perform_commit(const kd::CommitEngine::Result& r) {
         // taking the caret to the end of it would be §14's retracted failure — a caret moving out
         // from under someone mid-correction — arriving by a different road. With live preview on,
         // §3.3 has already abandoned this utterance and apply_text() never gets here.
-        edit_.append(text, editing_ ? kd::EditBuffer::Caret::Keep : kd::EditBuffer::Caret::Follow);
+        edit_.append(text, editing_ && !review_first_ ? kd::EditBuffer::Caret::Keep
+                                                       : kd::EditBuffer::Caret::Follow);
         recovery_dirty_ = true;
         if (editing_) {
             // begin_editing() stood the rewriter down for this session, so this chunk is never
@@ -2428,7 +2859,7 @@ bool App::composing() const noexcept {
     // One reader of one answer. `Settings::normalise()` has already forced `editing.enabled`
     // false for any cadence but end-of-session (§6.1), so this does not re-derive that condition
     // — re-deriving it is exactly how the two halves of a rule come to disagree.
-    return settings_.editing.enabled && target_.has_value();
+    return settings_.editing_in_effect(input_).enabled && target_.has_value();
 }
 
 // The virtual key a keystroke produced, as text, asked of the keyboard layout the *target* is
@@ -2516,6 +2947,8 @@ void App::apply_edit(const kd::EditPost& p) {
         }
     }
 
+    // The person has put the caret somewhere, so text that is still coming leaves it alone.
+    review_first_ = false;
     const kd::EditResult r = edit_.apply(c);
     if (!r.changed()) return;
 
@@ -2620,10 +3053,9 @@ void App::begin_editing() {
     // said *paused* over a lit microphone light would break the one promise the product makes
     // about the microphone.
     corpus_.stop_video();
-    if (audio_running_) {
-        capture_->stop();
-        audio_running_ = false;
-    }
+    close_input();
+    // Lip reading comes here without an edit key too (show_unread_first).
+    if (lips() && hotkey_ != nullptr) hotkey_->note_editing_began();
 
     // §3.3, and §16's sixth open question. The user pressed an arrow key to go and fix something
     // they just said, and the thing they just said had better be editable by the time they get
@@ -2643,12 +3075,13 @@ void App::begin_editing() {
     // screen), the `final` it produces is the only copy of those words, and without the
     // `discontinuity` the Server's endpointer never fires at all, because §3.2 has just closed
     // the microphone and no further audio arrives for it to hear silence in.
-    if (session_ != nullptr) apply(session_->on_local(kd::LocalEvent::EditingBegan));
+    if (engine().session != nullptr) apply(engine().session->on_local(kd::LocalEvent::EditingBegan));
     if (!settled) {
         KD_LOG_DEBUG("nothing on screen to settle; the utterance's `final` is still to come");
     }
 
-    KD_LOG_INFO("editing: the microphone is closed and the pill has the keyboard");
+    KD_LOG_INFO("editing: the %s is closed and the pill has the keyboard",
+                lips() ? "camera" : "microphone");
     set_tray_state(kd::OverlayState::Editing);
     if (overlay_ != nullptr) overlay_->set_state(kd::OverlayState::Editing);
     // With an empty tail, because there is no longer one: either it just became settled text or
@@ -2666,9 +3099,7 @@ void App::resume_dictation() {
     // one §14 records as retracted.
     edit_.set_caret(edit_.size(), false);
 
-    kd::audio::CaptureConfig cfg;
-    cfg.device_id = settings_.audio_device_id;
-    if (const kd::Status st = capture_->start(cfg, this); !st.ok()) {
+    if (const kd::Status st = open_input(); !st.ok()) {
         // The buffer is intact and the session is still running, so this is recoverable: stay in
         // editing, say so, and let the user press Enter to keep what they have.
         KD_LOG_ERROR("could not reopen the microphone: %s", st.message().c_str());
@@ -2680,8 +3111,8 @@ void App::resume_dictation() {
         hint_expires_ms_ = clock_.now_ms() + kHintMs;
         return;
     }
-    audio_running_ = true;
     editing_ = false;
+    review_first_ = false;
     corpus_.start_video();
 
     // §3.3: a stateful backend must not be told that nothing happened. The gap is real — the
@@ -2691,9 +3122,9 @@ void App::resume_dictation() {
     const uint32_t gap = editing_began_ms_ == 0 || now <= editing_began_ms_
                              ? 0u
                              : static_cast<uint32_t>(now - editing_began_ms_);
-    if (session_ != nullptr) {
-        apply(session_->on_capture_glitch(gap, "editing"));
-        apply(session_->on_local(kd::LocalEvent::DictationResumed));
+    if (engine().session != nullptr) {
+        apply(engine().session->on_capture_glitch(gap, "editing"));
+        apply(engine().session->on_local(kd::LocalEvent::DictationResumed));
     }
     editing_began_ms_ = 0;
 
@@ -2772,14 +3203,17 @@ void App::show_foreign_key_hint(uint32_t vk, uint32_t mods) {
 
 // ─── Session lifecycle ──────────────────────────────────────────────────────────────────────
 
-void App::begin_dictation() {
-    // The keyboard filter already tracks the shortcut so that releasing a
-    // push-to-talk key can cancel a slow start. Resolve every early return
-    // here, including failures before a target or microphone exists.
-    try_begin_dictation();
-    if (!activation_pending_ && (!target_ || finalizing_) && hotkey_) {
-        hotkey_->note_session_ended();
-    }
+void App::begin_dictation(kd::InputKind kind) {
+    // The keyboard filter already tracks the shortcut so that releasing a push-to-talk key can
+    // cancel a slow start. Resolve every way out of here without a dictation, including failures
+    // before a target, a microphone or a camera exists.
+    if (!try_dictation(kind)) hotkey_->note_session_ended();
+}
+
+void App::hold_press(uint64_t wait_ms) {
+    activation_pending_ = true;
+    activation_deadline_ms_ = clock_.now_ms() + wait_ms;
+    hotkey_->note_session_waiting();
 }
 
 void App::cancel_pending_activation() {
@@ -2788,8 +3222,20 @@ void App::cancel_pending_activation() {
     if (hotkey_) hotkey_->note_session_ended();
 }
 
-void App::try_begin_dictation() {
-    if (session_ == nullptr || checking_microphone_) return;
+void App::drop_press(const char* why) {
+    if (!activation_pending_) return;
+    cancel_pending_activation();
+    KD_LOG_INFO("queued activation cancelled: %s", why);
+    set_tray_state(kd::OverlayState::Idle);
+    if (overlay_ != nullptr) {
+        overlay_->set_state(kd::OverlayState::Idle);
+        overlay_->hide();
+    }
+}
+
+bool App::try_dictation(kd::InputKind kind) {
+    if (checking_microphone_) return false;
+    if (target_.has_value() && !finalizing_) return true;  // one is running
 
     // Defensive. A buffer that survived into a new session belongs to the *previous* session's
     // target and must never be typed into this one's window. `finish_dictation` is the one path a
@@ -2803,7 +3249,7 @@ void App::try_begin_dictation() {
         // `final` may still be in flight, so starting another now would be a fatal
         // state_violation on the wire. Ignored and said out loud, rather than refused silently.
         KD_LOG_WARN("hotkey pressed while the previous session was still finalising; ignored");
-        return;
+        return false;
     }
 
     // A new press is the user's next attempt, so a notice about the last one has done its job.
@@ -2813,48 +3259,57 @@ void App::try_begin_dictation() {
         if (overlay_ != nullptr) overlay_->clear_hint();
     }
 
-    // The tray can also cancel a queued start.
+    // A second press while one is already waiting means "never mind" — the same toggle the hotkey
+    // has everywhere else. The other input's hotkey means "that one instead".
     if (activation_pending_) {
-        cancel_pending_activation();
-        KD_LOG_INFO("queued activation cancelled by a second press");
-        set_tray_state(kd::OverlayState::Idle);
-        if (overlay_ != nullptr) {
-            overlay_->set_state(kd::OverlayState::Idle);
-            overlay_->hide();
+        if (kind == input_) {
+            drop_press("a second press");
+            return false;
         }
-        return;
+        activation_pending_ = false;
+        activation_deadline_ms_ = 0;
     }
+    use(kind);
+    if (commit_ != nullptr) commit_->set_params(settings_.stability_in_effect(kind));
 
     // docs/protocol.md §10.6, and the four obligations it names: no microphone, words in the
     // tray, no pill, never silent. This is the first of them, and it comes before every other
     // check because it is the one a fresh install hits.
-    if (no_server_ || !has_local_sidecar_option()) {
+    if (lips()) {
+        if (lips_paused_) {
+            show_notice("Close Settings first, then dictate");
+            return false;
+        }
+        if (!lips_->running() && !start_lips()) {
+            show_notice(lips_problem_);
+            return false;
+        }
+    } else if (no_server_ || !has_local_sidecar_option()) {
         KD_LOG_WARN("speech setup incomplete; the microphone was not opened");
         no_server_ = true;
-        tray_reason_ =
+        engine().reason =
             L"Open Settings to download the English model or choose a speech service.";
         set_tray_state(kd::OverlayState::Error);
         update_tray();
         // Not the pill: it would claim a session that does not exist. The tray says it instead,
         // which is where a user goes to find out why a hotkey did nothing.
         show_no_server_notice();
-        return;
+        return false;
     }
 
     // §10.2: `start` may only be sent from IDLE. The press is held rather than refused, and the
     // microphone is NOT opened — the old code opened it first and asked afterwards, so a press
     // during a model load left the mic running, the overlay saying "Listening" and the log saying
     // "dictation started" for a session that was never started at all.
-    if (session_->state() != kd::proto::ConnState::Idle) {
-        if (session_->state() == kd::proto::ConnState::Dead && reconnect_at_ms_ != 0) {
+    if (engine().session->state() != kd::proto::ConnState::Idle) {
+        if (engine().session->state() == kd::proto::ConnState::Dead && reconnect_at_ms_ != 0) {
             // Down, and waiting out the backoff — which can be 30 s. The press is the best
             // evidence there is that somebody wants the service *now*, so the retry happens on
             // the next tick and the press is held for it, as it is for a model still loading.
             // If the service is back, dictation starts; if not, on_sidecar_lost() drops the
             // press and the notice says why. The microphone stays closed until then.
             reconnect_at_ms_ = clock_.now_ms();
-            activation_pending_ = true;
-            activation_deadline_ms_ = clock_.now_ms() + kActivationWaitMs;
+            hold_press(kActivationWaitMs);
             KD_LOG_INFO("hotkey pressed while disconnected from %s; trying again now and holding "
                         "the activation",
                         server_label().c_str());
@@ -2868,35 +3323,36 @@ void App::try_begin_dictation() {
                 }
                 overlay_->show();
             }
-            return;
+            return true;
         }
-        if (!connection_can_become_idle(session_->state())) {
+        // A start of the lip reading helper is under way even while the machine still says DEAD.
+        if (!lips() && !connection_can_become_idle(engine().session->state())) {
             KD_LOG_WARN("hotkey pressed while the connection is %s; nothing to wait for",
-                        kd::proto::to_string(session_->state()));
+                        kd::proto::to_string(engine().session->state()));
             set_tray_state(kd::OverlayState::Error);
             // Not silence: the pill says dictation is not happening, and the tray says why.
             show_notice(notice_line(false));
-            return;
+            return false;
         }
-        activation_pending_ = true;
-        activation_deadline_ms_ = clock_.now_ms() + kActivationWaitMs;
+        const uint64_t wait_ms = lips() ? kLipActivationWaitMs : kActivationWaitMs;
+        hold_press(wait_ms);
         KD_LOG_INFO("hotkey pressed while the model is still loading (%s); holding the "
                     "activation for up to %llu ms",
-                    kd::proto::to_string(session_->state()),
-                    static_cast<unsigned long long>(kActivationWaitMs));
+                    kd::proto::to_string(engine().session->state()),
+                    static_cast<unsigned long long>(wait_ms));
         set_tray_state(kd::OverlayState::ModelLoading);
         if (overlay_ != nullptr) {
             overlay_->set_state(kd::OverlayState::ModelLoading);
             overlay_->show();
         }
-        return;
+        return true;
     }
 
     auto captured = kd::capture_foreground_target();
     if (!captured) {
         KD_LOG_WARN("no usable foreground target: %s", captured.status().message().c_str());
         show_notice("Click where you want to type, then start dictation again.");
-        return;
+        return false;
     }
     target_ = captured.value();
     // A new target, so nothing is owed to the old one. finish_dictation() clears this on the
@@ -2924,7 +3380,7 @@ void App::try_begin_dictation() {
                 overlay_->show();
             }
             target_.reset();
-            return;
+            return false;
         }
         KD_LOG_INFO("policy for %s: method=%s%s", target_->process_name.c_str(),
                     kd::to_string(p->method), p->use_ctrl_shift_v ? " ctrl+shift+v" : "");
@@ -2947,48 +3403,47 @@ void App::try_begin_dictation() {
             overlay_->show();
         }
         target_.reset();
-        return;
+        return false;
     }
 
     if (anchor_ != nullptr) anchor_->refresh_caret(target_->focus);
 
-    kd::audio::CaptureConfig cfg;
-    cfg.device_id = settings_.audio_device_id;
-    if (const kd::Status st = capture_->start(cfg, this); !st.ok()) {
+    if (const kd::Status st = open_input(); !st.ok()) {
         KD_LOG_ERROR("microphone unavailable: %s", st.message().c_str());
         target_.reset();
-        std::string mic = cfg.device_id.empty() ? "the default microphone" : "the selected microphone";
+        const std::string& id = settings_.audio_device_id;
+        std::string mic = id.empty() ? "the default microphone" : "the selected microphone";
         if (const auto devices = kd::audio::enumerate_capture_devices(); devices) {
             for (const auto& device : *devices) {
-                if (cfg.device_id.empty() ? device.is_default : device.id == cfg.device_id) {
+                if (id.empty() ? device.is_default : device.id == id) {
                     mic = device.friendly_name;
                     break;
                 }
             }
         }
         show_notice("Cannot open " + mic + ". Check the microphone and Windows permissions in Settings.");
-        return;
+        return false;
     }
-    audio_running_ = true;
 
     // The verdict was being computed and dropped — `apply()` returns void, so a `Refused` press
     // fell straight through to "Listening" and "dictation started" with no `start` on the wire.
     // The session machine's refusals (password field, elevated target, secure desktop) all take
     // that path, and so did the model-load press until the check above. §8's shape exactly: one
     // side decides, the other never asks.
-    const kd::SessionMachine::Outcome o = session_->on_local(kd::LocalEvent::FinalisePressed);
+    const kd::SessionMachine::Outcome o = engine().session->on_local(kd::LocalEvent::FinalisePressed);
     apply(o);
-    if (o.verdict != kd::Verdict::Sent || session_->state() != kd::proto::ConnState::Running ||
-        !target_) {
-        KD_LOG_WARN("the session machine refused the activation (%s); closing the microphone",
-                    kd::to_string(session_->refusal()));
-        capture_->stop();
-        audio_running_ = false;
+    if (o.verdict != kd::Verdict::Sent ||
+        engine().session->state() != kd::proto::ConnState::Running || !target_) {
+        KD_LOG_WARN("the session machine refused the activation (%s); closing the %s",
+                    kd::to_string(engine().session->refusal()), lips() ? "camera" : "microphone");
+        close_input();
         target_.reset();
         // The tray and the overlay were already set by SurfaceWarning in apply(); leaving them is
         // the point — the refusal is what the user needs to see.
-        return;
+        return false;
     }
+
+    if (lips()) lips_problem_.clear();
 
     // Windows resets its idle timers on *input*, and dictation produces none — see
     // keep_display_awake(). Held from here, released on the one path every session ends through.
@@ -2996,6 +3451,7 @@ void App::try_begin_dictation() {
 
     // A session starts dictating, never editing (§1), with an empty buffer and nothing hinted.
     editing_ = false;
+    review_first_ = false;
     editing_began_ms_ = 0;
     hint_expires_ms_ = 0;
     // Utterance ids restart at 1 with the session (docs/protocol.md §7.3), so a mark left over
@@ -3044,7 +3500,7 @@ void App::try_begin_dictation() {
 
     // A session is starting, so whatever the tray was explaining about the connection is over;
     // left set, it would replace "LISTENING (mic open)" in the tooltip with an old failure.
-    tray_reason_.clear();
+    engine().reason.clear();
     notice_expires_ms_ = 0;
     notice_after_session_ = false;
     set_tray_state(kd::OverlayState::Listening);
@@ -3053,15 +3509,17 @@ void App::try_begin_dictation() {
         overlay_->show();
     }
     // Only an accepted session with a ready preview may take editing keys.
-    hotkey_->note_session_started();
+    hotkey_->note_session_started(kind);
     // After the target is settled and the session id exists, so the header describes the session
     // that is actually about to run rather than the one that was requested.
     corpus_open();
-    KD_LOG_INFO("dictation started: process=%s pid=%lu password_field=%d console=%d compose=%d",
+    KD_LOG_INFO("dictation started by %s: process=%s pid=%lu password_field=%d console=%d compose=%d",
+                lips() ? "lip reading" : "voice",
                 target_->process_name.c_str(),
                 static_cast<unsigned long>(target_->process_id),
                 target_->is_password_field ? 1 : 0, target_->is_console ? 1 : 0,
                 composing() ? 1 : 0);
+    return true;
 }
 
 // The hotkey (or Esc, or stop-on-input) has ended the *user's* part of the session. The session
@@ -3110,17 +3568,11 @@ void App::end_dictation(kd::LocalEvent why) {
     // checks for exist yet: no target was captured and no microphone was opened. Without this the
     // flag would survive Esc and the session would start on its own once the model loaded.
     if (activation_pending_) {
-        cancel_pending_activation();
-        KD_LOG_INFO("queued activation cancelled: %s", kd::to_string(why));
-        set_tray_state(kd::OverlayState::Idle);
-        if (overlay_ != nullptr) {
-            overlay_->set_state(kd::OverlayState::Idle);
-            overlay_->hide();
-        }
+        drop_press(kd::to_string(why));
         return;
     }
 
-    if (session_ == nullptr || !target_.has_value() || finalizing_) return;
+    if (engine().session == nullptr || !target_.has_value() || finalizing_) return;
 
     KD_LOG_INFO("dictation ending: %s", kd::to_string(why));
     corpus_.stop_video();
@@ -3140,19 +3592,19 @@ void App::end_dictation(kd::LocalEvent why) {
         recovery_dirty_ = false;
     }
 
-    apply(session_->on_local(why));
+    apply(engine().session->on_local(why));
 
-    if (audio_running_) {
-        capture_->stop();
-        audio_running_ = false;
+    close_input();
+    if (why == kd::LocalEvent::EscPressed) {
+        if (lips()) lips_->discard_saved();
+        corpus_.discard_video();
     }
-    if (why == kd::LocalEvent::EscPressed) corpus_.discard_video();
     hotkey_->note_session_ended();
 
     finalizing_ = true;
     // A sidecar that never answers must not strand the target forever: a real model's flush can
     // take a moment, so the grace is generous, but it is finite and it is logged when it expires.
-    finalize_deadline_ms_ = clock_.now_ms() + kFinalizeGraceMs;
+    finalize_deadline_ms_ = clock_.now_ms() + (lips() ? kLipFinalizeGraceMs : kFinalizeGraceMs);
     set_tray_state(kd::OverlayState::Finalizing);
     if (overlay_ != nullptr) {
         // A finish gesture is the user's approval of the compose buffer. From this point on the
@@ -3214,16 +3666,16 @@ void App::publish_listening_state() {
     // makes the tray icon settle instead of blinking through a sentence.
     constexpr float kSpeakOn = 0.34f;
     constexpr float kSpeakOff = 0.18f;
-    const bool was_speaking = tray_state_ == kd::OverlayState::Speaking;
+    const bool was_speaking = engine().state == kd::OverlayState::Speaking;
     // Only ever between these two. Warning is raised by a stability violation *during* a
     // session and is a persistent mark on text that may be wrong (plan.md §1.4); a meter that
     // pushed the pill back to Listening on the next tick would erase it, and the user would
     // never see which sentence was flagged.
-    if (!was_speaking && tray_state_ != kd::OverlayState::Listening) return;
+    if (!was_speaking && engine().state != kd::OverlayState::Listening) return;
     const bool speaking = was_speaking ? (level > kSpeakOff) : (level >= kSpeakOn);
     const kd::OverlayState want =
         speaking ? kd::OverlayState::Speaking : kd::OverlayState::Listening;
-    if (tray_state_ != want) {
+    if (engine().state != want) {
         set_tray_state(want);
         overlay_->set_state(want);
     }
@@ -3274,7 +3726,7 @@ void App::render_preview(std::string_view tail) {
     // accumulated is settled and merely waiting for a keystroke, while the tail of the current
     // utterance is still being revised. With Cadence::Immediate the settled half is in the
     // document rather than in the overlay, so there is nothing to put in it.
-    if (settings_.stability.cadence == kd::Cadence::EndOfSession) {
+    if (settings_.stability_in_effect(input_).cadence == kd::Cadence::EndOfSession) {
         if (edit_.empty() || tail.empty()) {
             overlay_->set_text(edit_.text(), tail);
             push_edit_view();
@@ -3317,7 +3769,7 @@ void App::pump_normalize() {
     // Belt and braces with Settings::normalise(), which already forces `enabled` off under any
     // other cadence. Stated here too because this is the line that would corrupt a document if
     // the forcing ever regressed: under Cadence::Immediate the text is already typed.
-    if (settings_.stability.cadence != kd::Cadence::EndOfSession) return;
+    if (settings_.stability_in_effect(input_).cadence != kd::Cadence::EndOfSession) return;
     if (editing_) return;
     // One at a time and in order. The alternative — every chunk in flight at once — would have
     // them answering out of order into a buffer addressed by byte offset, and would put several
@@ -3503,22 +3955,41 @@ void App::push_edit_view() {
     // the overlay's decision from the state it is painting — this only supplies the facts it
     // cannot see — how the chord is spelled, whether the pill is a compose buffer, and whether
     // the binding is held or toggled.
-    overlay_->set_key_legend(settings_.hotkey.to_display_string(), composing(),
-                             settings_.hotkey.push_to_talk);
+    const kd::HotkeySpec& keys = settings_.hotkey_of(input_);
+    overlay_->set_key_legend(keys.to_display_string(), composing(), keys.push_to_talk);
 }
 
 // ─── The dictation corpus (corpus.h) ────────────────────────────────────────────────────────
 
 void App::corpus_open() {
-    if (!settings_.corpus.enabled || corpus_skip_) return;
+    if (corpus_skip_) return;
+    if (lips()) {
+        // Only the pictures lip reading works with, so that a later fine-tuning can learn from them
+        // and from the text as it was corrected.
+        if (!settings_.corpus.lips) return;
+        kd::json::Value h = kd::json::Value::object();
+        h.set("model", kd::json::Value::string(engine().model));
+        h.set("target", kd::json::Value::string(target_.has_value() ? target_->process_name
+                                                                    : std::string()));
+        h.set("pause_ms", kd::json::Value::number(static_cast<int64_t>(lips_pause_ms_)));
+        if (const kd::Status st =
+                corpus_.open_lips(settings_.corpus, engine().session->current_session_id(), h);
+            !st.ok()) {
+            KD_LOG_WARN("not recording this session: %s", st.message().c_str());
+        } else {
+            lips_->save(corpus_.session_dir());
+        }
+        return;
+    }
+    if (!settings_.corpus.enabled) return;
 
     // Everything a replay needs to reproduce the conditions, because a corpus whose entries were
     // recorded under settings nobody wrote down cannot be compared with anything. The decoding
     // parameters matter as much as the model name: `endpoint_silence_ms` decides where utterances
     // break, and a different value is a different segmentation of the same speech.
     kd::json::Value h = kd::json::Value::object();
-    h.set("model", kd::json::Value::string(loaded_model_.empty() ? settings_.server.model
-                                                                 : loaded_model_));
+    h.set("model", kd::json::Value::string(engine().model.empty() ? settings_.server.model
+                                                                 : engine().model));
     h.set("service", kd::json::Value::string(server_label()));
     h.set("language", kd::json::Value::string(std::string("en")));
     h.set("target", kd::json::Value::string(target_.has_value() ? target_->process_name
@@ -3532,7 +4003,7 @@ void App::corpus_open() {
     h.set("live_preview", kd::json::Value::boolean(settings_.server.live_preview_in_effect()));
     h.set("normalizer", kd::json::Value::boolean(settings_.normalizer.enabled));
 
-    if (const kd::Status st = corpus_.open(settings_.corpus, session_ != nullptr ? session_->current_session_id()
+    if (const kd::Status st = corpus_.open(settings_.corpus, engine().session != nullptr ? engine().session->current_session_id()
                                                               : std::string(),
                     h);
         !st.ok()) {
@@ -3564,7 +4035,13 @@ void App::corpus_note_text(const kd::proto::Message& m) {
     // an absent one is written as null rather than as zero: a corpus that turned "the server did
     // not say" into "the server said 0" would put a false offset into the one column the offline
     // segmentation is derived from.
-    if (p != nullptr) {
+    if (lips()) {
+        // Its pictures. The file can be missing: a full disk, or a recording that began later.
+        char clip[32];
+        std::snprintf(clip, sizeof clip, "sentence-%02llu.npz",
+                      static_cast<unsigned long long>(f != nullptr ? f->utterance_id : 0));
+        e.set("clip", kd::json::Value::string(std::string(clip)));
+    } else if (p != nullptr) {
         e.set("audio_pos_ms", p->audio_pos_ms.has_value()
                                   ? kd::json::Value::number(*p->audio_pos_ms)
                                   : kd::json::Value::null());
@@ -4076,10 +4553,7 @@ void App::finish_dictation(const char* why) {
     // end_dictation entirely, and a display request left outstanding would keep the user's
     // screen awake for the rest of the process's life.
     keep_display_awake(false);
-    if (audio_running_) {
-        capture_->stop();
-        audio_running_ = false;
-    }
+    close_input();
     target_.reset();
     // Cleared on the ONE path every session ends through, for the reason the note_session_ended()
     // call above is here rather than in end_dictation(): the abort paths skip end_dictation
@@ -4087,9 +4561,11 @@ void App::finish_dictation(const char* why) {
     // a resume and its hotkey press mean the wrong thing. progress.md §8 is a catalogue of state
     // cleared on one of the two paths a session can end through.
     editing_ = false;
+    review_first_ = false;
     editing_began_ms_ = 0;
     hint_expires_ms_ = 0;
     if (overlay_ != nullptr) {
+        overlay_->set_status({});
         // Not while a review is up: flush_deferred_commits ran earlier in this function and the
         // hint it set is the review's own line. end_review clears it.
         if (!review_.has_value()) overlay_->clear_hint();
@@ -4138,15 +4614,16 @@ void App::on_conn_state(kd::proto::ConnState s) {
     // while it still believes it is SPAWNING and it kills the connection as a state violation.
     // The machine's Outcome carries `hello` — this is the only thing that puts that frame on the
     // wire, and IpcClient deliberately no longer writes one of its own.
+    const bool respawn = !lips() && sidecar_respawn_;
     switch (s) {
         case kd::proto::ConnState::Validating:
-            if (session_ != nullptr && !sidecar_respawn_) {
-                apply(session_->on_transport(kd::TransportEvent::Connected));
+            if (engine().session != nullptr && !respawn) {
+                apply(engine().session->on_transport(kd::TransportEvent::Connected));
             }
             break;
 
         case kd::proto::ConnState::Handshake:
-            if (session_ != nullptr) {
+            if (engine().session != nullptr) {
                 // §10.3 step 5: after a respawn the machine is in DEAD, not VALIDATING, and
                 // ChildRespawned is the event that takes it back to HANDSHAKE — collapsing
                 // SPAWNING/VALIDATING, clearing the dead session, and keeping the session_id
@@ -4162,16 +4639,16 @@ void App::on_conn_state(kd::proto::ConnState s) {
                 // is about a child because the pipe binding was the only one when it was named;
                 // release-plan.md §1.2 re-means it rather than renaming it, and this is the
                 // second half of that re-meaning.
-                const bool network = ipc_ != nullptr && !ipc_->server_url().empty();
-                apply(session_->on_transport(sidecar_respawn_ || network
+                const bool network = lips() || (ipc_ != nullptr && !ipc_->server_url().empty());
+                apply(engine().session->on_transport(respawn || network
                                                  ? kd::TransportEvent::ChildRespawned
                                                  : kd::TransportEvent::PeerValidated));
-                sidecar_respawn_ = false;
+                if (!lips()) sidecar_respawn_ = false;
             }
             break;
 
         case kd::proto::ConnState::Idle:
-            if (tray_state_ == kd::OverlayState::ModelLoading) set_tray_state(kd::OverlayState::Idle);
+            if (engine().state == kd::OverlayState::ModelLoading) set_tray_state(kd::OverlayState::Idle);
             // A held activation is deliberately NOT started from here. This is IpcClient's view
             // of the transport, and SessionMachine reaches IDLE only when it drains the `ready`
             // *frame*, which arrives on a different queue (kMsgIpcQueue) than this notification
@@ -4189,7 +4666,7 @@ void App::on_conn_state(kd::proto::ConnState s) {
 void App::on_sidecar_lost() {
     if (quitting_) return;
     KD_LOG_WARN("sidecar connection ended");
-    if (activation_pending_) {
+    if (activation_pending_ && in_use()) {
         // A respawn reaches IDLE again and would honour the held press seconds after a crash the
         // user was never told about. A lost sidecar is something to report, not to quietly wait
         // out; pressing the hotkey again once the tray recovers is one keystroke.
@@ -4200,11 +4677,10 @@ void App::on_sidecar_lost() {
         // speech service is still down.
         show_notice(notice_line(false));
     }
-    if (target_.has_value() && !finalizing_ && hotkey_ != nullptr) hotkey_->note_session_ended();
     // Committed text stays in the document — it was correct when it was written and the
     // invariant forbids taking it back. Only the uncommitted tail is lost.
-    finish_dictation("sidecar connection ended");
-    apply(session_->on_transport(kd::TransportEvent::BrokenPipe));
+    if (in_use()) finish_dictation("sidecar connection ended");
+    apply(engine().session->on_transport(kd::TransportEvent::BrokenPipe));
 }
 
 // ─── Settings ───────────────────────────────────────────────────────────────────────────────
@@ -4212,6 +4688,7 @@ void App::on_sidecar_lost() {
 // ─── When dictation could not happen (docs/speech-service-down.md) ────────────────────────────
 
 std::string App::notice_line(bool retrying) const {
+    if (lips()) return lips_problem_;
     // Only the speech service's failure has a line of its own. Anything else — a translator that
     // crashed, a connection that would not open — shows the Error state's own "Dictation
     // stopped", and the tray, which already words those, says which.
@@ -4225,7 +4702,7 @@ void App::show_notice(const std::string& line) {
     // The tray says the same and keeps saying it after the pill has gone, until the next
     // session starts. A scheduled retry already put "…; retrying in N s" there, which says more.
     if (!line.empty() && reconnect_at_ms_ == 0) {
-        tray_reason_ = L"kvit-dictate — " + widen(line);
+        engine().reason = L"kvit-dictate — " + widen(line);
         update_tray();
     }
     KD_LOG_INFO("pill notice: %s", line.empty() ? "Dictation stopped" : line.c_str());
@@ -4311,9 +4788,15 @@ void App::show_settings() {
     kd::Settings edited = settings_;
     const bool accepted = kd::show_settings_dialog(reinterpret_cast<uintptr_t>(instance_),
                                                    reinterpret_cast<uintptr_t>(hwnd_), edited,
-                                                   manifest_);
+                                                   manifest_, std::exchange(settings_lips_page_, false));
     settings_open_ = false;
+    lips_paused_ = false;
     if (accepted) apply_settings(std::move(edited));
+    // Also after Cancel: the window may have downloaded, deleted, imported or fine-tuned something.
+    if (!quitting_) {
+        sync_lips();
+        if (no_server_) show_no_server_state();
+    }
 }
 
 void App::apply_settings(kd::Settings next) {
@@ -4342,10 +4825,11 @@ void App::apply_settings(kd::Settings next) {
     const bool previous_update_check = settings_.check_for_updates;
     const bool diagnostics_file_changed =
         next.diagnostics_file_enabled != settings_.diagnostics_file_enabled;
-    if (corpus_.active() && (!next.corpus.enabled ||
+    if (corpus_.active() && ((input_ == kd::InputKind::Lips ? !next.corpus.lips : !next.corpus.enabled) ||
                              next.corpus.dir != settings_.corpus.dir ||
                              next.corpus.video_device_id != settings_.corpus.video_device_id)) {
         // Never restart a previously selected camera on resume after consent changes.
+        if (input_ == kd::InputKind::Lips) lips_->save({});
         corpus_.close("recording settings changed", kd::json::Value::object());
     }
     if (next.start_with_windows != settings_.start_with_windows &&
@@ -4395,8 +4879,8 @@ void App::apply_settings(kd::Settings next) {
     if (injector_ != nullptr) injector_->set_config(settings_.inject);
     if (normalizer_ != nullptr) normalizer_->set_config(settings_.normalizer);
     note_rewriter_host();
-    if (commit_ != nullptr) commit_->set_params(settings_.stability);
-    if (session_ != nullptr) session_->set_config(settings_.session);
+    if (commit_ != nullptr) commit_->set_params(settings_.stability_in_effect(input_));
+    for (Engine& e : engines_) e.session->set_config(settings_.session);
     if (overlay_ != nullptr) {
         overlay_->set_style(settings_.overlay_style);
         overlay_->set_capture_excluded(settings_.overlay_hide_from_capture);
@@ -4406,11 +4890,7 @@ void App::apply_settings(kd::Settings next) {
     }
 
     if (hotkey_ != nullptr) {
-        hotkey_->stop();
-        hotkey_->set_editing(settings_.editing);
-        if (const kd::Status st = hotkey_->start(settings_.hotkey,
-                                                 reinterpret_cast<uintptr_t>(hwnd_), this);
-            !st.ok()) {
+        if (const kd::Status st = install_hotkeys(); !st.ok()) {
             MessageBoxW(hwnd_,
                         L"The new hotkey could not be installed. Another program may already own "
                         L"it. The previous one is no longer active either.",
@@ -4430,6 +4910,9 @@ void App::apply_settings(kd::Settings next) {
         }
     }
 
+    // From here on it is about voice. show_settings() sees to lip reading.
+    const About about(*this, kd::InputKind::Voice);
+
     // release-plan.md §2.2. Either field is a different conversation with a different peer, so
     // the connection is torn down and rebuilt rather than adjusted; §6.2 forbids a second
     // `ready` on one connection, which is the same rule seen from the wire.
@@ -4447,24 +4930,20 @@ void App::apply_settings(kd::Settings next) {
                     settings_.server.live_preview_in_effect() ? "on" : "off");
         reconnect_at_ms_ = 0;
         reconnect_delay_ms_ = 0;
-        loaded_model_.clear();
-        tray_reason_.clear();
+        engine().model.clear();
+        engine().reason.clear();
         if (ipc_ != nullptr) ipc_->stop();
         // Before the reconnect, not after: `translator_url()` reuses a running child rather than
         // launching a second one, so without this the client would drop the socket and reconnect
         // straight back to a translator still running the old command line. Idempotent when there
         // is no child.
         translator_.stop();
-        if (settings_.server.configured()) {
+        if (settings_.server.configured() && has_local_sidecar_option()) {
             connect_server();
         } else {
             // Emptying the box is how a user switches dictation off, and it must look like the
             // no-server state rather than like a crash.
-            no_server_ = true;
-            tray_reason_ =
-                L"Open Settings to download the English model or choose a speech service.";
-            set_tray_state(kd::OverlayState::Error);
-            update_tray();
+            show_no_server_state();
         }
         return;
     }
@@ -4475,7 +4954,7 @@ void App::apply_settings(kd::Settings next) {
         // asks for a respawn, and spawn_sidecar() reads the model id we have just written.
         KD_LOG_INFO("model changed: %s -> %s", previous_model.c_str(), settings_.model_id.c_str());
         respawn_attempts_ = 0;  // a deliberate change is not one of the five failures
-        loaded_model_.clear();
+        engine().model.clear();
         set_tray_state(kd::OverlayState::ModelLoading);
         if (ipc_ != nullptr) ipc_->stop();
     }
@@ -4484,18 +4963,19 @@ void App::apply_settings(kd::Settings next) {
 // ─── Tray ───────────────────────────────────────────────────────────────────────────────────
 
 void App::set_tray_state(kd::OverlayState s) {
-    if (tray_state_ == s) return;
-    tray_state_ = s;
-    update_tray();
+    if (engine().state == s) return;
+    engine().state = s;
+    if (in_use()) update_tray();
 }
 
 void App::update_tray() {
     if (!tray_added_) return;
+    const About in_use_now(*this, std::nullopt);
 
     // plan.md §1.6: the microphone stays open across long pauses, so "am I being listened to"
     // must never require inference. Every state gets its own words.
     const wchar_t* text = L"kvit-dictate";
-    switch (tray_state_) {
+    switch (engine().state) {
         case kd::OverlayState::Idle:         text = L"kvit-dictate — idle (mic closed)"; break;
         case kd::OverlayState::Listening:    text = L"kvit-dictate — LISTENING (mic open)"; break;
         case kd::OverlayState::Speaking:     text = L"kvit-dictate — listening, speech detected"; break;
@@ -4511,10 +4991,24 @@ void App::update_tray() {
         case kd::OverlayState::Error:        text = L"Kvit Dictate could not continue. Open Settings and choose Test."; break;
     }
 
+    if (lips()) {
+        switch (engine().state) {
+            case kd::OverlayState::Idle:         text = L"kvit-dictate — lip reading, idle (camera off)"; break;
+            case kd::OverlayState::Listening:    text = L"kvit-dictate — LIP READING (camera on)"; break;
+            case kd::OverlayState::Speaking:     text = L"kvit-dictate — LIP READING (camera on), lips moving"; break;
+            case kd::OverlayState::Finalizing:   text = L"kvit-dictate — reading the last sentence (camera off)"; break;
+            case kd::OverlayState::ModelLoading: text = L"kvit-dictate — loading the lip reading model"; break;
+            case kd::OverlayState::Editing:      text = L"kvit-dictate — editing (camera OFF)"; break;
+            case kd::OverlayState::Error:        text = L"Lip reading could not continue. Press its hotkey to try again."; break;
+            case kd::OverlayState::Warning:
+            case kd::OverlayState::Unsupported:  break;
+        }
+    }
+
     // A specific sentence beats the state's stock one. "no server configured" and "the server
     // is not answering; retrying in 8 s" are the same OverlayState and completely different
     // things to know, and the tray tooltip is the only place a user will read either.
-    std::wstring tip = tray_reason_.empty() ? std::wstring(text) : tray_reason_;
+    std::wstring tip = engine().reason.empty() ? std::wstring(text) : engine().reason;
     switch (corpus_.video_state()) {
         case kd::webcam::State::Starting: tip += L"\nStarting webcam"; break;
         case kd::webcam::State::Recording: tip += L"\nRecording webcam video"; break;
@@ -4522,7 +5016,7 @@ void App::update_tray() {
         case kd::webcam::State::Failed: tip += L"\nWebcam recording failed"; break;
         case kd::webcam::State::Off: break;
     }
-    if (!loaded_model_.empty()) tip += L"\n" + widen(loaded_model_);
+    if (!engine().model.empty()) tip += L"\n" + widen(engine().model);
 
     if (checking_microphone_) tip = L"Kvit Dictate is checking the microphone in Settings";
     NOTIFYICONDATAW nid{};
@@ -4530,12 +5024,12 @@ void App::update_tray() {
     nid.hWnd = hwnd_;
     nid.uID = kTrayId;
     nid.uFlags = NIF_TIP | NIF_ICON;
-    const auto display_state = checking_microphone_ ? kd::OverlayState::Listening : tray_state_;
+    const auto display_state = checking_microphone_ ? kd::OverlayState::Listening : engine().state;
     HICON drawn = reinterpret_cast<HICON>(kd::make_tray_icon(display_state, tray_icon_dark_));
     nid.hIcon = drawn != nullptr
                     ? drawn
-                    : LoadIcon(nullptr, tray_state_ == kd::OverlayState::Error ||
-                                                tray_state_ == kd::OverlayState::Warning
+                    : LoadIcon(nullptr, engine().state == kd::OverlayState::Error ||
+                                                engine().state == kd::OverlayState::Warning
                                             ? IDI_WARNING
                                             : IDI_APPLICATION);
     lstrcpynW(nid.szTip, tip.c_str(), ARRAYSIZE(nid.szTip));
@@ -4572,20 +5066,44 @@ void App::poll_taskbar_theme() {
 void App::show_tray_menu() {
     HMENU menu = CreatePopupMenu();
     if (menu == nullptr) return;
-    AppendMenuW(menu, MF_STRING, kMenuToggle,
-                target_.has_value() ? L"Stop dictation" : L"Start dictation");
-    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    if (!loaded_model_.empty()) {
-        AppendMenuW(menu, MF_STRING | MF_DISABLED, 0, (L"Model: " + widen(loaded_model_)).c_str());
+    const bool ready = lips_ready();
+    if (target_.has_value()) {
+        AppendMenuW(menu, MF_STRING, kMenuToggle,
+                    lips() ? L"Stop dictating by lip reading" : L"Stop dictating by voice");
     } else {
-        AppendMenuW(menu, MF_STRING | MF_DISABLED, 0, L"Model: not loaded");
+        const auto keys = [this](kd::InputKind kind) {
+            const kd::HotkeySpec& k = settings_.hotkey_of(kind);
+            return k.vk == 0 ? std::wstring() : L"\t" + widen(k.to_display_string());
+        };
+        AppendMenuW(menu, MF_STRING, kMenuInputVoice,
+                    (L"Dictate by voice" + keys(kd::InputKind::Voice)).c_str());
+        AppendMenuW(menu, MF_STRING, kMenuInputLips,
+                    ready ? (L"Dictate by lip reading" + keys(kd::InputKind::Lips)).c_str()
+                          : L"Set up lip reading…");
+    }
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    {
+        const Engine& voice = engines_[static_cast<size_t>(kd::InputKind::Voice)];
+        const Engine& reader = engines_[static_cast<size_t>(kd::InputKind::Lips)];
+        AppendMenuW(menu, MF_STRING | MF_DISABLED, 0,
+                    (L"Voice: " + (voice.model.empty() ? std::wstring(L"not loaded") : widen(voice.model))).c_str());
+        if (ready) {
+            const std::wstring now = !reader.model.empty()    ? widen(reader.model)
+                                     : !lips_problem_.empty() ? widen(lips_problem_)
+                                     : lips_->running()       ? std::wstring(L"loading")
+                                                              : std::wstring(L"loads when you press its hotkey");
+            AppendMenuW(menu, MF_STRING | MF_DISABLED, 0, (L"Lip reading: " + now).c_str());
+        }
     }
     // The corpus says so for as long as it is recording. An enabled collection that gave no
     // sign of itself would be exactly the thing plan.md §1.9 is written to prevent, whatever the
     // setting said a fortnight ago when it was switched on.
-    if (settings_.corpus.enabled) {
+    if (settings_.corpus.enabled || settings_.corpus.lips) {
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-        if (corpus_.active()) {
+        if (corpus_.active() && lips()) {
+            AppendMenuW(menu, MF_STRING | MF_DISABLED, 0,
+                        audio_running_ ? L"● Saving pictures of your lips, and the text" : L"Recording paused");
+        } else if (corpus_.active()) {
             const auto camera = corpus_.video_state();
             const wchar_t* label = camera == kd::webcam::State::Recording
                 ? L"● Saving audio and webcam video"
@@ -4596,7 +5114,10 @@ void App::show_tray_menu() {
         } else if (corpus_skip_) {
             AppendMenuW(menu, MF_STRING | MF_DISABLED, 0, L"Skipping this recording");
         } else {
-            AppendMenuW(menu, MF_STRING | MF_DISABLED, 0, L"Recording enabled");
+            AppendMenuW(menu, MF_STRING | MF_DISABLED, 0,
+                        !settings_.corpus.lips      ? L"Recording enabled for voice"
+                        : !settings_.corpus.enabled ? L"Recording enabled for lip reading"
+                                                    : L"Recording enabled for voice and lip reading");
         }
         AppendMenuW(menu, MF_STRING | (corpus_skip_ ? MF_CHECKED : MF_UNCHECKED), kMenuCorpusSkip,
                     L"Do not record this session");
@@ -4781,7 +5302,8 @@ void App::shutdown() {
     KillTimer(hwnd_, kUpdateTimer);
     if (hotkey_ != nullptr) hotkey_->stop();
     corpus_.stop_video();
-    if (audio_running_ && capture_ != nullptr) capture_->stop();
+    close_input();
+    if (lips_ != nullptr) lips_->stop();
     if (anchor_ != nullptr) anchor_->stop();
     if (ipc_ != nullptr) ipc_->stop();  // the job object kills the child even if it ignores us
     // The socket first, then the child: a translator killed mid-write would look like a crash in

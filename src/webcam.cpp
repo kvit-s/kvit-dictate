@@ -16,6 +16,7 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <functional>
 #include <mutex>
 
 #include "util/log.h"
@@ -191,7 +192,8 @@ private:
     ComPtr<IMFSample> sample_;
 };
 
-HRESULT configure(IMFSourceReader* reader, IMFMediaType** output, bool prefer_1080p) {
+HRESULT configure(IMFSourceReader* reader, IMFMediaType** output, const GUID& format,
+                  bool prefer_1080p) {
     const double width = prefer_1080p ? 1920 : 1280;
     const double height = prefer_1080p ? 1080 : 720;
     struct Mode {
@@ -215,22 +217,25 @@ HRESULT configure(IMFSourceReader* reader, IMFMediaType** output, bool prefer_10
                      [](const Mode& a, const Mode& b) { return a.score < b.score; });
     for (const auto& mode : modes) {
         if (FAILED(reader->SetCurrentMediaType(kVideo, nullptr, mode.type.Get()))) continue;
-        ComPtr<IMFMediaType> nv12;
-        KD_MF_TRY(MFCreateMediaType(&nv12));
-        KD_MF_TRY(nv12->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video));
-        KD_MF_TRY(nv12->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12));
+        ComPtr<IMFMediaType> wanted;
+        KD_MF_TRY(MFCreateMediaType(&wanted));
+        KD_MF_TRY(wanted->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video));
+        KD_MF_TRY(wanted->SetGUID(MF_MT_SUBTYPE, format));
         UINT64 size = 0;
         KD_MF_TRY(mode.type->GetUINT64(MF_MT_FRAME_SIZE, &size));
-        KD_MF_TRY(nv12->SetUINT64(MF_MT_FRAME_SIZE, size));
-        if (FAILED(reader->SetCurrentMediaType(kVideo, nullptr, nv12.Get()))) continue;
+        KD_MF_TRY(wanted->SetUINT64(MF_MT_FRAME_SIZE, size));
+        if (FAILED(reader->SetCurrentMediaType(kVideo, nullptr, wanted.Get()))) continue;
         return reader->GetCurrentMediaType(kVideo, output);
     }
     return MF_E_INVALIDMEDIATYPE;
 }
 
-HRESULT read_camera(IMFMediaSource* source, const std::filesystem::path& path,
-                    std::stop_token stop, std::atomic<State>& state, const AudioClock& audio,
-                    Encoder& encoder, const wchar_t* device, bool prefer_1080p) {
+// `take` gets every frame, with the format the frames are in.
+using Take = std::function<HRESULT(IMFSample*, IMFMediaType*, int64_t timestamp, int64_t arrival)>;
+
+HRESULT read_camera(IMFMediaSource* source, std::stop_token stop, std::atomic<State>& state,
+                    const GUID& format, const Take& take, const wchar_t* device,
+                    bool prefer_1080p) {
     auto frames = Microsoft::WRL::Make<Frames>();
     if (!frames) return E_OUTOFMEMORY;
     ComPtr<IMFAttributes> options;
@@ -240,7 +245,7 @@ HRESULT read_camera(IMFMediaSource* source, const std::filesystem::path& path,
     ComPtr<IMFSourceReader> reader;
     KD_MF_TRY(MFCreateSourceReaderFromMediaSource(source, options.Get(), &reader));
     ComPtr<IMFMediaType> type;
-    KD_MF_TRY(configure(reader.Get(), &type, prefer_1080p));
+    KD_MF_TRY(configure(reader.Get(), &type, format, prefer_1080p));
     if (stop.stop_requested()) return S_OK;
     CameraExposure exposure(source, device);
     FrameRateGuard fixed_rate(exposure);
@@ -258,19 +263,17 @@ HRESULT read_camera(IMFMediaSource* source, const std::filesystem::path& path,
             KD_MF_TRY(reader->GetCurrentMediaType(kVideo, &type));
         }
         if (!frame) continue;  // a stream tick
-        if (!started) {
-            KD_MF_TRY(encoder.open(path, type.Get()));
-            started = true;
-        }
-        KD_MF_TRY(encoder.write(frame.Get(), timestamp, arrival, audio));
+        started = true;
+        KD_MF_TRY(take(frame.Get(), type.Get(), timestamp, arrival));
         State expected = State::Starting;
         state.compare_exchange_strong(expected, State::Recording);
     }
     return S_OK;
 }
 
-HRESULT capture(const std::filesystem::path& path, const std::string& id, std::stop_token stop,
-                std::atomic<State>& state, const AudioClock& audio, bool prefer_1080p) {
+// Open the camera with this link and hand it to `use`, which closes it.
+HRESULT with_camera(const std::string& id, std::stop_token stop,
+                    const std::function<HRESULT(IMFMediaSource*, const wchar_t* link)>& use) {
     Media media;
     KD_MF_TRY(media.status);
     ComPtr<IMFAttributes> attrs;
@@ -280,7 +283,34 @@ HRESULT capture(const std::filesystem::path& path, const std::string& id, std::s
     if (stop.stop_requested()) return S_OK;
     ComPtr<IMFMediaSource> source;
     KD_MF_TRY(MFCreateDeviceSource(attrs.Get(), &source));
-    return record_source(source.Get(), path, stop, state, audio, link.c_str(), prefer_1080p);
+    return use(source.Get(), link.c_str());
+}
+
+// The rows of an RGB32 frame, whichever way round they are stored.
+HRESULT show(IMFSample* sample, IMFMediaType* type, double seconds, const Viewer::Sink& sink) {
+    UINT32 width = 0, height = 0;
+    KD_MF_TRY(MFGetAttributeSize(type, MF_MT_FRAME_SIZE, &width, &height));
+    ComPtr<IMFMediaBuffer> buffer;
+    KD_MF_TRY(sample->ConvertToContiguousBuffer(&buffer));
+    ComPtr<IMF2DBuffer> rows;
+    if (SUCCEEDED(buffer.As(&rows))) {
+        BYTE* top = nullptr;
+        LONG stride = 0;
+        KD_MF_TRY(rows->Lock2D(&top, &stride));
+        sink({seconds, width, height, stride, top});
+        return rows->Unlock2D();
+    }
+    UINT32 declared = 0;
+    const LONG stride = SUCCEEDED(type->GetUINT32(MF_MT_DEFAULT_STRIDE, &declared))
+                            ? static_cast<LONG>(declared) : static_cast<LONG>(width * 4);
+    BYTE* data = nullptr;
+    DWORD length = 0;
+    KD_MF_TRY(buffer->Lock(&data, nullptr, &length));
+    const size_t pitch = static_cast<size_t>(std::abs(stride));
+    const bool whole = pitch >= width * 4ull && length >= pitch * height;
+    if (whole) sink({seconds, width, height, stride, stride < 0 ? data + pitch * (height - 1) : data});
+    buffer->Unlock();
+    return whole ? S_OK : MF_E_BUFFERTOOSMALL;
 }
 }  // namespace
 
@@ -288,8 +318,14 @@ HRESULT record_source(IMFMediaSource* source, const std::filesystem::path& path,
                       std::stop_token stop, std::atomic<State>& state, const AudioClock& audio,
                       const wchar_t* device, bool prefer_1080p) {
     Encoder encoder;
+    bool open = false;
+    const Take write = [&](IMFSample* frame, IMFMediaType* type, int64_t timestamp, int64_t arrival) {
+        if (!open) KD_MF_TRY(encoder.open(path, type));
+        open = true;
+        return encoder.write(frame, timestamp, arrival, audio);
+    };
     const HRESULT result = stop.stop_requested() ? S_OK :
-        read_camera(source, path, stop, state, audio, encoder, device, prefer_1080p);
+        read_camera(source, stop, state, MFVideoFormat_NV12, write, device, prefer_1080p);
     source->Shutdown();
     const HRESULT saved = encoder.finish();
     if (FAILED(saved)) {
@@ -299,6 +335,22 @@ HRESULT record_source(IMFMediaSource* source, const std::filesystem::path& path,
         std::filesystem::remove(std::filesystem::path(path).replace_extension(L".csv"), ec);
     }
     return FAILED(result) ? result : saved;
+}
+
+HRESULT view_source(IMFMediaSource* source, std::stop_token stop, std::atomic<State>& state,
+                    const Viewer::Sink& sink, const wchar_t* device) {
+    int64_t origin = 0;
+    bool first = true;
+    // The camera's own times space the pictures evenly. The arrival of the first one places them.
+    const Take take = [&](IMFSample* frame, IMFMediaType* type, int64_t timestamp, int64_t arrival) {
+        if (first) origin = arrival - timestamp;
+        first = false;
+        return show(frame, type, static_cast<double>(origin + timestamp) / kSecond, sink);
+    };
+    const HRESULT result = stop.stop_requested() ? S_OK :
+        read_camera(source, stop, state, MFVideoFormat_RGB32, take, device, false);
+    source->Shutdown();
+    return result;
 }
 
 std::vector<Device> devices() {
@@ -399,37 +451,69 @@ HRESULT Encoder::finish() {
     return timing_ ? result : E_FAIL;
 }
 
-void Recorder::start(const std::filesystem::path& path, const std::string& id, bool prefer_1080p) {
-    wait();
-    if (id.empty()) return;
-    state_ = State::Starting;
+namespace {
+// What Recorder and Viewer have in common: one camera, on a thread that owns it.
+void start_worker(std::jthread& worker, std::atomic<State>& state,
+                  std::function<HRESULT(std::stop_token)> work) {
+    state = State::Starting;
     try {
-        worker_ = std::jthread([this, path, id, prefer_1080p](std::stop_token stop) {
+        worker = std::jthread([&state, work = std::move(work)](std::stop_token stop) {
             HRESULT hr = E_FAIL;
             try {
-                hr = capture(path, id, stop, state_, audio, prefer_1080p);
+                hr = work(stop);
             } catch (...) {
                 KD_LOG_WARN("webcam capture interrupted");
             }
-            if (FAILED(hr)) KD_LOG_WARN("webcam recording failed (0x%08lx)", hr);
+            if (FAILED(hr)) KD_LOG_WARN("webcam stopped (0x%08lx)", hr);
             if (hr == S_FALSE) KD_LOG_INFO("dictation stopped before the first webcam frame");
-            state_ = FAILED(hr) ? State::Failed : State::Off;
+            state = FAILED(hr) ? State::Failed : State::Off;
         });
     } catch (...) {
-        state_ = State::Failed;
+        state = State::Failed;
     }
 }
 
-void Recorder::stop() {
-    if (!worker_.joinable()) return;
-    worker_.request_stop();
-    State state = state_.load();
+void stop_worker(std::jthread& worker, std::atomic<State>& shared) {
+    if (!worker.joinable()) return;
+    worker.request_stop();
+    State state = shared.load();
     while (state == State::Starting || state == State::Recording) {
-        if (state_.compare_exchange_weak(state, State::Stopping)) break;
+        if (shared.compare_exchange_weak(state, State::Stopping)) break;
     }
 }
+}  // namespace
+
+void Recorder::start(const std::filesystem::path& path, const std::string& id, bool prefer_1080p) {
+    wait();
+    if (id.empty()) return;
+    start_worker(worker_, state_, [this, path, id, prefer_1080p](std::stop_token stop) {
+        return with_camera(id, stop, [&](IMFMediaSource* source, const wchar_t* link) {
+            return record_source(source, path, stop, state_, audio, link, prefer_1080p);
+        });
+    });
+}
+
+void Recorder::stop() { stop_worker(worker_, state_); }
 
 void Recorder::wait() {
+    stop();
+    if (worker_.joinable()) worker_.join();
+    state_ = State::Off;
+}
+
+void Viewer::start(const std::string& id, Sink sink) {
+    wait();
+    if (id.empty()) return;
+    start_worker(worker_, state_, [this, id, sink = std::move(sink)](std::stop_token stop) {
+        return with_camera(id, stop, [&](IMFMediaSource* source, const wchar_t* link) {
+            return view_source(source, stop, state_, sink, link);
+        });
+    });
+}
+
+void Viewer::stop() { stop_worker(worker_, state_); }
+
+void Viewer::wait() {
     stop();
     if (worker_.joinable()) worker_.join();
     state_ = State::Off;

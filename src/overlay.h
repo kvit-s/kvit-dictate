@@ -309,6 +309,13 @@ public:
     // is its evidence.
     void set_not_hearing(bool not_hearing);
 
+    // Words for the state of a session, in place of "Listening" and "Editing — microphone off".
+    // Lip reading sets them, because its device is a camera and it has more to say: no face, too
+    // dark, still reading. Unlike "Listening" the line stays once there is text, since the camera
+    // is on. Empty goes back to the state's own words. The states without a session (loading, an
+    // error, a window that cannot be typed into) always keep their own.
+    void set_status(std::string_view status);
+
     // Position. An absent anchor means "no usable estimate", which drives the fallback the
     // config in anchor.h selected — the overlay never invents a position from a stale anchor.
     void set_anchor(const std::optional<anchor::Anchor>& a);

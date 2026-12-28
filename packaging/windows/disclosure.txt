@@ -6,9 +6,15 @@ For English dictation on this PC, choose Download speech model in Settings. The 
 
 If you choose a speech service, the app sends it your audio and any vocabulary you enter. Live preview can send the same audio several times and cost more. Use HTTPS to protect audio in transit. A remote service needs HTTPS to receive an API key. A service may keep data under its own terms.
 
+Lip reading
+
+The app can also read your lips from a webcam. This is off until you choose Download lip reading in Settings. The download is about 2 GB from python.org, pypi.org, Google and Hugging Face. The app checks every file. Lip reading then has a shortcut of its own, which opens the webcam instead of the microphone. For this the app starts a private copy of Python from %LOCALAPPDATA%\kvit-dictate\lips. The pictures are read on this PC and not sent anywhere.
+
+The app does not save these pictures while you dictate unless you choose Save lip reading dictations in Advanced settings. If you fine-tune lip reading on your own lips, that session saves small grey pictures of your face and mouth, and the model that learned from them, on this PC. A button in Settings deletes them.
+
 Keyboard, microphone and text
 
-The app uses system-wide keyboard and mouse hooks for the shortcut, editing and changes of focus. It does not keep a keystroke log. It starts kvit-asrd.exe in the background for both speech options.
+The app uses system-wide keyboard and mouse hooks for the shortcut, editing and changes of focus. It does not keep a keystroke log. It starts kvit-asrd.exe from its own folder in the background for both speech options.
 
 In Settings, Check microphone opens the selected input for up to 15 seconds and shows its level. This check does not save or send audio. Choose Stop check to end it early.
 
@@ -18,9 +24,9 @@ The app normally pastes by temporarily replacing the clipboard. Other clipboard 
 
 Files and updates
 
-New installations leave recordings, text recovery and diagnostic files off. Upgrades keep saved choices. Check Advanced settings before dictating. Optional recordings include audio, transcripts and, if selected, the full webcam view. Video stays on this PC. Esc removes video but can leave audio and transcripts. Choose Do not record this session in the tray menu before you finish to discard the recording.
+New installations leave recordings, text recovery and diagnostic files off. Upgrades keep saved choices. Check Advanced settings before dictating. Optional voice recordings include audio, transcripts and, if selected, the full webcam view. Optional lip reading recordings include small grey pictures of your face and mouth, and the text. Video and pictures stay on this PC. Esc removes them but can leave audio and transcripts. Choose Do not record this session in the tray menu before you finish to discard the recording.
 
-The app stores settings, the model and any recovery files under %LOCALAPPDATA%\kvit-dictate. Recovery files contain plain text. The uninstaller offers to remove the whole folder.
+The app stores settings, the models and any recovery files under %LOCALAPPDATA%\kvit-dictate. Recovery files contain plain text. The uninstaller offers to remove the whole folder.
 
 By default the app checks GitHub for updates daily. You can turn this off in Settings. The app asks before installing an update.
 

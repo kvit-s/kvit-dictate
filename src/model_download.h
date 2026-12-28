@@ -35,6 +35,7 @@
 #include <string>
 #include <string_view>
 
+#include "download.h"
 #include "util/result.h"
 
 namespace kd {
@@ -75,9 +76,6 @@ Result<RegistryLocation> parse_registry_answer(std::string_view json_text);
 // Every pinned file present with its pinned size. With `hash`, also its SHA-256 (about two
 // seconds for 728 MB). Fails naming the first file that is wrong.
 Status verify_model_dir(const CatalogModel& model, const std::filesystem::path& dir, bool hash);
-
-// SHA-256 of a file, lowercase hex. Exposed for the tests.
-Result<std::string> sha256_file(const std::filesystem::path& file);
 
 using DownloadProgress = std::function<void(uint64_t done_bytes, uint64_t total_bytes)>;
 

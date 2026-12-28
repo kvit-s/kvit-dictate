@@ -10,12 +10,16 @@
 
 #include <algorithm>
 #include <chrono>
+#include <filesystem>
 #include <fstream>
 #include <string>
 #include <vector>
 
+#include <windows.h>
+
 #include "corpus.h"
 #include "history.h"
+#include "speech_habits.h"
 #include "kd_test.h"
 
 namespace {
@@ -134,6 +138,109 @@ KD_TEST(corpus, history_of_a_killed_session_falls_back_to_its_finals) {
     KD_CHECK_EQ(e.reason, std::string("unfinished"));
     KD_CHECK_EQ(e.started, std::string("2026-09-08T13:43:56"));
     KD_CHECK_EQ(e.audio_ms, uint64_t{5000});
+}
+
+KD_TEST(corpus, a_lip_reading_session_is_saved_without_sound_and_esc_deletes_its_pictures) {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / ("kvit-corpus-lips-" + std::to_string(GetCurrentProcessId()));
+    fs::remove_all(root);
+    kd::CorpusConfig cfg;
+    cfg.dir = root;
+    const auto touch = [](const fs::path& p) { std::ofstream(p) << "x"; };
+    const auto one = [](std::string text) {
+        kd::json::Value v = kd::json::Value::object();
+        v.set("text", kd::json::Value::string(std::move(text)));
+        return v;
+    };
+    kd::Corpus corpus;
+
+    // Saving voice dictations is not saving pictures of a face.
+    cfg.enabled = true;
+    KD_CHECK(corpus.open_lips(cfg, "s1", kd::json::Value::object()).ok());
+    KD_CHECK(!corpus.active());
+    KD_CHECK(!fs::exists(root));
+
+    // Nor the other way around.
+    cfg.enabled = false;
+    cfg.lips = true;
+    KD_CHECK(corpus.open(cfg, "s2", kd::json::Value::object()).ok());
+    KD_CHECK(!corpus.active());
+    KD_CHECK(!fs::exists(root));
+
+    KD_REQUIRE(corpus.open_lips(cfg, "s3", kd::json::Value::object()).ok());
+    KD_CHECK(corpus.active());
+    const fs::path kept = corpus.session_dir();
+    corpus.start_video();  // what the app calls on resuming. The webcam is not for this.
+    corpus.flush_sizes();
+    const int16_t sound[4] = {};
+    corpus.append_audio(sound, 4, 0);
+    corpus.event("final", one("Open the widow."));
+    touch(kept / "sentence-01.npz");
+    corpus.close("stopped", [] {
+        kd::json::Value v = kd::json::Value::object();
+        v.set("delivered", kd::json::Value::string(std::string("Open the window.")));
+        return v;
+    }());
+    KD_CHECK(!corpus.active());
+    KD_CHECK(fs::exists(kept / "sentence-01.npz"));
+    KD_CHECK(!fs::exists(kept / "audio.wav"));
+
+    const auto history = kd::read_history(root);
+    KD_REQUIRE_EQ(history.size(), size_t{1});
+    KD_CHECK(history[0].lips);
+    KD_CHECK(history[0].finished);
+    KD_CHECK_EQ(history[0].text, std::string("Open the window."));
+    const std::string page = kd::render_history_html(history, "2026-11-08T01:30:00");
+    KD_CHECK(page.find("lip reading</span>") != std::string::npos);
+    KD_CHECK(page.find("<button class=\"play\">") == std::string::npos);
+    KD_CHECK(page.find("<button class=\"copy\">") != std::string::npos);
+    KD_CHECK(kd::read_speech_sessions(root).empty());
+
+    KD_REQUIRE(corpus.open_lips(cfg, "s4", kd::json::Value::object()).ok());
+    const fs::path cancelled = corpus.session_dir();
+    touch(cancelled / "sentence-01.npz");
+    touch(cancelled / "sentence-02.npz");
+    corpus.discard_video();
+    corpus.close("Esc", kd::json::Value::object());
+    KD_CHECK(!fs::exists(cancelled / "sentence-01.npz"));
+    KD_CHECK(!fs::exists(cancelled / "sentence-02.npz"));
+    KD_CHECK(fs::exists(cancelled / "events.jsonl"));
+
+    // "Do not record this session" removes what the app wrote, and nothing else.
+    KD_REQUIRE(corpus.open_lips(cfg, "s6", kd::json::Value::object()).ok());
+    const fs::path skipped = corpus.session_dir();
+    touch(skipped / "sentence-01.npz");
+    touch(skipped / "sentence-02.tmp");
+    KD_CHECK(corpus.discard());
+    KD_CHECK(!corpus.active());
+    KD_CHECK(!fs::exists(skipped));
+    KD_REQUIRE(corpus.open_lips(cfg, "s7", kd::json::Value::object()).ok());
+    const fs::path shared = corpus.session_dir();
+    touch(shared / "sentence-01.npz");
+    touch(shared / "sentence-notes.txt");
+    KD_CHECK(corpus.discard());
+    KD_CHECK(!fs::exists(shared / "sentence-01.npz"));
+    KD_CHECK(!fs::exists(shared / "events.jsonl"));
+    KD_CHECK(fs::exists(shared / "sentence-notes.txt"));
+
+    // The size and age limits are for these recordings too, with or without their pictures.
+    const auto old = fs::file_time_type::clock::now() - std::chrono::hours(120);
+    fs::last_write_time(kept, old);
+    fs::last_write_time(cancelled, old);
+    cfg.max_age_days = 1;
+    KD_REQUIRE(corpus.open_lips(cfg, "s8", kd::json::Value::object()).ok());
+    corpus.close("stopped", kd::json::Value::object());
+    KD_CHECK(!fs::exists(kept));
+    KD_CHECK(!fs::exists(cancelled));
+
+    // And voice after lips has its sound again.
+    cfg.enabled = true;
+    KD_REQUIRE(corpus.open(cfg, "s5", kd::json::Value::object()).ok());
+    corpus.append_audio(sound, 4, 0);
+    const fs::path voice = corpus.session_dir();
+    corpus.close("stopped", kd::json::Value::object());
+    KD_CHECK_EQ(fs::file_size(voice / "audio.wav"), uintmax_t{44 + 8});
+    fs::remove_all(root);
 }
 
 KD_TEST(corpus, the_history_page_escapes_text_and_groups_by_day) {

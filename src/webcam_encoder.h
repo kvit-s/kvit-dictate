@@ -40,6 +40,10 @@ HRESULT record_source(IMFMediaSource* source, const std::filesystem::path& path,
                       std::stop_token stop, std::atomic<State>& state, const AudioClock& audio,
                       const wchar_t* device = nullptr, bool prefer_1080p = false);
 
+// The same for pictures instead of a file.
+HRESULT view_source(IMFMediaSource* source, std::stop_token stop, std::atomic<State>& state,
+                    const Viewer::Sink& sink, const wchar_t* device = nullptr);
+
 // The same writer can take camera frames or generated NV12 samples in tests.
 // Its caller initializes COM and Media Foundation for its lifetime.
 class Encoder {

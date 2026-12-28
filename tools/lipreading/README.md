@@ -1,5 +1,10 @@
 # Guided lip reading
 
+The app has this session built in, under **Settings → Lip reading → Fine-tune on
+my lips…**, and needs none of the setup below. See
+[Dictating by lip reading](../../docs/lip-reading.md). This tool is the version
+for experiments, where you can change the recipe and choose the folder.
+
 This separate Windows tool measures whether personal training helps FLARE read
 new sentences from a webcam. It uses the camera selected in Kvit Dictate and
 leaves ordinary dictation unchanged. It doesn't open a microphone or send

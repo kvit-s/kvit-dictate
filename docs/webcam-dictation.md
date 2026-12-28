@@ -6,14 +6,16 @@ whether video can help someone dictate English notes quietly in a noisy room or
 by mouthing words silently. The published accuracy figures come from other
 projects, reviewed on 26 December 2026.
 
-The [guided lip reading tool](../tools/lipreading/README.md) records a separate
-set of 80 prompts without sound. It compares the same 20 reserved clips before
-and after personal training on the other 60. It runs outside the installed app.
+To dictate by lip reading instead of the microphone, see
+[Dictating by lip reading](lip-reading.md). That is a separate input with
+[recordings of its own](lip-reading.md#saving-dictations), and the ones described
+here are made only when you dictate by voice. The app doesn't combine sound and picture. This page is about data for
+trying that.
 
 ## Recording files
 
-Under **Settings → Advanced settings → Dictation recordings**, enable saving
-audio and transcripts and choose a webcam. The camera defaults to **Off**,
+Under **Settings → Advanced settings → Dictation recordings**, tick
+**Save voice dictations: audio and text** and choose a webcam. The camera defaults to **Off**,
 including for existing audio collections. Each dictation uses the selected
 camera only. If the camera is unavailable, dictation continues with audio.
 The tray shows recording status. Choose **Open the recordings folder** from the
@@ -260,11 +262,9 @@ and report any uncorrected changes in meaning separately.
   Reject uncertain alignments and check a sample against the recording. If
   someone says “Monday, sorry, Tuesday” and submits “Tuesday”, the video still
   includes all three words. Use corrections only when they match the take.
-- **Display.** For a future silent mode, leave the microphone closed.
-  First return one draft after recording stops, with the current
-  correction window, Enter to insert and Esc to discard. Keep video local and
-  separate from the [audio protocol](protocol.md). Then try computing visual
-  features during capture, as [Hush does](https://github.com/sam-siavoshian/hush/blob/main/hush/stream.py).
+- **Display.** [Lip reading](lip-reading.md) shows a sentence once the lips have
+  rested, with the usual correction window. To show words earlier, compute
+  visual features during capture, as [Hush does](https://github.com/sam-siavoshian/hush/blob/main/hush/stream.py).
   Time the first useful preview and the final draft after stopping, reporting
   median and 95th percentile delays. Count revisions and check for accumulating
   delay on longer notes. Processing a complete clip quickly does not establish

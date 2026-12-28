@@ -5,6 +5,8 @@ edit the words in a small preview near the cursor before inserting them. Local
 recognition runs on the CPU. It works offline after the model download, without a
 GPU, Python, an account or an API key.
 
+If you would rather not be heard, it can also [read your lips from a webcam](#dictating-by-lips).
+
 ## Windows installation
 
 Use **x64 Windows 10 version 1809 or later, or Windows 11** and a microphone.
@@ -59,6 +61,28 @@ Upgrades preserve settings. Check **Hotkey**, **When I speak** and **Advanced se
 before the first dictation after upgrading. To launch at sign-in, select
 **Start kvit-dictate with Windows** in Settings.
 
+## Dictating by lips
+
+Kvit Dictate can read your lips from a webcam, so you can dictate in a whisper or without a sound. It
+makes more mistakes than speech recognition, and you correct them in the preview before Enter. It has a
+shortcut of its own, **Win+J** at first, so either way of dictating is one key press away.
+
+1. Open **Settings → Lip reading**, choose **Download lip reading** (about 2 GB, once) and select the
+   webcam. No Python or other program is needed. You can use lip reading without the speech model.
+2. Choose **OK**. The model then stays in memory, which takes 2.2 GB. You can turn that off on the
+   Lip reading page.
+3. Press **Win+J**, say or mouth a sentence, and rest your lips for a second. Its text appears in the
+   preview a moment later.
+4. For fewer mistakes, choose **Fine-tune on my lips…** and record 80 short sentences in the way you
+   will dictate: aloud, whispered or silently.
+
+In a test with one person who read aloud with the microphone off, the original model got 16% of the
+words wrong, and 7.5% after fine-tuning. Expect clearly more mistakes when you make no sound. Lip
+reading has run with saved clips and a video file in place of the camera. It hasn't been used live
+with a webcam or on a second PC yet.
+[`docs/lip-reading.md`](docs/lip-reading.md) has the details, the measurements and an open question
+about the model's licence.
+
 ## Privacy
 
 The desktop app starts `kvit-asrd.exe` for both speech options. With **On this PC**,
@@ -66,6 +90,13 @@ the helper uses the local model and the app disables remote text cleanup.
 With **A speech service**, the app sends your audio and vocabulary to the service
 you choose. Live preview can send audio repeatedly and increase charges.
 See the [speech service guide](docs/setup.md) for the address, model and key.
+
+With lip reading, the webcam opens when you press its shortcut and closes when you finish, and the
+microphone stays closed. A private copy of Python on this PC reads the pictures. They aren't sent
+anywhere or saved while you dictate, unless you choose **Save lip reading dictations**. A fine-tuning
+session always saves small grey pictures of your face and mouth on this PC, and Settings can delete
+them. The files come from python.org, pypi.org, Google and Hugging Face when you choose
+**Download lip reading**, and the app checks each one against a built-in SHA-256.
 
 The app uses system-wide keyboard and mouse hooks to detect the shortcut, editing
 and focus changes. It doesn't log keystrokes. Avoid dictating secrets. The app can
@@ -87,16 +118,17 @@ leaves the following options off. Existing settings files may have them on.
 |---|---|
 | Save pending text | `recover.txt` holds the pending preview in plain text. After an interruption, choose **Copy unsent text** from the tray menu. The next session can replace the file. |
 | Keep the last dictation | `last-dictation.txt` holds one submission in plain text for copying from the tray. |
-| Save audio and transcripts | `corpus` contains session folders. The app removes older recognized recordings when starting a session over the default 8 GiB limit. Extra files can prevent cleanup. |
+| Save voice dictations | `corpus` contains session folders. The app removes older recognized recordings when starting a session over the default 8 GiB limit. Extra files can prevent cleanup. |
 | Webcam | If selected, the app saves the full camera view alongside audio. Video stays local. See [webcam recordings](docs/webcam-dictation.md). |
+| Save lip reading dictations | Small grey pictures of your face and mouth, and the text, in session folders beside the voice ones and under the same limit. |
 | Diagnostic log | `logs` can include timings, service addresses and application and window names. Review logs before sharing them. |
 
 Turning off a text recovery option deletes its file. When idle, choose **Clear
 unsent and last dictation text** in the tray menu to clear both copies. This leaves
 recordings, logs and clipboard history alone.
 
-With recordings enabled, **Esc** discards pending text and removes session video.
-Audio and transcripts can remain. Before finishing, choose **Do not record this
+With recordings enabled, **Esc** discards pending text and removes session video
+or lip reading pictures. Audio and transcripts can remain. Before finishing, choose **Do not record this
 session** in the tray menu to remove the current recording and skip both recovery
 files for this session. This cannot recall data already sent to a speech service.
 Turning recording off keeps past recordings, including any older `corpus\revisions`
@@ -108,7 +140,7 @@ clips. Use **Open the recordings folder** while recording is enabled to find the
 |---|---|
 | Settings opens instead of dictation | Finish the download or enter a speech service address. **Test** loads the local model or checks the service address. It doesn't use the microphone. |
 | Typing goes into the dictation preview | Press **Esc** to discard the dictation and release the keyboard immediately. If needed, right-click the Dictate icon by the clock and choose **Quit**. |
-| The app asks where to type | Click a text field and press your shortcut again. While the model loads, typing cancels the wait and goes to the active window. |
+| The app asks where to type | Click a text field and press your shortcut again. While the speech model loads, typing cancels the wait and goes to the active window. A lip reading shortcut keeps waiting for its model while you type. |
 | The microphone level stays flat | Check mute, select a different input and choose **Check microphone** again. The meter detects sound, including background noise. |
 | The microphone won't open | Select a connected microphone. Choose **Windows permissions** and check access for desktop apps. |
 | The preview is missing on a remote desktop | In Advanced settings, clear **Hide the preview from screen sharing and screenshots**. |
@@ -122,7 +154,7 @@ installing an update. The ZIP version offers the release page. Finish dictating
 before running an installer, since setup can close a running copy.
 
 Uninstall through Windows Settings. The default keeps the data folder, including
-the downloaded model. If you choose to delete that folder, Windows also removes
+the downloaded models. If you choose to delete that folder, Windows also removes
 any other files in it. Recordings stored elsewhere remain. For the ZIP, turn off
 launch at sign-in, quit the app and delete the extracted folder. Remove the data
 folder separately only if you no longer need it for another copy.
@@ -134,6 +166,7 @@ flowchart LR
     A["Windows app<br/>shortcut, microphone, preview"] <-->|local WebSocket| B["kvit-asrd.exe"]
     B --> C["English model on this PC"]
     B --> D["Optional speech service"]
+    A <--> E["Optional lip reading on this PC<br/>private Python, webcam pictures"]
 ```
 
 The desktop app validates the target window before insertion. When the recognizer
@@ -147,6 +180,11 @@ src/
   main.cpp            tray, message loop, lifecycle          (the single-threaded serialisation point)
   translator.{h,cpp}  launching and supervising kvit-asrd    ← job object, fixed image path
   asrd/               kvit-asrd.exe: speech engine and service client
+  lip_reader.{h,cpp}  webcam pictures → text                 ← the conversation half is pure and tested
+  lip_setup.{h,cpp}   the lip reading download               ← every file pinned by SHA-256
+  lip_session.{h,cpp} fine-tuning on one's own lips, as a guided window
+  lips/               the Python worker that finds the mouth and runs the model
+  webcam.{h,cpp}      the camera, for lip reading and for recordings
   protocol.{h,cpp}    framing + message codec                ← pure, unit-tested, no Windows
   session.{h,cpp}     session/utterance state machine        ← pure, unit-tested
   commit_engine.{h,cpp} stability → injection ops            ← pure, unit-tested
@@ -158,9 +196,11 @@ src/
   hotkey.{h,cpp}      WH_KEYBOARD_LL + WH_MOUSE_LL           (InputFilter is pure and tested)
   settings.{h,cpp}    settings, the server address, the models.json manifest
   util/               utf8, json, log, result, clock         ← all pure
+third_party/hush/     the parts of Hush that run and fine-tune the lip reading model (MIT)
 docs/examples/        a complete conforming server, in the standard library
 packaging/windows/    icon generator, manifest, .rc, Inno Setup script, release build
 tools/probe/          Phase 0B measurement harness; also `--server <url>`, for testing the protocol
+tools/lip-check/      the lip reading download and reading, with a video file as the camera
 tools/nemotron-probe/ timing the Nemotron model on recorded sessions, in Python
 tools/testtarget/     controlled target: edit, richedit, multiline, password, RTL
 tests/                kd_test harness + suites + shared protocol fixtures
@@ -198,5 +238,6 @@ Run the workflow manually for a build without publishing.
 |---|---|
 | `src/`, `tests/`, `tools/` — the Windows client | **MPL-2.0** ([`LICENSE`](LICENSE)) |
 | `docs/protocol.md`, `server/`, `bench/` — the protocol and the reference server | **Apache-2.0** ([`LICENSE-APACHE`](LICENSE-APACHE)) |
+| `third_party/` — other people's code | see [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) |
 
 See the [contribution guide](CONTRIBUTING.md) and [contributor agreement](docs/cla.md).

@@ -353,6 +353,30 @@ inline InjectConfig first_run_inject() {
     return c;
 }
 
+inline HotkeySpec first_run_lip_hotkey() {
+    HotkeySpec k;
+    k.vk = vk::kJ;
+    return k;
+}
+
+// The second way to dictate (lip_reader.h). It uses a webcam, and the microphone stays closed.
+struct LipSettings {
+    // Always other keys than voice's (Settings::normalise), and held or toggled as voice's are. A
+    // `vk` of 0 is none. The app takes the keys only once lip reading is downloaded and has a
+    // webcam, so until then they do whatever they did before.
+    HotkeySpec hotkey = first_run_lip_hotkey();
+    // Keep the model in memory between dictations. Without it, a press waits for it to load.
+    bool keep_loaded = true;
+    // webcam::Device::id. A separate choice from the corpus camera, which is consent to record.
+    std::string camera_id;
+    // Use what fine-tuning learned, when there is something. Off goes back to the original model.
+    bool use_personal = true;
+};
+
+// Lips stand still inside a sentence for longer than a voice is silent, so a sentence never ends
+// sooner than this, whatever `session.endpoint_silence_ms` says.
+inline constexpr uint32_t kShortestLipPauseMs = 1000;
+
 struct Settings {
     int schema = kSettingsSchema;
 
@@ -457,6 +481,18 @@ struct Settings {
     // config is derived — one place to edit, one place to read.
     std::vector<std::string> context_terms;
     bool send_context = true;
+
+    LipSettings lips;
+
+    [[nodiscard]] const HotkeySpec& hotkey_of(InputKind kind) const {
+        return kind == InputKind::Lips ? lips.hotkey : hotkey;
+    }
+
+    // Lip reading makes more mistakes than speech recognition, so its text always waits in the
+    // pill for Enter, whichever way of typing is set for voice.
+    [[nodiscard]] StabilityParams stability_in_effect(InputKind kind) const;
+    [[nodiscard]] EditingConfig editing_in_effect(InputKind kind) const;
+    [[nodiscard]] uint32_t lip_pause_ms() const;
 
     // Apply the derived fields (context into SessionConfig, etc.) after loading or editing.
     void normalise();
@@ -578,8 +614,10 @@ ServerMode speech_choice_shown(const ServerSettings& server);
 // Returns true when the user accepted, in which case `s` has been replaced with a normalised and
 // validated copy; false on cancel, in which case `s` is untouched. Saving is the caller's job —
 // this function never writes a file.
+//
+// `lips_page` opens it on the Lip reading page rather than on the first.
 bool show_settings_dialog(uintptr_t instance, uintptr_t owner, Settings& s,
-                          const ModelManifest& manifest);
+                          const ModelManifest& manifest, bool lips_page = false);
 
 // The open dialog's HWND, as an opaque value, or 0 when there is none.
 //
@@ -600,8 +638,13 @@ uintptr_t open_settings_dialog_window() noexcept;
 // flow (updater.h) runs on its own thread with its own dialogs.
 inline constexpr unsigned kCommandCheckForUpdates = 108;
 
+// The one it sends when the lip reading engine has to stop until the dialog closes: its files are
+// about to be deleted, or the guided session needs the camera and the memory.
+inline constexpr unsigned kCommandPauseLips = 113;
+
 // Settings asks the UI thread for exclusive use of the microphone. A nonzero
 // lParam starts the check if dictation is idle. Zero releases it after capture stops.
-inline constexpr unsigned kCommandMicrophoneCheck = 113;
+inline constexpr unsigned kCommandMicrophoneCheck = 114;
+
 
 }  // namespace kd

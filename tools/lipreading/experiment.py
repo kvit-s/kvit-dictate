@@ -17,7 +17,7 @@ sys.path.insert(0, str(PROJECT / "bench"))
 from metrics import normalise_text, word_error_ops
 
 MODES = ("Read aloud", "Whisper", "Mouth silently")
-LINES = (HERE / "sentences.txt").read_text(encoding="utf-8").splitlines()
+LINES = (PROJECT / "src/lips/sentences.txt").read_text(encoding="utf-8").splitlines()
 # Spread evaluation throughout the sitting. Never choose a split based on a prediction.
 TEST = frozenset(range(3, len(LINES), 4))
 TRAIN = tuple(i for i in range(len(LINES)) if i not in TEST)

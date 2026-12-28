@@ -34,6 +34,7 @@
 #include <filesystem>
 #include <string>
 
+#include "lip_session.h"
 #include "settings.h"
 #include "recordings.h"
 
@@ -46,7 +47,7 @@ namespace {
 constexpr wchar_t kDialogClass[] = L"kvit-dictate.settings";
 constexpr UINT kTickMs = 400;
 
-bool g_advanced = false;
+const wchar_t* g_page_button = nullptr;  // how the button to the page begins, null for the first page
 std::wstring g_out;
 int g_tick = 0;
 bool g_saved = false;
@@ -81,10 +82,10 @@ LRESULT CALLBACK cbt_hook(int code, WPARAM wp, LPARAM lp) {
     return CallNextHookEx(g_hook, code, wp, lp);
 }
 
-BOOL CALLBACK find_advanced(HWND child, LPARAM out) {
+BOOL CALLBACK find_page_button(HWND child, LPARAM out) {
     wchar_t text[64]{};
     GetWindowTextW(child, text, ARRAYSIZE(text));
-    if (wcsncmp(text, L"Advanced settings", 17) == 0) {
+    if (wcsncmp(text, g_page_button, wcslen(g_page_button)) == 0) {
         *reinterpret_cast<HWND*>(out) = child;
         return FALSE;
     }
@@ -144,14 +145,14 @@ void CALLBACK on_tick(HWND, UINT, UINT_PTR, DWORD) {
     HWND dlg = reinterpret_cast<HWND>(kd::open_settings_dialog_window());
     if (dlg == nullptr) return;
     ++g_tick;
-    if (g_tick == 1 && g_advanced) {
+    if (g_tick == 1 && g_page_button != nullptr) {
         HWND button = nullptr;
-        EnumChildWindows(dlg, find_advanced, reinterpret_cast<LPARAM>(&button));
+        EnumChildWindows(dlg, find_page_button, reinterpret_cast<LPARAM>(&button));
         if (button != nullptr) {
             SendMessageW(dlg, WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(button), BN_CLICKED),
                          reinterpret_cast<LPARAM>(button));
         } else {
-            std::fwprintf(stderr, L"no \"Advanced settings\" button found\n");
+            std::fwprintf(stderr, L"the button to that page was not found\n");
         }
         return;
     }
@@ -168,17 +169,28 @@ void CALLBACK on_tick(HWND, UINT, UINT_PTR, DWORD) {
 int wmain(int argc, wchar_t** argv) {
     std::wstring settings_path;
     std::wstring recordings;
+    std::wstring scene;
+    bool dark = false;
     for (int i = 1; i + 1 < argc; i += 2) {
         const std::wstring key = argv[i];
         if (key == L"--settings") settings_path = argv[i + 1];
         else if (key == L"--recordings") recordings = argv[i + 1];
         else if (key == L"--out") g_out = argv[i + 1];
-        else if (key == L"--page") g_advanced = std::wstring(argv[i + 1]) == L"advanced";
+        else if (key == L"--page") {
+            const std::wstring page = argv[i + 1];
+            if (page == L"advanced") g_page_button = L"Advanced settings";
+            if (page == L"lips") g_page_button = L"Lip reading \x203A";
+        } else if (key == L"--lip-session") scene = argv[i + 1];
+        else if (key == L"--colours") dark = std::wstring(argv[i + 1]) == L"dark";
     }
-    if (!recordings.empty() && !g_out.empty()) {
+    if ((!recordings.empty() || !scene.empty()) && !g_out.empty()) {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-        const auto dlg = reinterpret_cast<HWND>(kd::recordings::create_window(recordings));
+        const auto dlg = reinterpret_cast<HWND>(
+            scene.empty() ? kd::recordings::create_window(recordings)
+                          : kd::lips::create_session_preview(
+                                reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)),
+                                std::filesystem::path(scene).string(), dark));
         if (!dlg) return 1;
         SetWindowPos(dlg, nullptr, GetSystemMetrics(SM_XVIRTUALSCREEN) - 4000, 0, 0, 0,
                      SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW);
@@ -191,7 +203,8 @@ int wmain(int argc, wchar_t** argv) {
     if (settings_path.empty() || g_out.empty()) {
         std::fwprintf(stderr,
                       L"usage: kd_settings_preview --settings FILE --out FILE.png "
-                      L"[--page main|advanced]\n");
+                      L"[--page main|advanced|lips]\n"
+                      L"       kd_settings_preview --lip-session SCENE --colours light|dark --out FILE.png\n");
         return 2;
     }
     // The user's own file is never the one opened: this tool is for pictures, and a picture of

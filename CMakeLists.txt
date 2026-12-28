@@ -156,11 +156,13 @@ set(KD_WIRE_SOURCES
     # The Nemotron model's download: the Settings page runs it, and `kvit-asrd --nemotron-download`
     # runs the same code, so it lives where both executables can reach it.
     src/model_download.cpp
+    src/download.cpp
 )
 
 set(KD_WIRE_HEADERS
     src/protocol.h
     src/model_download.h
+    src/download.h
     src/util/clock.h
     src/util/json.h
     src/util/wav.h
@@ -198,6 +200,10 @@ set(KD_CORE_SOURCES
     src/hotkey.cpp
     src/audio_capture.cpp
     src/webcam.cpp
+    src/child_process.cpp
+    src/lip_setup.cpp
+    src/lip_reader.cpp
+    src/lip_session.cpp
     src/ipc_client.cpp
     src/anchor.cpp
     src/injector.cpp
@@ -214,6 +220,11 @@ set(KD_CORE_HEADERS
     src/anchor.h
     src/audio_capture.h
     src/webcam.h
+    src/child_process.h
+    src/lip_setup.h
+    src/lip_model_ranges.inc
+    src/lip_reader.h
+    src/lip_session.h
     src/hotkey.h
     src/injector.h
     src/ipc_client.h
@@ -402,6 +413,23 @@ add_custom_command(TARGET kvit-dictate POST_BUILD
     VERBATIM
 )
 
+# The Python half of lip reading, as a folder next to the executable: its own files, the word error
+# count the benchmark uses, and the parts of Hush it is built on (third_party/hush/LICENSE). The
+# Python that runs it is downloaded by the app when the user asks for lip reading (lip_setup.h).
+set(KD_LIPS_DIR "$<TARGET_FILE_DIR:kvit-dictate>/lips")
+file(GLOB KD_LIPS_FILES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/lips/*.py")
+add_custom_target(kd_lips_files ALL
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${KD_LIPS_DIR}"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${KD_LIPS_FILES}
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/lips/sentences.txt"
+            "${CMAKE_CURRENT_SOURCE_DIR}/bench/metrics.py" "${KD_LIPS_DIR}"
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+            "${CMAKE_CURRENT_SOURCE_DIR}/third_party/hush" "${KD_LIPS_DIR}"
+    COMMENT "Copying the lip reading scripts next to kvit-dictate.exe"
+    VERBATIM
+)
+add_dependencies(kvit-dictate kd_lips_files)
+
 # ─── kvit-asrd.exe — the translator (openai-translator.md §4.8) ──────────────────────────────
 #
 # The second half of the shipped application: it speaks docs/protocol.md on a loopback
@@ -494,6 +522,11 @@ if(KD_BUILD_TOOLS)
     # reviewing a change to the window without installing it. WIC writes the PNG.
     add_executable(kd_settings_preview tools/settings-preview/main.cpp packaging/windows/recordings.rc)
     target_link_libraries(kd_settings_preview PRIVATE kd_core windowscodecs ole32)
+
+    # tools/lip-check - the download and the reading of lip reading, with a video file as the camera.
+    add_executable(kd_lip_check tools/lip-check/main.cpp)
+    target_link_libraries(kd_lip_check PRIVATE kd_core)
+    add_dependencies(kd_lip_check kd_lips_files)
 endif()
 
 # ─── tests ───────────────────────────────────────────────────────────────────────────────────
@@ -511,6 +544,7 @@ if(KD_BUILD_TESTS)
         tests/test_audio.cpp
         tests/test_ipc.cpp
         tests/test_hotkey.cpp
+        tests/test_lips.cpp
         tests/test_anchor.cpp
         tests/test_overlay.cpp
         tests/test_tray_icon.cpp
@@ -586,6 +620,7 @@ if(KD_BUILD_TESTS)
         commit_engine   # src/commit_engine.cpp
         session         # src/session.cpp
         hotkey          # src/hotkey.cpp — InputFilter only
+        lips            # src/lip_*.cpp, src/child_process.cpp — no camera, network or model
         injector        # src/injector.cpp — event synthesis and clipboard ownership
         fixtures        # tests/fixtures/protocol/ — the corpus the Python suite also runs
         audio           # src/audio_capture.cpp — AudioConverter, incl. the anti-alias response

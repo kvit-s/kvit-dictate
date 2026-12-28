@@ -1011,6 +1011,77 @@ KD_TEST(settings, this_pc_keeps_the_address_it_does_not_use) {
 // hidden from screen capture, Citrix shows the desktop by capturing it, so the pill never reached
 // the person dictating. The default stays "hidden", and an upgrade must not change it; "off" has
 // to survive the file, or the fix lasts until the next restart.
+KD_TEST(settings, voice_and_lip_reading_have_a_hotkey_each) {
+    kd::Result<kd::Settings> older = kd::parse_settings(R"({"schema":1,"hotkey":"Win+Y","push_to_talk":true})");
+    KD_REQUIRE(static_cast<bool>(older));
+    older->normalise();
+    KD_CHECK_EQ(older->hotkey.to_display_string(), std::string("Win+Y"));
+    KD_CHECK_EQ(older->lips.hotkey.to_display_string(), std::string("Win+J"));
+    KD_CHECK(older->lips.hotkey.push_to_talk);
+    KD_CHECK(older->lips.use_personal);
+    KD_CHECK(older->lips.keep_loaded);
+
+    // Somebody who already dictates with Win+J keeps it for voice.
+    older = kd::parse_settings(R"({"schema":1,"hotkey":"Win+J"})");
+    KD_REQUIRE(static_cast<bool>(older));
+    older->normalise();
+    KD_CHECK_EQ(older->hotkey.to_display_string(), std::string("Win+J"));
+    KD_CHECK_EQ(older->lips.hotkey.to_display_string(), std::string("Win+Y"));
+
+    kd::Settings s;
+    s.lips.camera_id = "camera-1";
+    s.lips.use_personal = false;
+    s.lips.keep_loaded = false;
+    s.lips.hotkey.vk = kd::vk::kF13;
+    s.lips.hotkey.mods = kd::kModNone;
+    kd::Result<kd::Settings> back = kd::parse_settings(kd::serialize_settings(s));
+    KD_REQUIRE(static_cast<bool>(back));
+    KD_CHECK_EQ(back->lips.camera_id, std::string("camera-1"));
+    KD_CHECK(!back->lips.use_personal);
+    KD_CHECK(!back->lips.keep_loaded);
+    KD_CHECK(back->lips.hotkey.same_keys(s.lips.hotkey));
+
+    s.lips.hotkey.vk = 0;
+    back = kd::parse_settings(kd::serialize_settings(s));
+    KD_REQUIRE(static_cast<bool>(back));
+    back->normalise();
+    KD_CHECK_EQ(back->lips.hotkey.vk, uint32_t{0});
+    KD_CHECK(back->validate().ok());
+    KD_CHECK(!static_cast<bool>(kd::parse_settings(R"({"schema":1,"lips":{"hotkey":"Win+Nothing"}})")));
+}
+
+KD_TEST(settings, recording_voice_does_not_turn_on_recording_lip_reading) {
+    kd::Result<kd::Settings> older = kd::parse_settings(
+        R"({"schema":1,"privacy":{"corpus":{"enabled":true,"dir":"C:\\recordings"}}})");
+    KD_REQUIRE(static_cast<bool>(older));
+    KD_CHECK(older->corpus.enabled);
+    KD_CHECK(!older->corpus.lips);
+
+    kd::Settings s;
+    s.corpus.lips = true;
+    s.normalise();
+    KD_CHECK(!s.corpus.dir.empty());
+    const kd::Result<kd::Settings> back = kd::parse_settings(kd::serialize_settings(s));
+    KD_REQUIRE(static_cast<bool>(back));
+    KD_CHECK(back->corpus.lips);
+    KD_CHECK(!back->corpus.enabled);
+}
+
+KD_TEST(settings, lip_reading_always_shows_the_text_before_typing_it) {
+    using kd::InputKind;
+    kd::Settings s;
+    s.stability.cadence = kd::Cadence::Periodic;
+    s.editing.enabled = false;
+    s.session.endpoint_silence_ms = 500;
+    KD_CHECK(s.stability_in_effect(InputKind::Voice).cadence == kd::Cadence::Periodic);
+    KD_CHECK(!s.editing_in_effect(InputKind::Voice).enabled);
+    KD_CHECK(s.stability_in_effect(InputKind::Lips).cadence == kd::Cadence::EndOfSession);
+    KD_CHECK(s.editing_in_effect(InputKind::Lips).enabled);
+    KD_CHECK_EQ(s.lip_pause_ms(), uint32_t{1000});
+    s.session.endpoint_silence_ms = 1500;
+    KD_CHECK_EQ(s.lip_pause_ms(), uint32_t{1500});
+}
+
 KD_TEST(settings, hiding_the_pill_from_capture_defaults_on_and_off_survives_the_file) {
     const kd::Settings fresh;
     KD_CHECK(fresh.overlay_hide_from_capture);

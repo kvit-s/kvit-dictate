@@ -148,6 +148,12 @@ inline constexpr uint32_t kCount = 256;  // the width of InputFilter's key bitse
 
 }  // namespace vk
 
+// ─── The two ways to dictate ────────────────────────────────────────────────────────────────
+
+// Each has a hotkey of its own. Voice opens the microphone, lip reading a webcam (lip_reader.h).
+enum class InputKind : uint8_t { Voice, Lips };
+inline constexpr size_t kInputKinds = 2;
+
 // ─── Hotkey specification ───────────────────────────────────────────────────────────────────
 
 // Modifier bitmask. Not the RegisterHotKey MOD_* values — those are a different API with
@@ -193,6 +199,11 @@ struct HotkeySpec {
     // deliberately: `parse()` has to accept everything `to_display_string()` produces, and the
     // moment the spelling carries a mode the two stop being inverses of each other.
     [[nodiscard]] std::string to_display_string() const;  // "Win+Y"
+
+    // The same keys, however long they are held.
+    [[nodiscard]] bool same_keys(const HotkeySpec& o) const noexcept {
+        return vk == o.vk && mods == o.mods;
+    }
     static bool parse(std::string_view s, HotkeySpec& out);
 };
 
@@ -269,7 +280,9 @@ struct InputEvent {
 struct FilterOutcome {
     bool swallow = false;         // return 1 without CallNextHookEx
 
-    bool activate = false;        // start a session
+    bool activate = false;        // start a session, of the kind below
+    InputKind activate_kind = InputKind::Voice;
+    bool other_hotkey = false;    // the hotkey of the other kind, while a session is running
     bool toggle_finalize = false; // second hotkey press
     bool cancel = false;          // Esc
 
@@ -428,16 +441,26 @@ class InputFilter {
 public:
     InputFilter();
 
-    void set_hotkey(const HotkeySpec& spec);
-    [[nodiscard]] const HotkeySpec& hotkey() const noexcept;
+    // One for each kind. A `vk` of 0 is no hotkey, which is what lip reading has until it is set.
+    void set_hotkey(const HotkeySpec& spec, InputKind kind = InputKind::Voice);
+    [[nodiscard]] const HotkeySpec& hotkey(InputKind kind = InputKind::Voice) const noexcept;
 
     // Tell the filter which extra_info value marks our own synthetic input.
     void set_injection_mark(uintptr_t extra_info) noexcept;
 
     // The session started; remember which keys were down so their key-ups are ignored. This is
     // the concrete form of "ignore key-up events for keys already down at activation".
-    void note_session_started(uint64_t now_ms);
+    void note_session_started(uint64_t now_ms, InputKind kind = InputKind::Voice);
     void note_session_ended();
+    // The press was taken, but the session has to wait: a model is still loading. Until it starts
+    // or ends, the pill has nothing to edit, so the keyboard and the mouse stay the
+    // application's. Only what is about the press itself is still the filter's: Esc, the same
+    // hotkey again and the end of a hold drop it, and the other hotkey takes its place. For voice,
+    // typing or a click drops it too.
+    void note_session_waiting() noexcept;
+    // The owner went over to editing without an edit key: in lip reading, Enter shows the last
+    // sentence first. From here the hotkey resumes, as after an edit key.
+    void note_editing_began() noexcept;
 
     // ── Fail open: the single most important property of the feature (docs/editing.md §10.1) ──
     //
@@ -518,8 +541,9 @@ public:
     // docs/editing.md §12. With `enabled` false the filter behaves exactly as it did before the
     // compose buffer existed: Enter is stop-on-input and reaches the target, and the hotkey
     // keeps plan.md §1.8's toggle.
-    void set_editing(const EditingConfig& cfg) noexcept;
-    [[nodiscard]] const EditingConfig& editing() const noexcept;
+    // One for each kind: lip reading always shows its text in the pill first.
+    void set_editing(const EditingConfig& cfg, InputKind kind = InputKind::Voice) noexcept;
+    [[nodiscard]] const EditingConfig& editing(InputKind kind = InputKind::Voice) const noexcept;
 
     // Test/inspection accessors.
     [[nodiscard]] bool session_active() const noexcept;
@@ -544,18 +568,32 @@ private:
     // Modifier bitmask implied by the keys currently down. `ignore_vk` is excluded, which is what
     // lets a modifier key itself be the binding (right Ctrl, right Alt): otherwise pressing the
     // bound key would put kModCtrl into the current mask and never match a spec of kModNone.
-    [[nodiscard]] uint32_t current_mods(uint32_t ignore_vk) const noexcept;
-    [[nodiscard]] bool chord_matches(const InputEvent& e) const noexcept;
+    [[nodiscard]] uint32_t current_mods(uint32_t ignore_vk, const HotkeySpec& spec) const noexcept;
+    [[nodiscard]] uint32_t current_mods(uint32_t ignore_vk) const noexcept {
+        return current_mods(ignore_vk, now().spec);
+    }
+
+    struct Binding {
+        HotkeySpec spec{};
+        EditingConfig editing{};
+        bool consumed = false;  // one activation per physical chord press
+    };
+    [[nodiscard]] const Binding& now() const noexcept { return bindings_[static_cast<size_t>(kind_)]; }
+    [[nodiscard]] static bool chord_matches(uint32_t vk, uint32_t mods, const HotkeySpec& spec) noexcept {
+        return spec.vk != 0 && vk == spec.vk && mods == spec.mods;
+    }
+    // The binding whose chord this key completes, or null.
+    [[nodiscard]] Binding* matching(uint32_t vk) noexcept;
 
     // The binding key is down and the chord failed. If it failed only because the table holds
     // modifiers beyond the binding's, ask the probe about each of those, drop the ones that are
     // not down, and return them as a stale_modifiers set. See set_key_down_probe().
-    uint32_t drop_stale_modifiers() noexcept;
+    uint32_t drop_stale_modifiers(const HotkeySpec& spec) noexcept;
 
-    // True when `vk` is one of the modifier keys this binding uses — either side, plus the
+    // True when `vk` is one of the modifier keys a binding uses — either side, plus the
     // neutral code SendInput produces. It is what stops the first half of the finalising chord
     // from being read as the user typing; see the comment at its use.
-    [[nodiscard]] bool is_binding_modifier(uint32_t vk) const noexcept;
+    [[nodiscard]] static bool is_binding_modifier(uint32_t vk, const HotkeySpec& spec) noexcept;
 
     // Snapshot the keys currently down. Called the instant the chord is recognised — NOT when
     // the owner later confirms via note_session_started(). See the comment in hotkey.cpp: the
@@ -571,8 +609,9 @@ private:
     // a target that never saw the press but does see the release can get its own key-state
     // tracking stuck — the same failure the binding key's release is already swallowed to avoid.
     uint64_t swallowed_down_[kVkWords]{};
-    HotkeySpec spec_{};
-    EditingConfig editing_{};
+    // By InputKind. `kind_` is the session's, or the last one's while none is running.
+    Binding bindings_[kInputKinds];
+    InputKind kind_ = InputKind::Voice;
     // Constructed **disabled**, deliberately, even though EditingConfig's own default is
     // enabled. Until the owner has told this filter what the user configured, it must not be
     // eating keys on behalf of a pill that may or may not exist — the fail-safe direction is a
@@ -590,15 +629,14 @@ private:
     KeyDownProbe key_down_probe_ = nullptr;
     void* key_down_probe_ctx_ = nullptr;
     // A request tracks releases and cancellation immediately. Only the UI can
-    // confirm that there is a dictation to edit.
-    enum class Activation : uint8_t { Idle, Requested, Confirmed, Cancelled };
+    // confirm that there is a dictation to edit. Waiting is note_session_waiting().
+    enum class Activation : uint8_t { Idle, Requested, Waiting, Confirmed, Cancelled };
     Activation activation_ = Activation::Idle;
     uint64_t session_started_ms_ = 0;
-    bool hotkey_chord_consumed_ = false;  // one activation per physical chord press
 
     // Push-to-talk: the binding is being held for *this* session, so its release finalises.
     //
-    // Distinct from `hotkey_chord_consumed_`, which answers "did we swallow this key's press"
+    // Distinct from `Binding::consumed`, which answers "did we swallow this key's press"
     // and must survive the end of the session so the matching key-up is swallowed too. This one
     // answers "does the release mean finish", and is cleared the moment it fires so the rest of
     // the chord coming up cannot finalise a second time.
@@ -612,7 +650,8 @@ public:
     virtual ~IHotkeyListener() = default;
 
     // All of these arrive on the owner's UI thread, never on the hook thread.
-    virtual void on_activate() = 0;
+    virtual void on_activate(InputKind kind) = 0;
+    virtual void on_other_hotkey() = 0;  // FilterOutcome::other_hotkey
     virtual void on_finalize() = 0;
     virtual void on_cancel() = 0;
 
@@ -669,7 +708,7 @@ public:
 // this header must stay free of <windows.h>. hotkey.cpp static_asserts it against the real macro.
 inline constexpr uint32_t kMsgHotkey = 0x8000u + 0x11u;
 
-// wParam of kMsgHotkey. lParam carries the StopInputReason for StopInput and is 0 otherwise —
+// wParam of kMsgHotkey. lParam is the InputKind for Activate and the StopInputReason for StopInput —
 // the click coordinates do not fit in a message parameter and are read from the manager's
 // single-slot cache instead (see hotkey.cpp).
 enum class HotkeyPost : uint32_t {
@@ -691,6 +730,7 @@ enum class HotkeyPost : uint32_t {
     FailedOpen,      // the fail-open latch tripped; lParam: how many ms behind the UI thread was
     DismissReview,   // any real input while the post-submission pill is up (overlay.h)
     StaleModifiers,  // modifiers whose key-up was lost were dropped; lParam: a stale_modifiers set
+    OtherHotkey,     // the other kind's hotkey, while a session is running
 };
 
 
@@ -721,17 +761,18 @@ public:
     HotkeyManager(const HotkeyManager&) = delete;
     HotkeyManager& operator=(const HotkeyManager&) = delete;
 
-    // Installs both hooks on a dedicated thread. `owner_window` receives the posted decisions;
+    // Installs both hooks on a dedicated thread, for voice's hotkey and whatever set_hotkey() has
+    // been given for lip reading. `owner_window` receives the posted decisions;
     // pass the hidden message-only window that main.cpp owns.
     Status start(const HotkeySpec& spec, uintptr_t owner_window, IHotkeyListener* listener);
     void stop();
 
     // Change the binding without tearing the hooks down.
-    void set_hotkey(const HotkeySpec& spec);
+    void set_hotkey(const HotkeySpec& spec, InputKind kind = InputKind::Voice);
 
     // Same route, same reason: the filter is hook-thread-only state, so a settings change
     // reaches it as a posted message rather than as a write from the UI thread.
-    void set_editing(const EditingConfig& cfg);
+    void set_editing(const EditingConfig& cfg, InputKind kind = InputKind::Voice);
 
     // The dwExtraInfo value that marks this process's own synthetic input, so the filter can
     // ignore it (plan.md §1.8: "Our own SendInput traffic must never stop the session producing
@@ -741,8 +782,10 @@ public:
     void set_injection_mark(uintptr_t extra_info);
 
     // Tell the filter about the session lifecycle. Called from the UI thread.
-    void note_session_started();
+    void note_session_started(InputKind kind = InputKind::Voice);
+    void note_session_waiting();
     void note_session_ended();
+    void note_editing_began();
 
     // docs/editing.md §10.1's fail-open heartbeat. **Call this every message-loop iteration on
     // the UI thread.** It is one relaxed atomic store and one GetTickCount, and it is what stands

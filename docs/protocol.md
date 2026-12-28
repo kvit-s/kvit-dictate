@@ -28,6 +28,9 @@ Two endpoints, one duplex byte channel:
 | **Client** | `kvit-dictate.exe` (C++) | drives sessions: opens the connection, sends `start`, streams audio, sends `stop` |
 | **Server** | any conforming ASR endpoint | answers with `partial` / `final` transcripts |
 
+Lip reading ([`lip-reading.md`](lip-reading.md)) is not a Server. It runs behind the Client without
+a connection, and this document has no message for pictures.
+
 Everywhere below, "Client" and "Server" mean these protocol roles and nothing else. **They are
 independent of who opens the connection**, which differs between the two transport bindings in
 §2 and is a live source of confusion:

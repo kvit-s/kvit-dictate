@@ -155,6 +155,7 @@ constexpr const char* kStyle = R"(
 #count { color:var(--muted); font-size:13px; white-space:nowrap; }
 .meta .app { color:var(--fg); font-weight:600; }
 .meta .note { color:#bf8700; }
+.meta .how { border:1px solid var(--line); border-radius:5px; padding:0 6px; }
 )";
 
 constexpr const char* kScript = R"(
@@ -307,6 +308,7 @@ HistoryEntry parse_history_entry(std::string session, std::string_view events) {
         if (t == "start") {
             if (const json::Value* w = v.find("wall")) e.started = std::string(w->as_string());
             if (const json::Value* tg = v.find("target")) e.target = std::string(tg->as_string());
+            if (const json::Value* in = v.find("input")) e.lips = in->as_string() == "lips";
         } else if (t == "final") {
             if (const json::Value* tx = v.find("text")) {
                 const std::string_view s = tx->as_string();
@@ -319,7 +321,7 @@ HistoryEntry parse_history_entry(std::string session, std::string_view events) {
             e.finished = true;
             if (const json::Value* d = v.find("delivered")) e.text = std::string(d->as_string());
             if (const json::Value* r = v.find("reason")) e.reason = std::string(r->as_string());
-            if (const json::Value* a = v.find("audio_ms")) {
+            if (const json::Value* a = v.find(e.lips ? "length_ms" : "audio_ms")) {
                 e.audio_ms = static_cast<uint64_t>(std::max<int64_t>(0, a->as_int()));
             }
         }
@@ -399,11 +401,13 @@ std::string render_history_html(const std::vector<HistoryEntry>& entries,
           << "</span>";
         if (!app.empty()) o << "<span class=\"app\">" << html_escape(app) << "</span>";
         o << "<span>" << html_escape(duration_of(e->audio_ms)) << "</span>";
+        if (e->lips) o << "<span class=\"how\">lip reading</span>";
         if (!e->finished) {
             o << "<span class=\"note\">not submitted &mdash; the session never finished</span>";
         }
-        o << "<span class=\"sp\"></span><button class=\"play\">Play</button>"
-          << "<button class=\"copy\">Copy</button></div>"
+        o << "<span class=\"sp\"></span>";
+        if (!e->lips) o << "<button class=\"play\">Play</button>";
+        o << "<button class=\"copy\">Copy</button></div>"
           << "<div class=\"text\">" << html_escape(e->text) << "</div></article>\n";
     }
     if (open) o << "</section>\n";

@@ -1,0 +1,323 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+"""Tests of the lip reading worker that need neither the model nor a camera.
+
+    <lips runtime>\\python.exe -I tests\\lips\\test_lips.py <folder with worker.py, as the build stages it>
+
+The faces are drawn: landmarks that move like lips, over noise for a picture.
+"""
+import json
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+
+APP = Path(sys.argv.pop(1)).resolve()
+sys.path.insert(0, str(APP))
+
+import numpy as np
+import torch
+
+import reading
+import session
+import takes
+from hush.flare import face_crops
+from hush.roi import mouth_crops, resample_to_25fps
+
+REF = np.load(APP / "pipelines/detectors/retinaface/20words_mean_face.npy").astype(np.float64)
+RNG = np.random.default_rng(7)
+PICTURE = RNG.integers(0, 255, (360, 480), dtype=np.uint8)
+
+
+def marks(t, open_by=0.0):
+    """A face that sways a little, with the lower lip `open_by` of a mouth width down."""
+    m = REF[:68] * 0.8 + (120 + 3 * np.sin(t), 60 + 2 * np.cos(1.3 * t))
+    width = np.linalg.norm(m[54] - m[48])
+    m[55:60, 1] += open_by * width
+    m[65:68, 1] += open_by * width
+    return m
+
+
+def talk(t):
+    return 0.25 * abs(np.sin(2 * np.pi * 2.5 * t))
+
+
+class Clip:
+    """Plays speech and silence to a Splitter at 30 pictures a second, and keeps what it said."""
+
+    def __init__(self, pause=1.0):
+        self.said, self.sentences = [], []
+        self.splitter = takes.Splitter(pause, self.heard)
+        self.n = 0
+
+    def heard(self, kind, sentence, reason):
+        if kind != "cropped":
+            self.said.append((kind, reason) if reason else kind)
+        if kind == "ended":
+            self.sentences.append(sentence)
+
+    def play(self, seconds, speaking=False, face=True):
+        for _ in range(round(seconds * 30)):
+            t = self.n / 30
+            picture = np.roll(PICTURE, self.n % 40, 1)
+            self.splitter.frame(t, picture, marks(0, talk(t) if speaking else 0) if face else None)
+            self.n += 1
+        return self
+
+
+class SplitterTest(unittest.TestCase):
+    def test_two_sentences(self):
+        c = Clip().play(1).play(2, True).play(1.5).play(3, True).play(1.5)
+        self.assertEqual(c.said, ["started", "ended"] * 2)
+        first, second = [len(s.snapshot[1]) / 25 for s in c.sentences]
+        self.assertAlmostEqual(first, 2 + takes.BEFORE + takes.AFTER, delta=.3)
+        self.assertAlmostEqual(second, 3 + takes.BEFORE + takes.AFTER, delta=.3)
+
+    def test_short_pause_stays_in_the_sentence(self):
+        c = Clip().play(1).play(1.5, True).play(.7).play(1.5, True).play(1.5)
+        self.assertEqual(c.said, ["started", "ended"])
+        self.assertGreater(len(c.sentences[0].snapshot[1]) / 25, 3.7)
+
+    def test_the_pause_is_the_setting(self):
+        c = Clip(pause=.5).play(1).play(1.5, True).play(.8).play(1.5, True).play(1.5)
+        self.assertEqual(c.said, ["started", "ended"] * 2)
+
+    def test_nothing_for_still_lips_or_a_twitch(self):
+        self.assertEqual(Clip().play(4).said, [])
+        c = Clip().play(1).play(.2, True).play(2)
+        self.assertIn(c.said, ([], ["started", ("dropped", "short")]))
+
+    def test_face_gone(self):
+        # What was said before is read, and the face coming back is not a word.
+        c = Clip().play(1).play(1, True).play(3, face=False).play(2)
+        self.assertEqual(c.said, ["started", "ended"])
+
+    def test_long_speech_is_cut_not_lost(self):
+        c = Clip().play(1).play(24, True).play(1.5)
+        self.assertEqual(c.said, ["started", "ended"] * 2)
+        lengths = [len(s.snapshot[1]) / 25 for s in c.sentences]
+        self.assertTrue(all(n <= takes.LONGEST for n in lengths), lengths)
+        self.assertAlmostEqual(sum(lengths), 24 + takes.BEFORE + takes.AFTER, delta=.4)
+
+    def test_finish_in_the_middle(self):
+        c = Clip().play(1).play(2, True)
+        c.splitter.finish(c.n / 30)
+        self.assertEqual(c.said, ["started", "ended"])
+        c.splitter.finish(c.n / 30)
+        self.assertEqual(len(c.sentences), 1)
+
+    def test_pictures_are_let_go(self):
+        c = Clip().play(1).play(10, True)
+        kept = sum(g is not None for g in c.splitter.current.crops.grays)
+        self.assertLess(kept, 45)
+
+
+class CropsTest(unittest.TestCase):
+    def test_early_crops_equal_one_pass(self):
+        """The reason early work is allowed at all. Uneven frame times, and tracking lost twice."""
+        times = np.cumsum(RNG.uniform(.028, .040, 200))
+        frames = [(float(t), np.roll(PICTURE, i % 50, 1), None if i in (0, 1, 60, 61, 62, 130) else marks(t, talk(t)))
+                  for i, t in enumerate(times)]
+        crops = takes.Crops()
+        for i, f in enumerate(frames):
+            crops.add(*f)
+            if i % 4 == 0:
+                crops.advance(f[0])
+            if i == 150:
+                crops.whole(f[0])           # an early guess that turns out wrong changes nothing
+        until = frames[190][0]
+        early = takes.Crops()
+        for f in frames:
+            early.add(*f)
+            early.advance(min(f[0], until))
+        used = frames[:191]
+        index = resample_to_25fps([f[0] for f in used])
+        pictures, points = [used[i][1] for i in index], [used[i][2] for i in index]
+        lips, faces = early.whole(until)
+        np.testing.assert_array_equal(lips, mouth_crops(pictures, points))
+        np.testing.assert_array_equal(faces, face_crops(pictures, points))
+        everything = crops.whole(frames[-1][0])
+        index = resample_to_25fps([f[0] for f in frames])
+        np.testing.assert_array_equal(everything[1], face_crops([frames[i][1] for i in index], [frames[i][2] for i in index]))
+
+    def test_no_face_at_all(self):
+        crops = takes.Crops()
+        for i in range(40):
+            crops.add(i / 30, PICTURE, None)
+            crops.advance(i / 30)
+        self.assertIsNone(crops.whole(2))
+
+
+class FakeModel:
+    """Adds up what it is shown, so a picture that is missing or read twice changes the text."""
+
+    def __init__(self):
+        self.reads = 0
+
+    def look(self, crops, a, b):
+        return torch.tensor(crops[a:b].reshape(b - a, -1).astype(np.int64).sum(1)).view(1, -1, 1)
+
+    def read(self, lips, faces):
+        self.reads += 1
+        return f"{lips.shape[1]}:{int(lips.sum())}:{int(faces.sum())}", -0.1
+
+
+class ReaderTest(unittest.TestCase):
+    def test_each_sentence_once_and_in_order(self):
+        read, model = [], FakeModel()
+        reader = reading.Reader(model, lambda w: read.append(w.guess[1]), self.fail)
+        reader.start()
+        c = Clip()
+        remember = c.heard
+
+        def heard(kind, sentence, reason):
+            remember(kind, sentence, reason)
+            {"started": reader.add, "dropped": reader.drop}.get(kind, lambda _: reader.nudge())(sentence)
+        c.splitter.say = heard
+        c.play(1).play(2, True).play(.6).play(1, True).play(1.5).play(3, True).play(1.5).play(4, True)
+        c.splitter.finish(c.n / 30)
+        self.assertTrue(reader.wait_until_read(20))
+        self.assertEqual(len(c.sentences), 3)
+        self.assertEqual(read, [f"{len(s.snapshot[1])}:{s.snapshot[1].sum(dtype=np.int64)}:{s.snapshot[2].sum(dtype=np.int64)}"
+                                for s in c.sentences])
+
+    def test_clear_lets_go(self):
+        reader = reading.Reader(FakeModel(), self.fail, self.fail)
+        reader.add(takes.Sentence(1))
+        reader.clear()
+        self.assertTrue(reader.wait_until_read(1))
+
+
+class SessionTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "one"
+        self.pixels = np.zeros((10, 96, 96), dtype=np.uint8)
+        self.stats = dict(seconds=2., fps=30., tracked=1., gap=.03)
+
+    def test_plan_and_resume(self):
+        self.assertEqual(len(set(map(session.normalise_text, session.LINES))), 80)
+        self.assertEqual((len(session.TRAIN), len(session.TEST)), (60, 20))
+        self.assertFalse(set(session.TRAIN) & session.TEST)
+        self.assertEqual(session.open_session(self.path, "Whisper"), 0)
+        session.save(self.path, 0, self.pixels, self.pixels, self.stats)
+        self.assertEqual(session.open_session(self.path, "Whisper"), 1)
+        with self.assertRaises(ValueError):
+            session.open_session(self.path, "Read aloud")
+        with self.assertRaises(ValueError):
+            session.tune(self.path, "no model", None)
+
+    def test_the_answers_stay_out_of_the_readings(self):
+        session.open_session(self.path, "Read aloud")
+        for i in range(80):
+            session.save(self.path, i, self.pixels + i, self.pixels + i, self.stats)
+        calls = []
+
+        def predict(lips, faces):
+            i = int(faces[0, 0, 0])
+            self.assertIn(i, session.TEST)
+            calls.append(i)
+            return session.LINES[i] if len(calls) > 20 else ""
+
+        def train(clips):
+            self.assertEqual(calls, sorted(session.TEST))
+            self.assertEqual([int(face[0, 0, 0]) for _, face, _ in clips], list(session.TRAIN))
+
+        report = session.compare(self.path, predict, train, lambda *_: None)
+        score = report["score"]
+        self.assertEqual((score["exact_before"], score["exact_after"]), (0, 20))
+        self.assertEqual((score["words"], score["after"]), (score["before"], 0))
+        session.write_json(self.path / "results.json", report)
+        self.assertEqual(session.tune(self.path, "no model", None), report)
+        with self.assertRaises(ValueError):
+            session.save(self.path, 0, self.pixels, self.pixels, self.stats)
+
+    def test_bad_takes(self):
+        session.check_take(self.stats)
+        for change, words in ((dict(seconds=.5), "short"), (dict(tracked=.9), "out of view"),
+                              (dict(fps=15.), "slowed"), (dict(gap=.3), "slowed")):
+            with self.assertRaisesRegex(session.Again, words):
+                session.check_take({**self.stats, **change})
+
+
+class SavingTest(unittest.TestCase):
+    """What a dictation leaves on disk: nothing, unless the app asked for it."""
+
+    def setUp(self):
+        import worker
+        self.server = worker.Server()
+        self.told, worker.emit = [], lambda event, **values: self.told.append((event, values))
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.folder = Path(self.temp.name) / "Müller"
+        self.folder.mkdir()
+
+    def reads(self, text, n=30):
+        s = takes.Sentence(1)
+        s.snapshot = (1.2, np.full((n, 96, 96), 7, np.uint8), np.full((n, 96, 96), 9, np.uint8))
+        work = reading.Work(s)
+        work.guess = (1.2, text, -0.5, n / 25)
+        self.server.read(work)
+
+    def files(self):
+        return sorted(p.name for p in self.folder.iterdir())
+
+    def test_nothing_without_being_asked(self):
+        self.server.do_begin()
+        self.reads("open the window")
+        self.assertEqual(self.files(), [])
+        self.assertEqual(self.told[0][1]["text"], "open the window")
+
+    def test_the_numbers_are_those_of_the_texts(self):
+        self.server.do_begin()
+        self.reads("not saved yet")
+        self.server.do_save(str(self.folder))
+        self.reads("second")
+        self.reads("")                      # nothing was read, so the app counts nothing
+        self.reads("third")
+        self.assertEqual(self.files(), ["sentence-02.npz", "sentence-03.npz"])
+        with np.load(self.folder / "sentence-03.npz", allow_pickle=False) as clip:
+            self.assertEqual(str(clip["text"]), "third")
+            self.assertEqual((clip["lip"].shape, clip["face"].dtype), ((30, 96, 96), np.uint8))
+        self.server.do_begin()              # the next dictation has to be asked for again
+        self.reads("fourth")
+        self.assertEqual(len(self.files()), 2)
+
+    def test_thrown_away(self):
+        self.server.do_begin()
+        self.server.do_save(str(self.folder))
+        self.reads("one")
+        (self.folder / "events.jsonl").write_text("{}")
+        self.server.do_unsave()
+        self.reads("two")
+        self.assertEqual(self.files(), ["events.jsonl"])
+
+    def test_a_folder_that_is_gone_does_not_stop_the_reading(self):
+        self.server.do_begin()
+        self.server.do_save(str(self.folder / "gone"))
+        self.reads("one")
+        self.reads("two")
+        self.assertEqual([v["text"] for _, v in self.told], ["one", "two"])
+
+
+class WorkerTest(unittest.TestCase):
+    def test_a_guided_take_without_a_face(self):
+        """The real process: commands and frames in, events out, and it ends with its input."""
+        with tempfile.TemporaryDirectory() as folder:
+            messages = [b"J" + json.dumps(m).encode() for m in (
+                dict(do="open", folder=folder + "/s", mode="Whisper"), dict(do="nonsense"))]
+            data = b"".join(struct.pack("<I", len(m) - 1) + m for m in messages)
+            done = subprocess.run([sys.executable, "-I", "-B", str(APP / "worker.py"), "serve"],
+                                  input=data, capture_output=True, timeout=60)
+            events = [json.loads(line) for line in done.stdout.splitlines()]
+            self.assertEqual([e["event"] for e in events], ["session", "error"], done.stderr)
+            self.assertEqual(events[0]["line"], 0)
+            self.assertEqual(done.returncode, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

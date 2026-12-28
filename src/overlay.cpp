@@ -888,6 +888,7 @@ struct OverlayCore {
     uint64_t transcriber_lag_ms = 0;
     // overlay.h set_not_hearing: the meter hears a voice the translator does not.
     bool not_hearing = false;
+    std::string status;  // overlay.h set_status
 
     bool want_visible = false;
     bool dirty = true;
@@ -1247,10 +1248,14 @@ HRESULT OverlayCore::paint_once() {
 
     // ── Build the strings ───────────────────────────────────────────────────────────────────
 
+    const bool in_session = state == OverlayState::Listening || state == OverlayState::Speaking ||
+                            state == OverlayState::Editing || state == OverlayState::Finalizing;
+    const bool own_status = in_session && !status.empty();
+
     std::wstring body;
     size_t pending_units = 0;
     if (em == OverlayMode::StatusOnly) {
-        body = utf8::to_utf16_or_empty(state_label(state));
+        body = utf8::to_utf16_or_empty(own_status ? status : state_label(state));
         pending_units = body.size();
     } else {
         std::wstring wp = wide_or_log(pending, "pending text");
@@ -1278,6 +1283,8 @@ HRESULT OverlayCore::paint_once() {
         // act on, and listening_note_line() puts it first; "still transcribing" means the words
         // are coming and are only behind — see set_transcriber_lag().
         note = utf8::to_utf16_or_empty(listening_note_line(transcriber_lag_ms, not_hearing));
+    } else if (own_status && em != OverlayMode::StatusOnly) {
+        note = utf8::to_utf16_or_empty(status);
     } else {
         note = utf8::to_utf16_or_empty(state_note(em, state, !body.empty()));
     }
@@ -2283,6 +2290,12 @@ void Overlay::set_transcriber_lag(uint64_t lag_ms) {
 void Overlay::set_not_hearing(bool not_hearing) {
     if (impl_->not_hearing == not_hearing) return;
     impl_->not_hearing = not_hearing;
+    impl_->dirty = true;
+}
+
+void Overlay::set_status(std::string_view s) {
+    if (impl_->status == s) return;
+    impl_->status.assign(s);
     impl_->dirty = true;
 }
 

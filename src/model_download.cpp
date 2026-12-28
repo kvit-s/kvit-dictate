@@ -8,15 +8,14 @@
 #include "model_download.h"
 
 #include <windows.h>
-#include <bcrypt.h>
 #include <shlobj.h>
-#include <winhttp.h>
 
 #include <cstdio>
 #include <fstream>
 #include <memory>
 #include <vector>
 
+#include "download.h"
 #include "util/json.h"
 #include "util/log.h"
 #include "util/utf8.h"
@@ -60,143 +59,7 @@ constexpr CatalogModel kNemotronEn{
     sizeof kNemotronEnFiles / sizeof kNemotronEnFiles[0],
 };
 
-std::string to_hex(const uint8_t* p, size_t n) {
-    static const char* digits = "0123456789abcdef";
-    std::string out;
-    out.reserve(n * 2);
-    for (size_t i = 0; i < n; ++i) {
-        out.push_back(digits[p[i] >> 4]);
-        out.push_back(digits[p[i] & 0xF]);
-    }
-    return out;
-}
-
 std::string path_text(const fs::path& p) { return utf8::from_utf16_or_empty(p.wstring()); }
-
-// ─── SHA-256, incrementally ─────────────────────────────────────────────────────────────────
-
-class Sha256 {
-public:
-    Sha256() {
-        if (BCryptOpenAlgorithmProvider(&alg_, BCRYPT_SHA256_ALGORITHM, nullptr, 0) != 0) {
-            alg_ = nullptr;
-            return;
-        }
-        if (BCryptCreateHash(alg_, &hash_, nullptr, 0, nullptr, 0, 0) != 0) hash_ = nullptr;
-    }
-    ~Sha256() {
-        if (hash_ != nullptr) BCryptDestroyHash(hash_);
-        if (alg_ != nullptr) BCryptCloseAlgorithmProvider(alg_, 0);
-    }
-    Sha256(const Sha256&) = delete;
-    Sha256& operator=(const Sha256&) = delete;
-
-    [[nodiscard]] bool valid() const noexcept { return hash_ != nullptr; }
-    void update(const void* data, size_t n) {
-        BCryptHashData(hash_, static_cast<PUCHAR>(const_cast<void*>(data)), static_cast<ULONG>(n),
-                       0);
-    }
-    std::string hex() {
-        uint8_t digest[32] = {};
-        BCryptFinishHash(hash_, digest, sizeof digest, 0);
-        return to_hex(digest, sizeof digest);
-    }
-
-private:
-    BCRYPT_ALG_HANDLE alg_ = nullptr;
-    BCRYPT_HASH_HANDLE hash_ = nullptr;
-};
-
-// ─── One HTTPS GET, streamed ────────────────────────────────────────────────────────────────
-
-struct InternetHandle {
-    HINTERNET h = nullptr;
-    InternetHandle() = default;
-    explicit InternetHandle(HINTERNET x) : h(x) {}
-    ~InternetHandle() {
-        if (h != nullptr) WinHttpCloseHandle(h);
-    }
-    InternetHandle(const InternetHandle&) = delete;
-    InternetHandle& operator=(const InternetHandle&) = delete;
-};
-
-// `sink` returns false to stop. 30 s for every step: a connection that delivers nothing for
-// that long has stalled, and the download restarts from the file that stalled.
-Status http_get(const std::string& url, const std::function<bool(const char*, size_t)>& sink,
-                const std::atomic<bool>& cancel, uint32_t& status_out) {
-    status_out = 0;
-    const std::wstring wurl = utf8::to_utf16_or_empty(url);
-    URL_COMPONENTS parts{};
-    parts.dwStructSize = sizeof parts;
-    parts.dwHostNameLength = static_cast<DWORD>(-1);
-    parts.dwUrlPathLength = static_cast<DWORD>(-1);
-    parts.dwExtraInfoLength = static_cast<DWORD>(-1);
-    if (!WinHttpCrackUrl(wurl.c_str(), 0, 0, &parts) || parts.nScheme != INTERNET_SCHEME_HTTPS) {
-        return Status{StatusCode::InvalidArgument, "not an https:// URL"};
-    }
-    const std::wstring host(parts.lpszHostName, parts.dwHostNameLength);
-    std::wstring path(parts.lpszUrlPath, parts.dwUrlPathLength);
-    if (parts.lpszExtraInfo != nullptr) path.append(parts.lpszExtraInfo, parts.dwExtraInfoLength);
-
-    // The product and nothing else: no version, no machine, no user.
-    InternetHandle session(WinHttpOpen(L"kvit-dictate", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-                                       WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
-    if (session.h == nullptr) {
-        return Status{StatusCode::Unavailable, "WinHttpOpen failed", GetLastError()};
-    }
-    WinHttpSetTimeouts(session.h, 30000, 30000, 30000, 30000);
-    InternetHandle connect(WinHttpConnect(session.h, host.c_str(), parts.nPort, 0));
-    if (connect.h == nullptr) {
-        return Status{StatusCode::Unavailable, "cannot connect to " + utf8::from_utf16_or_empty(host),
-                      GetLastError()};
-    }
-    InternetHandle request(WinHttpOpenRequest(connect.h, L"GET", path.c_str(), nullptr,
-                                              WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
-                                              WINHTTP_FLAG_SECURE));
-    if (request.h == nullptr) {
-        return Status{StatusCode::Unavailable, "WinHttpOpenRequest failed", GetLastError()};
-    }
-    // The registry asks for a TLS client certificate and accepts none (measured 2026-11-23:
-    // ERROR_WINHTTP_CLIENT_AUTH_CERT_NEEDED on the first send). Saying "no certificate" and
-    // sending again is WinHTTP's documented answer to that; curl and browsers do it silently.
-    bool sent = false;
-    for (int attempt = 0; attempt < 2 && !sent; ++attempt) {
-        sent = WinHttpSendRequest(request.h, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
-                                  WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
-               WinHttpReceiveResponse(request.h, nullptr);
-        if (!sent && GetLastError() == ERROR_WINHTTP_CLIENT_AUTH_CERT_NEEDED) {
-            WinHttpSetOption(request.h, WINHTTP_OPTION_CLIENT_CERT_CONTEXT,
-                             WINHTTP_NO_CLIENT_CERT_CONTEXT, 0);
-            continue;
-        }
-        break;
-    }
-    if (!sent) {
-        return Status{StatusCode::Unavailable,
-                      "no answer from " + utf8::from_utf16_or_empty(host), GetLastError()};
-    }
-    DWORD status = 0;
-    DWORD size = sizeof status;
-    WinHttpQueryHeaders(request.h, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                        WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX);
-    status_out = status;
-    if (status != 200) {
-        return Status{StatusCode::Unavailable, utf8::from_utf16_or_empty(host) + " answered HTTP " +
-                                                   std::to_string(status)};
-    }
-    std::vector<char> buf(1u << 20);
-    for (;;) {
-        if (cancel.load()) return Status{StatusCode::Unavailable, "the download was cancelled"};
-        DWORD got = 0;
-        if (!WinHttpReadData(request.h, buf.data(), static_cast<DWORD>(buf.size()), &got)) {
-            return Status{StatusCode::Unavailable,
-                          "the download from " + utf8::from_utf16_or_empty(host) + " broke off",
-                          GetLastError()};
-        }
-        if (got == 0) return Status::success();
-        if (!sink(buf.data(), got)) return Status{StatusCode::Malformed, "rejected by the sink"};
-    }
-}
 
 Status file_matches(const CatalogFile& f, const fs::path& file, bool hash) {
     std::error_code ec;
@@ -272,20 +135,6 @@ Result<RegistryLocation> parse_registry_answer(std::string_view json_text) {
     return loc;
 }
 
-Result<std::string> sha256_file(const fs::path& file) {
-    std::ifstream in(file, std::ios::binary);
-    if (!in) return Status{StatusCode::NotFound, "cannot open " + path_text(file)};
-    Sha256 h;
-    if (!h.valid()) return Status{StatusCode::Internal, "BCrypt SHA-256 is unavailable"};
-    std::vector<char> buf(1u << 20);
-    while (in) {
-        in.read(buf.data(), static_cast<std::streamsize>(buf.size()));
-        const std::streamsize n = in.gcount();
-        if (n > 0) h.update(buf.data(), static_cast<size_t>(n));
-    }
-    return h.hex();
-}
-
 Status verify_model_dir(const CatalogModel& model, const fs::path& dir, bool hash) {
     for (size_t i = 0; i < model.file_count; ++i) {
         const Status st = file_matches(model.files[i], dir / model.files[i].name, hash);
@@ -305,8 +154,8 @@ Status download_catalog_model(const CatalogModel& model, const fs::path& dir,
     // 1. Where the files are.
     std::string answer;
     uint32_t http_status = 0;
-    Status st = http_get(
-        std::string(kRegistry) + model.asset_id,
+    Status st = https_get(
+        std::string(kRegistry) + model.asset_id, {},
         [&answer](const char* p, size_t n) {
             answer.append(p, n);
             return answer.size() < (4u << 20);
@@ -355,8 +204,8 @@ Status download_catalog_model(const CatalogModel& model, const fs::path& dir,
             uint64_t last_report = 0;
             const std::string url = loc->container_url + "/" + model.directory + "/" + f.name +
                                     "?" + loc->sas_query;
-            st = http_get(
-                url,
+            st = https_get(
+                url, {},
                 [&](const char* p, size_t n) {
                     got += n;
                     if (got > f.size) return false;  // longer than pinned: not this file

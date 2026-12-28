@@ -421,27 +421,35 @@ InputFilter::InputFilter() {
     // before docs/editing.md existed; HotkeyManager::set_editing() is what turns the compose
     // buffer on, and main.cpp calls it before start() so that the very first chord is classified
     // against the user's configuration.
-    editing_.enabled = false;
+    for (Binding& b : bindings_) b.editing.enabled = false;
+    bindings_[static_cast<size_t>(InputKind::Lips)].spec.vk = 0;
 }
 
-void InputFilter::set_hotkey(const HotkeySpec& spec) {
-    spec_ = spec;
+void InputFilter::set_hotkey(const HotkeySpec& spec, InputKind kind) {
+    Binding& b = bindings_[static_cast<size_t>(kind)];
+    b.spec = spec;
     // The old binding's key may be physically down right now. Forgetting that we consumed it
     // would leave its key-up unswallowed; remembering it would swallow a key that is no longer
     // ours. Clearing is the honest choice: the worst case is one stray key-up reaching the
     // target at the exact moment the user changed the binding in the settings dialog.
-    hotkey_chord_consumed_ = false;
+    b.consumed = false;
     // Same argument, and one more: the release we were waiting for belongs to a binding that no
     // longer exists. A held key that is no longer part of the chord must not finalise on its way
     // up — the user changed a setting, they did not finish dictating.
     ptt_held_ = false;
 }
 
-const HotkeySpec& InputFilter::hotkey() const noexcept { return spec_; }
+const HotkeySpec& InputFilter::hotkey(InputKind kind) const noexcept {
+    return bindings_[static_cast<size_t>(kind)].spec;
+}
 
-void InputFilter::set_editing(const EditingConfig& cfg) noexcept { editing_ = cfg; }
+void InputFilter::set_editing(const EditingConfig& cfg, InputKind kind) noexcept {
+    bindings_[static_cast<size_t>(kind)].editing = cfg;
+}
 
-const EditingConfig& InputFilter::editing() const noexcept { return editing_; }
+const EditingConfig& InputFilter::editing(InputKind kind) const noexcept {
+    return bindings_[static_cast<size_t>(kind)].editing;
+}
 
 void InputFilter::set_injection_mark(uintptr_t extra_info) noexcept { injection_mark_ = extra_info; }
 
@@ -466,7 +474,7 @@ void InputFilter::begin_session_state(uint64_t now_ms) noexcept {
     ui_heartbeat_ms_ = now_ms;
 }
 
-void InputFilter::note_session_started(uint64_t now_ms) {
+void InputFilter::note_session_started(uint64_t now_ms, InputKind kind) {
     // Ordinarily the filter has already done this, in on_event(), at the instant it recognised
     // the chord. That matters: the owner learns about the activation through a PostMessage, and
     // the chord's own key-ups reach this hook *before* the UI thread gets round to answering.
@@ -479,12 +487,21 @@ void InputFilter::note_session_started(uint64_t now_ms) {
     // Esc can reach the hook before a slow start returns to the UI thread.
     // Ignore that late confirmation until the UI acknowledges cancellation.
     if (activation_ == Activation::Cancelled) return;
+    kind_ = kind;
     if (activation_ != Activation::Requested) {
         begin_session_state(now_ms);
     } else {
         session_started_ms_ = now_ms;
     }
     activation_ = Activation::Confirmed;
+}
+
+void InputFilter::note_editing_began() noexcept {
+    if (session_active()) editing_active_ = true;
+}
+
+void InputFilter::note_session_waiting() noexcept {
+    if (session_active()) activation_ = Activation::Waiting;
 }
 
 void InputFilter::note_session_ended() {
@@ -500,14 +517,14 @@ void InputFilter::note_session_ended() {
     ui_behind_ms_ = 0;
     pill_dragging_ = false;
     for (size_t i = 0; i < kVkWords; ++i) down_at_activation_[i] = 0;
-    // hotkey_chord_consumed_ is deliberately NOT cleared: the binding key may still be held, and
+    // Binding::consumed is deliberately NOT cleared: the binding key may still be held, and
     // its key-up must still be swallowed to match the key-down we swallowed. `swallowed_down_`
     // is left alone for exactly the same reason — Enter is very often still down at the instant
     // the commit it triggered ends the session, and its release has to go the same way its press
     // did or the target sees half a keystroke.
 }
 
-uint32_t InputFilter::current_mods(uint32_t ignore_vk) const noexcept {
+uint32_t InputFilter::current_mods(uint32_t ignore_vk, const HotkeySpec& spec) const noexcept {
     const auto held = [&](uint32_t v) noexcept { return v != ignore_vk && bit_test(down_, v); };
 
     uint32_t m = kModNone;
@@ -516,58 +533,61 @@ uint32_t InputFilter::current_mods(uint32_t ignore_vk) const noexcept {
     if (held(vk::kLControl) || held(vk::kRControl) || held(vk::kControl)) m |= kModCtrl;
     if (held(vk::kLMenu) || held(vk::kRMenu) || held(vk::kMenu)) m |= kModAlt;
     if (held(vk::kLShift) || held(vk::kRShift) || held(vk::kShift)) m |= kModShift;
-    if (held(vk::kLWin) || (!spec_.require_left_win && held(vk::kRWin))) m |= kModWin;
+    if (held(vk::kLWin) || (!spec.require_left_win && held(vk::kRWin))) m |= kModWin;
     return m;
 }
 
-bool InputFilter::is_binding_modifier(uint32_t vk) const noexcept {
+bool InputFilter::is_binding_modifier(uint32_t vk, const HotkeySpec& spec) noexcept {
+    if (spec.vk == 0) return false;
     // Sided and neutral codes both count, for the same reason current_mods() accepts both: a real
     // keystroke reports the sided code and SendInput-generated input carries the neutral one.
-    if ((spec_.mods & kModCtrl) != 0 &&
+    if ((spec.mods & kModCtrl) != 0 &&
         (vk == vk::kLControl || vk == vk::kRControl || vk == vk::kControl)) {
         return true;
     }
-    if ((spec_.mods & kModAlt) != 0 && (vk == vk::kLMenu || vk == vk::kRMenu || vk == vk::kMenu)) {
+    if ((spec.mods & kModAlt) != 0 && (vk == vk::kLMenu || vk == vk::kRMenu || vk == vk::kMenu)) {
         return true;
     }
-    if ((spec_.mods & kModShift) != 0 &&
+    if ((spec.mods & kModShift) != 0 &&
         (vk == vk::kLShift || vk == vk::kRShift || vk == vk::kShift)) {
         return true;
     }
-    if ((spec_.mods & kModWin) != 0 &&
-        (vk == vk::kLWin || (!spec_.require_left_win && vk == vk::kRWin))) {
+    if ((spec.mods & kModWin) != 0 &&
+        (vk == vk::kLWin || (!spec.require_left_win && vk == vk::kRWin))) {
         return true;
     }
     return false;
 }
 
-bool InputFilter::chord_matches(const InputEvent& e) const noexcept {
-    if (e.vk != spec_.vk) return false;
+InputFilter::Binding* InputFilter::matching(uint32_t vk) noexcept {
     // EXACT match, not "at least these". Win+Shift+Y is somebody else's shortcut and must not
     // fire a Win+Y binding; likewise the AltGr case noted in hotkey_presets().
-    return current_mods(spec_.vk) == spec_.mods;
+    for (Binding& b : bindings_) {
+        if (chord_matches(vk, current_mods(vk, b.spec), b.spec)) return &b;
+    }
+    return nullptr;
 }
 
-uint32_t InputFilter::drop_stale_modifiers() noexcept {
+uint32_t InputFilter::drop_stale_modifiers(const HotkeySpec& spec) noexcept {
     if (key_down_probe_ == nullptr) return 0;
 
-    const uint32_t held = current_mods(spec_.vk);
+    const uint32_t held = current_mods(spec.vk, spec);
     // A modifier the binding needs is missing: dropping keys cannot make that match, and none of
     // the held ones is in the way. Only "more than the binding's modifiers" is this failure.
-    if ((held & spec_.mods) != spec_.mods) return 0;
-    const uint32_t extra = held & ~spec_.mods;
+    if ((held & spec.mods) != spec.mods) return 0;
+    const uint32_t extra = held & ~spec.mods;
     if (extra == 0) return 0;
 
     // The same classes current_mods() assigns, so that exactly the keys producing `extra` are
     // asked about. The binding's own modifiers are never asked: they are not what is blocking
     // it, and a wrong answer about them could only turn a match into a miss.
-    const auto mod_of = [this](uint32_t v) noexcept -> uint32_t {
+    const auto mod_of = [&spec](uint32_t v) noexcept -> uint32_t {
         switch (v) {
             case vk::kLControl: case vk::kRControl: case vk::kControl: return kModCtrl;
             case vk::kLMenu: case vk::kRMenu: case vk::kMenu: return kModAlt;
             case vk::kLShift: case vk::kRShift: case vk::kShift: return kModShift;
             case vk::kLWin: return kModWin;
-            case vk::kRWin: return spec_.require_left_win ? kModNone : kModWin;
+            case vk::kRWin: return spec.require_left_win ? kModNone : kModWin;
             default: return kModNone;
         }
     };
@@ -575,7 +595,7 @@ uint32_t InputFilter::drop_stale_modifiers() noexcept {
     uint32_t dropped = 0;
     for (size_t i = 0; i < kModifierVkCount; ++i) {
         const uint32_t v = kModifierVks[i];
-        if (v == spec_.vk || !bit_test(down_, v) || (mod_of(v) & extra) == 0) continue;
+        if (v == spec.vk || !bit_test(down_, v) || (mod_of(v) & extra) == 0) continue;
         if (key_down_probe_(key_down_probe_ctx_, v)) continue;  // really held: it stays, and blocks
         bit_clear(down_, v);
         // Out of the activation snapshot too, or a later real press of it would be read as the
@@ -615,7 +635,9 @@ bool InputFilter::is_passthrough(uint32_t v) const noexcept {
     //
     //    "unless one of them is the binding" — CapsLock is an offered binding (hotkey_presets),
     //    and a bound key must reach chord_matches rather than being excused here.
-    if (v == spec_.vk) return false;
+    for (const Binding& b : bindings_) {
+        if (v == b.spec.vk) return false;
+    }
     switch (v) {
         case vk::kVolumeMute:
         case vk::kVolumeDown:
@@ -734,7 +756,8 @@ FilterOutcome InputFilter::on_event(const InputEvent& e) {
     // Latched, not sampled: §10.1 says the hook stops swallowing "permanently, for that session".
     // A UI thread that recovers mid-session would otherwise re-enter a mode the user has already
     // been thrown out of, halfway through whatever they typed to get out of it.
-    if (session_active() && editing_.enabled && !ui_fail_open_) {
+    if (session_active() && activation_ != Activation::Waiting && now().editing.enabled &&
+        !ui_fail_open_) {
         const int32_t behind = static_cast<int32_t>(static_cast<uint32_t>(e.time_ms) -
                                                     static_cast<uint32_t>(ui_heartbeat_ms_));
         if (behind > static_cast<int32_t>(kUiStaleMs)) {
@@ -801,7 +824,7 @@ FilterOutcome InputFilter::on_key_event(const InputEvent& e, bool down) {
         // It is the same `toggle_finalize` the second press produces: `stop`, a last decode, and
         // the text typed into the target application. Push-to-talk moves *when* that happens,
         // never what it does.
-        if (ptt_held_ && (e.vk == spec_.vk || is_binding_modifier(e.vk))) {
+        if (ptt_held_ && (e.vk == now().spec.vk || is_binding_modifier(e.vk, now().spec))) {
             ptt_held_ = false;
             out.toggle_finalize = true;
         }
@@ -809,11 +832,13 @@ FilterOutcome InputFilter::on_key_event(const InputEvent& e, bool down) {
         // The binding key's release. We swallowed its press, so we must swallow its release too:
         // a target that saw no key-down but does see a key-up can get its own modifier tracking
         // stuck (this is how "my Shift key is stuck on" bugs are born).
-        if (e.vk == spec_.vk && hotkey_chord_consumed_) {
-            hotkey_chord_consumed_ = false;
-            out.swallow = true;
-            return out;
+        for (Binding& b : bindings_) {
+            if (e.vk == b.spec.vk && b.consumed) {
+                b.consumed = false;
+                out.swallow = true;
+            }
         }
+        if (out.swallow) return out;
 
         // The same rule, generalised to every key the pill swallowed on its own behalf: Enter,
         // and now Esc. The set is written by the key-down path below and drained here, so a key
@@ -847,22 +872,38 @@ FilterOutcome InputFilter::on_key_event(const InputEvent& e, bool down) {
     // nothing held. So when the binding key goes down and the chord fails on modifiers alone,
     // the keyboard is asked about those modifiers and the ones not really down are dropped.
     // See InputFilter::set_key_down_probe in hotkey.h.
-    if (e.vk == spec_.vk && !chord_matches(e)) out.stale_modifiers = drop_stale_modifiers();
+    Binding* hit = matching(e.vk);
+    for (Binding& b : bindings_) {
+        if (hit != nullptr || b.spec.vk == 0 || e.vk != b.spec.vk) continue;
+        out.stale_modifiers |= drop_stale_modifiers(b.spec);
+        hit = matching(e.vk);
+    }
 
     // ── The chord ────────────────────────────────────────────────────────────────────────────
-    if (chord_matches(e)) {
+    if (hit != nullptr) {
+        const HotkeySpec& spec = hit->spec;
+        const InputKind kind = static_cast<InputKind>(hit - bindings_);
         out.swallow = true;  // including auto-repeats: the target must never see this key
-        if (!hotkey_chord_consumed_) {
-            hotkey_chord_consumed_ = true;  // one action per physical press, not per repeat
-            if (!session_active()) {
+        if (!hit->consumed) {
+            hit->consumed = true;  // one action per physical press, not per repeat
+            if (!session_active() || (activation_ == Activation::Waiting && kind != kind_)) {
                 out.activate = true;
+                out.activate_kind = kind_ = kind;
                 begin_session_state(e.time_ms);
-                ptt_held_ = spec_.push_to_talk;
-            } else if (spec_.push_to_talk) {
+                ptt_held_ = spec.push_to_talk;
+            } else if (activation_ == Activation::Waiting) {
+                out.cancel = true;  // pressed again while it waits: never mind
+                note_session_ended();
+                activation_ = Activation::Cancelled;
+            } else if (kind != kind_) {
+                // One dictation at a time, and this key cannot end the other one: its text would
+                // be typed, or lost, by a gesture that means "start".
+                out.other_hotkey = true;
+            } else if (spec.push_to_talk) {
                 // Push-to-talk: **a press never ends a session.** The release does, in the key-up
                 // path above. Reaching here at all means a session was started by some route
                 // other than this binding — the tray menu — because the chord's own repeats are
-                // stopped by `hotkey_chord_consumed_` and the only way to press the binding
+                // stopped by `Binding::consumed` and the only way to press the binding
                 // again is to release it first, which is the finalise. The user is now holding
                 // the binding over someone else's session, and under this gesture that can only
                 // mean "keep going, and finish when I let go".
@@ -902,17 +943,17 @@ FilterOutcome InputFilter::on_key_event(const InputEvent& e, bool down) {
             }
             // False for every F13–F24 and modifier-key binding, which is the whole point of
             // offering them: those paths never call SendInput at all.
-            out.suppress_start_menu = spec_.needs_start_menu_suppression();
+            out.suppress_start_menu = spec.needs_start_menu_suppression();
         }
         return out;
     }
 
     // Still the binding key, but the modifiers no longer match — the user released Win while
     // still holding Y. It stays ours until it goes up, or the target receives a lone 'Y'.
-    if (e.vk == spec_.vk && hotkey_chord_consumed_) {
-        out.swallow = true;
-        return out;
+    for (const Binding& b : bindings_) {
+        if (e.vk == b.spec.vk && b.consumed) out.swallow = true;
     }
+    if (out.swallow) return out;
 
     // Esc releases capture on the first press. Keep its repeats paired with
     // that press until key-up, even if the UI has already acknowledged it.
@@ -955,6 +996,10 @@ FilterOutcome InputFilter::on_key_event(const InputEvent& e, bool down) {
         return out;
     }
 
+    // A lip reading press may wait a minute for its model, so there typing is only typing. For
+    // voice it cancels the wait, on its way to the application, as it does before the app answers.
+    if (activation_ == Activation::Waiting && kind_ == InputKind::Lips) return out;
+
     // ── Enter commits, and is consumed ───────────────────────────────────────────────────────
     //
     // docs/editing.md §4.3. **Unmodified only**: Ctrl+Enter, Shift+Enter and Alt+Enter mean
@@ -966,8 +1011,7 @@ FilterOutcome InputFilter::on_key_event(const InputEvent& e, bool down) {
     // Swallowed rather than passed through, which is the entire fix for the ordering bug in
     // docs/editing.md §2: stop-on-input let the Enter reach the application first and the
     // session's text was injected after it, one line below where the user was typing.
-    if (composing() && e.vk == editing_.commit_vk &&
-        current_mods(editing_.commit_vk) == kModNone) {
+    if (composing() && e.vk == now().editing.commit_vk && current_mods(e.vk) == kModNone) {
         out.swallow = true;
         bit_set(swallowed_down_, e.vk);
         if (!was_down) out.commit = true;
@@ -990,10 +1034,12 @@ FilterOutcome InputFilter::on_key_event(const InputEvent& e, bool down) {
     // found no session running and started a new one. Observed as: press the hotkey to finish,
     // and a second block of text appears instead.
     //
-    // Only the modifiers the binding actually uses are excused, and only while a session is
+    // Only the modifiers the bindings actually use are excused, and only while a session is
     // running. If the user goes on to press some other key (Win+E), that key still stops the
     // session on the line below, which is the outcome plan.md §1.8 asks for.
-    if (is_binding_modifier(e.vk)) return out;
+    for (const Binding& b : bindings_) {
+        if (is_binding_modifier(e.vk, b.spec)) return out;
+    }
 
     // ── While composing, the keyboard belongs to the pill ────────────────────────────────────
     //
@@ -1043,7 +1089,7 @@ FilterOutcome InputFilter::on_key_event(const InputEvent& e, bool down) {
         // means something else, with no warning. The cost of the retraction is that Ctrl+S
         // silently does nothing, so it is not silent: `foreign_key` puts one line in the pill
         // naming the key and saying what to do about it.
-        if (editing_.on_foreign_key == ForeignKeyAction::Ignore) {
+        if (now().editing.on_foreign_key == ForeignKeyAction::Ignore) {
             out.swallow = true;
             bit_set(swallowed_down_, e.vk);
             out.foreign_key = true;
@@ -1074,7 +1120,7 @@ FilterOutcome InputFilter::on_mouse_event(const InputEvent& e) {
             // The anchor's cached click is deliberately NOT invalidated here: the user scrolled
             // *our* window, so the target's caret has not moved and the cached point is still
             // where the insertion point is.
-            if (composing() && editing_.mouse && point_in_pill(e.x, e.y)) {
+            if (composing() && now().editing.mouse && point_in_pill(e.x, e.y)) {
                 out.pill_pointer = true;
                 out.pill_kind = FilterOutcome::PillPointerKind::Scroll;
                 out.pill_x = e.x - pill_left_;
@@ -1106,7 +1152,7 @@ FilterOutcome InputFilter::on_mouse_event(const InputEvent& e) {
             if (review_open_ && !point_in_pill(e.x, e.y)) {
                 out.dismiss_review = true;
             }
-            if (e.left_button && composing() && editing_.mouse && point_in_pill(e.x, e.y)) {
+            if (e.left_button && composing() && now().editing.mouse && point_in_pill(e.x, e.y)) {
                 pill_dragging_ = true;
                 out.pill_pointer = true;
                 out.pill_kind = FilterOutcome::PillPointerKind::Down;
@@ -1118,7 +1164,7 @@ FilterOutcome InputFilter::on_mouse_event(const InputEvent& e) {
             // middle-click pastes on X11, so neither indicates where the insertion point is.
             if (e.left_button) out.click_captured = true;
             // Every other button stops the session — plan.md §1.8's "any real click".
-            if (session_active()) {
+            if (session_active() && !(activation_ == Activation::Waiting && kind_ == InputKind::Lips)) {
                 out.stop_on_input = true;
                 out.stop_reason = StopInputReason::MouseClick;
             }
@@ -1169,7 +1215,7 @@ uint32_t InputFilter::failed_open_behind_ms() const noexcept { return ui_behind_
 bool InputFilter::composing() const noexcept {
     // A responsive UI can still refuse a request (for example, no foreground
     // window). A hotkey press alone must never redirect typing to the preview.
-    return activation_ == Activation::Confirmed && editing_.enabled && !ui_fail_open_;
+    return activation_ == Activation::Confirmed && now().editing.enabled && !ui_fail_open_;
 }
 
 bool InputFilter::editing_active() const noexcept { return editing_active_; }
@@ -1191,7 +1237,8 @@ bool InputFilter::point_in_pill(int32_t x, int32_t y) const noexcept {
 }
 
 bool InputFilter::session_active() const noexcept {
-    return activation_ == Activation::Requested || activation_ == Activation::Confirmed;
+    return activation_ == Activation::Requested || activation_ == Activation::Waiting ||
+           activation_ == Activation::Confirmed;
 }
 
 bool InputFilter::is_key_down(uint32_t v) const noexcept { return bit_test(down_, v); }
@@ -1259,10 +1306,10 @@ namespace {
 
 // Private messages, posted by the hook callback to its OWN thread queue. Everything here is work
 // that must not happen inside the callback.
-constexpr UINT kHookMsgSetSpec = WM_USER + 1;        // lParam: new HotkeySpec*, owned by the loop
+constexpr UINT kHookMsgSetSpec = WM_USER + 1;        // wParam: InputKind; lParam: new HotkeySpec*, owned by the loop
 constexpr UINT kHookMsgSuppressStart = WM_USER + 4;
 constexpr UINT kHookMsgSetMark = WM_USER + 5;        // wParam: dwExtraInfo mark
-constexpr UINT kHookMsgSetEditing = WM_USER + 6;     // lParam: new EditingConfig*, owned by the loop
+constexpr UINT kHookMsgSetEditing = WM_USER + 6;     // wParam: InputKind; lParam: new EditingConfig*, owned by the loop
 
 // How often the watchdog checks whether we are still in the hook chain, and how far behind the
 // system's last-input time we tolerate being before concluding we are not.
@@ -1299,7 +1346,13 @@ private:
     HHOOK h_ = nullptr;
 };
 
-enum class SessionChange : uint8_t { None, Started, Ended };
+// What the UI thread has decided about the session since the last input. The first three replace
+// one another; the other two are added to them.
+constexpr uint32_t kSessionStarted = 1;
+constexpr uint32_t kSessionWaiting = 2;
+constexpr uint32_t kSessionEnded = 4;
+constexpr uint32_t kSessionLips = 8;           // the kind that started
+constexpr uint32_t kSessionEditingBegan = 16;  // since it started
 
 struct HookRuntime {
     // ── Owner-thread state ───────────────────────────────────────────────────────────────────
@@ -1322,16 +1375,19 @@ struct HookRuntime {
     // Apply the latest UI decision before the next input, even if the hook
     // thread's message queue is full. An end must never be lost or wait behind
     // more keystrokes. Only the hook thread touches the filter while running.
-    std::atomic<SessionChange> session_change{SessionChange::None};
+    std::atomic<uint32_t> session_change{0};
 
     void sync_session(uint64_t now_ms) noexcept {
-        if (session_change.load(std::memory_order_acquire) == SessionChange::None) return;
-        const auto change = session_change.exchange(SessionChange::None, std::memory_order_acq_rel);
-        if (change == SessionChange::Ended) {
+        if (session_change.load(std::memory_order_acquire) == 0) return;
+        const uint32_t change = session_change.exchange(0, std::memory_order_acq_rel);
+        if (change & kSessionEnded) {
             filter.note_session_ended();
-        } else if (change == SessionChange::Started) {
-            filter.note_session_started(now_ms);
+        } else if (change & kSessionWaiting) {
+            filter.note_session_waiting();
+        } else if (change & kSessionStarted) {
+            filter.note_session_started(now_ms, change & kSessionLips ? InputKind::Lips : InputKind::Voice);
         }
+        if (change & kSessionEditingBegan) filter.note_editing_began();
     }
     DWORD last_event_tick = 0;
 
@@ -1451,7 +1507,8 @@ void deliver(HookRuntime* rt, const FilterOutcome& o, const InputEvent& e) noexc
         // To our own message loop, not SendInput here. See suppress_start_menu().
         PostThreadMessageW(rt->thread_id.load(std::memory_order_relaxed), kHookMsgSuppressStart, 0, 0);
     }
-    if (o.activate) post_to_owner(rt, HotkeyPost::Activate, 0);
+    if (o.activate) post_to_owner(rt, HotkeyPost::Activate, static_cast<intptr_t>(o.activate_kind));
+    if (o.other_hotkey) post_to_owner(rt, HotkeyPost::OtherHotkey, 0);
     if (o.toggle_finalize) post_to_owner(rt, HotkeyPost::Finalize, 0);
     if (o.cancel) post_to_owner(rt, HotkeyPost::Cancel, 0);
     if (o.commit) post_to_owner(rt, HotkeyPost::Commit, 0);
@@ -1711,7 +1768,7 @@ void hook_thread_main(HookRuntime* rt, std::promise<Status> ready) {
             case kHookMsgSetSpec: {
                 HotkeySpec* spec = reinterpret_cast<HotkeySpec*>(msg.lParam);
                 if (spec != nullptr) {
-                    rt->filter.set_hotkey(*spec);
+                    rt->filter.set_hotkey(*spec, static_cast<InputKind>(msg.wParam));
                     delete spec;  // allocated by the caller's thread, freed here — see set_hotkey()
                 }
                 break;
@@ -1719,7 +1776,7 @@ void hook_thread_main(HookRuntime* rt, std::promise<Status> ready) {
             case kHookMsgSetEditing: {
                 EditingConfig* cfg = reinterpret_cast<EditingConfig*>(msg.lParam);
                 if (cfg != nullptr) {
-                    rt->filter.set_editing(*cfg);
+                    rt->filter.set_editing(*cfg, static_cast<InputKind>(msg.wParam));
                     delete cfg;
                 }
                 break;
@@ -1794,7 +1851,9 @@ Status HotkeyManager::start(const HotkeySpec& spec, uintptr_t owner_window,
     }
 
     rt->running.store(true, std::memory_order_release);
-    KD_LOG_INFO("hotkey installed: %s (%s)", spec.to_display_string().c_str(),
+    const HotkeySpec& lips = rt->filter.hotkey(InputKind::Lips);  // read before anything can change it
+    KD_LOG_INFO("hotkey installed: %s, lip reading %s (%s)", spec.to_display_string().c_str(),
+                lips.vk != 0 ? lips.to_display_string().c_str() : "off",
                 spec.push_to_talk ? "push-to-talk" : "toggle");
     return Status::success();
 }
@@ -1816,30 +1875,32 @@ void HotkeyManager::stop() {
     g_runtime.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel);
 }
 
-void HotkeyManager::set_hotkey(const HotkeySpec& spec) {
+void HotkeyManager::set_hotkey(const HotkeySpec& spec, InputKind kind) {
     HookRuntime* rt = &impl_->rt;
     if (!rt->running.load(std::memory_order_acquire)) {
-        rt->filter.set_hotkey(spec);  // not started yet: the hook thread cannot be racing us
+        rt->filter.set_hotkey(spec, kind);  // not started yet: the hook thread cannot be racing us
         return;
     }
     // Heap-allocated on the caller's thread and freed on the hook thread's message loop. The
     // allocation never happens on the hook path, and the spec does not fit in a message parameter.
     HotkeySpec* copy = new HotkeySpec(spec);
-    if (!PostThreadMessageW(rt->thread_id.load(std::memory_order_acquire), kHookMsgSetSpec, 0,
+    if (!PostThreadMessageW(rt->thread_id.load(std::memory_order_acquire), kHookMsgSetSpec,
+                            static_cast<WPARAM>(kind),
                             reinterpret_cast<LPARAM>(copy))) {
         delete copy;
         KD_LOG_ERROR("set_hotkey: PostThreadMessage failed (err %lu)", GetLastError());
     }
 }
 
-void HotkeyManager::set_editing(const EditingConfig& cfg) {
+void HotkeyManager::set_editing(const EditingConfig& cfg, InputKind kind) {
     HookRuntime* rt = &impl_->rt;
     if (!rt->running.load(std::memory_order_acquire)) {
-        rt->filter.set_editing(cfg);
+        rt->filter.set_editing(cfg, kind);
         return;
     }
     EditingConfig* copy = new EditingConfig(cfg);
-    if (!PostThreadMessageW(rt->thread_id.load(std::memory_order_acquire), kHookMsgSetEditing, 0,
+    if (!PostThreadMessageW(rt->thread_id.load(std::memory_order_acquire), kHookMsgSetEditing,
+                            static_cast<WPARAM>(kind),
                             reinterpret_cast<LPARAM>(copy))) {
         delete copy;
         KD_LOG_ERROR("set_editing: PostThreadMessage failed (err %lu)", GetLastError());
@@ -1860,13 +1921,23 @@ void HotkeyManager::set_injection_mark(uintptr_t extra_info) {
                        static_cast<WPARAM>(extra_info), 0);
 }
 
-void HotkeyManager::note_session_started() {
+void HotkeyManager::note_session_started(InputKind kind) {
     HookRuntime* rt = &impl_->rt;
     if (!rt->running.load(std::memory_order_acquire)) {
-        rt->filter.note_session_started(GetTickCount64());
+        rt->filter.note_session_started(GetTickCount64(), kind);
         return;
     }
-    rt->session_change.store(SessionChange::Started, std::memory_order_release);
+    rt->session_change.store(kSessionStarted | (kind == InputKind::Lips ? kSessionLips : 0u),
+                             std::memory_order_release);
+}
+
+void HotkeyManager::note_session_waiting() {
+    HookRuntime* rt = &impl_->rt;
+    if (!rt->running.load(std::memory_order_acquire)) {
+        rt->filter.note_session_waiting();
+        return;
+    }
+    rt->session_change.store(kSessionWaiting, std::memory_order_release);
 }
 
 void HotkeyManager::set_review_open(bool open) noexcept {
@@ -1880,6 +1951,15 @@ void HotkeyManager::set_pill_rect(int32_t left, int32_t top, int32_t right,
     rt->pill_top.store(top, std::memory_order_relaxed);
     rt->pill_right.store(right, std::memory_order_relaxed);
     rt->pill_bottom.store(bottom, std::memory_order_relaxed);
+}
+
+void HotkeyManager::note_editing_began() {
+    HookRuntime* rt = &impl_->rt;
+    if (!rt->running.load(std::memory_order_acquire)) {
+        rt->filter.note_editing_began();
+        return;
+    }
+    rt->session_change.fetch_or(kSessionEditingBegan, std::memory_order_acq_rel);
 }
 
 void HotkeyManager::heartbeat() noexcept {
@@ -1896,7 +1976,7 @@ void HotkeyManager::note_session_ended() {
         rt->filter.note_session_ended();
         return;
     }
-    rt->session_change.store(SessionChange::Ended, std::memory_order_release);
+    rt->session_change.store(kSessionEnded, std::memory_order_release);
 }
 
 bool HotkeyManager::is_running() const noexcept {
@@ -1927,7 +2007,8 @@ bool dispatch_hotkey_message(uint32_t msg, uintptr_t wparam, intptr_t lparam) {
     if (rt == nullptr || rt->listener == nullptr) return true;  // ours, but nobody is listening
 
     switch (static_cast<HotkeyPost>(wparam)) {
-        case HotkeyPost::Activate: rt->listener->on_activate(); break;
+        case HotkeyPost::Activate: rt->listener->on_activate(static_cast<InputKind>(lparam)); break;
+        case HotkeyPost::OtherHotkey: rt->listener->on_other_hotkey(); break;
         case HotkeyPost::Finalize: rt->listener->on_finalize(); break;
         case HotkeyPost::Cancel: rt->listener->on_cancel(); break;
         case HotkeyPost::Commit: rt->listener->on_commit(); break;

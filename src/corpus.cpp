@@ -17,6 +17,7 @@
 #include <fstream>
 #include <mutex>
 #include <numeric>
+#include <thread>
 #include <vector>
 
 #include <windows.h>
@@ -58,8 +59,31 @@ bool ordinary_path(const std::filesystem::path& path) {
     return flags != INVALID_FILE_ATTRIBUTES && !(flags & FILE_ATTRIBUTE_REPARSE_POINT);
 }
 
+// The pictures of a lip reading dictation: sentence-NN.npz, or .tmp while the helper writes one.
+bool lip_picture(std::wstring_view name) {
+    if (!name.starts_with(L"sentence-") || (!name.ends_with(L".npz") && !name.ends_with(L".tmp"))) return false;
+    name.remove_suffix(4);
+    return name.size() > 9 && name.find_first_not_of(L"0123456789", 9) == name.npos;
+}
+
+// False when one of them is still there, usually because the helper has it open.
+bool remove_lip_pictures(const std::filesystem::path& dir) {
+    std::error_code ec;
+    std::vector<std::filesystem::path> pictures;
+    for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        if (lip_picture(it->path().filename().wstring())) pictures.push_back(it->path());
+    }
+    bool all = !ec;
+    for (const auto& path : pictures) {
+        std::filesystem::remove(path, ec);
+        if (ec) all = false;
+    }
+    return all;
+}
+
 bool recording_file(std::wstring_view name) {
-    if (name == L"audio.wav" || name == L"events.jsonl" || name == L"labels.json") return true;
+    if (name == L"audio.wav" || name == L"events.jsonl" || name == L"labels.json" ||
+        lip_picture(name)) return true;
     if (!name.ends_with(L".csv") && !name.ends_with(L".mp4")) return false;
     name.remove_suffix(4);
     if (name == L"video") return true;
@@ -89,7 +113,7 @@ bool session_files(const std::filesystem::path& dir, uint64_t& size,
         events |= leaf == L"events.jsonl";
         if (files) files->push_back(path);
     }
-    if (ec || !audio || !events) return false;
+    if (ec || !events) return false;
     std::ifstream input(dir / "events.jsonl");
     std::array<char, 8192> line{};
     json::Value first;
@@ -97,8 +121,11 @@ bool session_files(const std::filesystem::path& dir, uint64_t& size,
     if (!input.getline(line.data(), static_cast<std::streamsize>(line.size())) ||
         !json::parse_object(line.data(), first, error)) return false;
     const auto* type = first.find("t");
-    return type && type->as_string() == "start" && first.find("sample_rate") &&
-           first.find("channels");
+    if (!type || type->as_string() != "start") return false;
+    // A lip reading dictation has no sound, and it has no pictures either when Esc deleted them.
+    const auto* kind = first.find("input");
+    if (kind && kind->as_string() == "lips") return !audio;
+    return audio && first.find("sample_rate") && first.find("channels");
 }
 
 }  // namespace
@@ -172,6 +199,16 @@ struct Corpus::Impl {
     unsigned video_part = 0;
     uint64_t frequency = 0;
     bool closed = true;
+    bool lips = false;  // pictures of lips instead of sound
+    std::chrono::steady_clock::time_point began;
+
+    // Where in the session it is now. The sound says so where there is some: a wall clock cannot be
+    // lined up with a WAV.
+    [[nodiscard]] int64_t position_ms() const {
+        if (!lips) return static_cast<int64_t>(samples.load() * 1000u / kSampleRate);
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::steady_clock::now() - began).count();
+    }
 };
 
 Corpus::Corpus() : impl_(std::make_unique<Impl>()) {}
@@ -180,7 +217,9 @@ Corpus::~Corpus() {
     if (impl_ && !impl_->closed) close("destructor", json::Value::object());
 }
 
-bool Corpus::active() const noexcept { return impl_ && !impl_->closed && impl_->wav != nullptr; }
+bool Corpus::active() const noexcept {
+    return impl_ && !impl_->closed && (impl_->lips || impl_->wav != nullptr);
+}
 
 const std::filesystem::path& Corpus::session_dir() const noexcept { return impl_->dir; }
 
@@ -247,13 +286,7 @@ void prune_store(const std::filesystem::path& root, const CorpusConfig& cfg) {
 
 }  // namespace
 
-Status Corpus::open(const CorpusConfig& cfg, std::string_view session_id,
-                    const json::Value& header) {
-    if (!impl_->closed) close("superseded", json::Value::object());
-    impl_->camera.wait();
-    impl_->samples = 0;
-
-    if (!cfg.enabled) return Status::success();
+Status Corpus::make_session(const CorpusConfig& cfg, std::string_view session_id) {
     if (!proto::is_valid_session_id(session_id))
         return Status{StatusCode::InvalidArgument, "invalid recording session ID"};
 
@@ -270,6 +303,43 @@ Status Corpus::open(const CorpusConfig& cfg, std::string_view session_id,
         return Status{StatusCode::Unavailable,
                       "could not create " + dir.string() + ": " + ec.message()};
     }
+    impl_->dir = dir;
+    return Status::success();
+}
+
+Status Corpus::open_lips(const CorpusConfig& cfg, std::string_view session_id,
+                         const json::Value& header) {
+    if (!impl_->closed) close("superseded", json::Value::object());
+    impl_->camera.wait();
+    if (!cfg.lips) return Status::success();
+    if (const Status st = make_session(cfg, session_id); !st.ok()) return st;
+    impl_->events.open(impl_->dir / "events.jsonl", std::ios::binary | std::ios::trunc);
+    if (!impl_->events) return Status{StatusCode::Unavailable, "could not open events.jsonl"};
+
+    impl_->video_part = 0;
+    {
+        std::lock_guard lock(impl_->wav_mutex);
+        impl_->camera_id.clear();  // the webcam is busy with the lips
+        impl_->lips = true;
+        impl_->began = std::chrono::steady_clock::now();
+        impl_->closed = false;
+    }
+    json::Value start = header;
+    start.set("input", json::Value::string(std::string("lips")));
+    event("start", std::move(start));
+    KD_LOG_INFO("recording this lip reading session to %s", impl_->dir.string().c_str());
+    return Status::success();
+}
+
+Status Corpus::open(const CorpusConfig& cfg, std::string_view session_id,
+                    const json::Value& header) {
+    if (!impl_->closed) close("superseded", json::Value::object());
+    impl_->camera.wait();
+    impl_->samples = 0;
+
+    if (!cfg.enabled) return Status::success();
+    if (const Status st = make_session(cfg, session_id); !st.ok()) return st;
+    const std::filesystem::path& dir = impl_->dir;
 
     const std::filesystem::path wav_path = dir / "audio.wav";
     std::FILE* f = nullptr;
@@ -289,10 +359,10 @@ Status Corpus::open(const CorpusConfig& cfg, std::string_view session_id,
         return Status{StatusCode::Unavailable, "could not open events.jsonl"};
     }
 
-    impl_->dir = dir;
     impl_->video_part = 0;
     {
         std::lock_guard lock(impl_->wav_mutex);
+        impl_->lips = false;
         impl_->camera_id = cfg.video_device_id;
         impl_->video_1080p = cfg.video_1080p;
         impl_->camera.audio.reset();
@@ -315,7 +385,7 @@ Status Corpus::open(const CorpusConfig& cfg, std::string_view session_id,
 
 void Corpus::append_audio(const int16_t* samples, size_t count, uint64_t qpc_first_sample) {
     std::lock_guard lock(impl_->wav_mutex);
-    if (!active() || samples == nullptr || count == 0) return;
+    if (!active() || impl_->wav == nullptr || samples == nullptr || count == 0) return;
     if (!impl_->camera_id.empty()) {
         impl_->camera.audio.mark(qpc_first_sample, impl_->frequency, impl_->samples.load());
     }
@@ -346,6 +416,11 @@ webcam::State Corpus::video_state() const noexcept { return impl_->camera.state(
 
 void Corpus::discard_video() {
     if (!active()) return;
+    if (impl_->lips) {
+        // The helper deletes one it is still writing (LipReader::discard_saved).
+        (void)remove_lip_pictures(impl_->dir);
+        return;
+    }
     impl_->camera.wait();
     for (unsigned i = 1; i <= impl_->video_part; ++i) {
         auto path = video_path(impl_->dir, i);
@@ -363,7 +438,7 @@ void Corpus::event(std::string_view type, json::Value body) {
     // Every event indexes the recording by the same clock the recording is on, which is what
     // makes the pair replayable: the audio offset, not the wall clock, because a wall clock
     // cannot be lined up with a WAV.
-    body.set("ms", json::Value::number(static_cast<int64_t>(audio_ms())));
+    body.set("ms", json::Value::number(impl_->position_ms()));
     body.set("wall", json::Value::string(iso_now()));
     impl_->events << json::serialize(body) << "\n";
     impl_->events.flush();
@@ -391,7 +466,7 @@ void write_sizes(std::FILE* file, uint64_t samples) {
 
 void Corpus::flush_sizes() {
     std::lock_guard lock(impl_->wav_mutex);
-    if (active()) write_sizes(impl_->wav, impl_->samples.load());
+    if (active() && impl_->wav != nullptr) write_sizes(impl_->wav, impl_->samples.load());
 }
 
 bool Corpus::discard() {
@@ -414,7 +489,18 @@ bool Corpus::discard() {
         erase(file);
         erase(file.replace_extension(L".csv"));
     }
-    erase(impl_->dir / "audio.wav");
+    if (impl_->lips) {
+        // The helper may be writing or deleting the last one itself (LipReader::discard_saved).
+        bool gone = false;
+        for (int i = 0; !gone && i < 6; ++i) {
+            if (i > 0) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            if (!ordinary_path(impl_->dir)) break;
+            gone = remove_lip_pictures(impl_->dir);
+        }
+        if (!gone) ok = false;
+    } else {
+        erase(impl_->dir / "audio.wav");
+    }
     erase(impl_->dir / "events.jsonl");
     // Never recurse into this folder. Someone else may have added files.
     std::error_code ec;
@@ -429,7 +515,7 @@ void Corpus::close(std::string_view reason, const json::Value& tail) {
 
     json::Value end = tail;
     end.set("reason", json::Value::string(std::string(reason)));
-    end.set("audio_ms", json::Value::number(static_cast<int64_t>(audio_ms())));
+    end.set(impl_->lips ? "length_ms" : "audio_ms", json::Value::number(impl_->position_ms()));
     event("end", std::move(end));
 
     if (impl_->wav != nullptr) {
@@ -439,8 +525,8 @@ void Corpus::close(std::string_view reason, const json::Value& tail) {
     }
     impl_->events.close();
     impl_->closed = true;
-    KD_LOG_INFO("recorded %llu ms of audio to %s",
-                static_cast<unsigned long long>(audio_ms()), impl_->dir.string().c_str());
+    KD_LOG_INFO("recorded %lld ms of %s to %s", static_cast<long long>(impl_->position_ms()),
+                impl_->lips ? "lip reading" : "audio", impl_->dir.string().c_str());
 }
 
 }  // namespace kd

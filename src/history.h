@@ -41,7 +41,8 @@ struct HistoryEntry {
     std::string target;   // the process the dictation went to, e.g. "Code.exe"; may be empty
     std::string text;     // what was delivered
     std::string reason;   // why the session ended; "unfinished" when it never said
-    uint64_t audio_ms = 0;
+    uint64_t audio_ms = 0;  // how long it lasted
+    bool lips = false;      // read from the lips, so there is no sound to play
     // False when the session has no `end` event — still recording, or the process died. `text`
     // is then the recogniser's finals so far, which is the closest thing to what was meant.
     bool finished = false;

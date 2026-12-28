@@ -903,6 +903,9 @@ SpeechSession parse_speech_session(std::string session, std::string_view events)
         const json::Value* type = v.find("t");
         const std::string_view t = type != nullptr ? type->as_string() : "";
         if (t == "start") {
+            // Nothing was heard in a lip reading session: its words are the model's guesses, and it
+            // cannot see an "um".
+            if (const json::Value* in = v.find("input"); in != nullptr && in->as_string() == "lips") return s;
             if (const json::Value* w = v.find("wall")) s.started = std::string(w->as_string());
         } else if (t == "partial" || t == "final") {
             const json::Value* u = v.find("utt");

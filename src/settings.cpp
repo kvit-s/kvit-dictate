@@ -57,6 +57,7 @@
 // functions and vssym32.h names the parts they take; without it the check-box painter would have
 // to spell the numbers out.
 #include <vssym32.h>
+#include <wrl/client.h>
 
 #include <algorithm>
 #include <atomic>
@@ -78,6 +79,8 @@
 
 #include "audio_capture.h"
 #include "ipc_client.h"
+#include "lip_session.h"
+#include "lip_setup.h"
 #include <shellapi.h>
 #include "model_download.h"
 #include "translator.h"
@@ -845,6 +848,8 @@ Status check_model_launchable(const ModelManifest& m, std::string_view model_id)
 //     "model_id": "mock",
 //     "hotkey": "Win+Y",                                  // HotkeySpec::to_display_string()
 //     "push_to_talk": false,                              // true: hold to talk, release types it in
+//     "lips": { "hotkey": "Win+J",                        // "" is none; the app needs the download too
+//               "keep_loaded": true, "camera_id": "", "use_personal": true },
 //     "session":   { "endpoint_silence_ms": 800,          // plan.md §1.6 — ends an UTTERANCE
 //                    "session_silence_ms": 120000,        //            — ends the SESSION
 //                    "session_silence_never": false,
@@ -906,7 +911,7 @@ void Settings::normalise() {
     // corpus.h: an enabled corpus with no directory would refuse every session at `open`. Give
     // it the same home as settings.json, which is correct if unambitious — a collection run of
     // any length wants somewhere with room, and that is what the field is for.
-    if (corpus.enabled && corpus.dir.empty()) {
+    if ((corpus.enabled || corpus.lips) && corpus.dir.empty()) {
         corpus.dir = default_settings_path().parent_path() / "corpus";
     }
 
@@ -980,6 +985,34 @@ void Settings::normalise() {
     // still round-trips, but a file that names *no* key would silently disable the one gesture
     // that ends a composing session.
     if (editing.commit_vk == 0) editing.commit_vk = vk::kReturn;
+
+    // One press cannot start two things. Voice keeps its keys, because it had them first.
+    if (lips.hotkey.vk != 0 && lips.hotkey.same_keys(hotkey)) {
+        lips.hotkey = first_run_lip_hotkey();
+        if (lips.hotkey.same_keys(hotkey)) lips.hotkey = HotkeySpec{};
+    }
+    lips.hotkey.push_to_talk = hotkey.push_to_talk;
+}
+
+// ─── What each input makes of the settings ──────────────────────────────────────────────────
+
+StabilityParams Settings::stability_in_effect(InputKind kind) const {
+    StabilityParams p = stability;
+    if (kind == InputKind::Lips) {
+        p.cadence = Cadence::EndOfSession;
+        p.cadence_ms = 0;
+    }
+    return p;
+}
+
+EditingConfig Settings::editing_in_effect(InputKind kind) const {
+    EditingConfig e = editing;
+    if (kind == InputKind::Lips) e.enabled = true;
+    return e;
+}
+
+uint32_t Settings::lip_pause_ms() const {
+    return std::max(session.endpoint_silence_ms, kShortestLipPauseMs);
 }
 
 // ─── ServerMode (openai-translator.md §4.6) ─────────────────────────────────────────────────
@@ -1391,6 +1424,15 @@ std::string serialize_settings(const Settings& s) {
 
     {
         json::Value o = json::Value::object();
+        put_str(o, "hotkey", s.lips.hotkey.vk == 0 ? std::string() : s.lips.hotkey.to_display_string());
+        put_bool(o, "keep_loaded", s.lips.keep_loaded);
+        put_str(o, "camera_id", s.lips.camera_id);
+        put_bool(o, "use_personal", s.lips.use_personal);
+        root.set("lips", std::move(o));
+    }
+
+    {
+        json::Value o = json::Value::object();
         put_u64(o, "endpoint_silence_ms", s.session.endpoint_silence_ms);
         put_u64(o, "session_silence_ms", s.session.session_silence_ms);
         put_bool(o, "session_silence_never", s.session.session_silence_never);
@@ -1488,6 +1530,7 @@ std::string serialize_settings(const Settings& s) {
         put_bool(o, "keep_last_submission", s.keep_last_submission);
         json::Value c = json::Value::object();
         put_bool(c, "enabled", s.corpus.enabled);
+        put_bool(c, "lips", s.corpus.lips);
         put_str(c, "video_device_id", s.corpus.video_device_id);
         put_bool(c, "video_1080p", s.corpus.video_1080p);
         put_str(c, "dir", path_to_utf8(s.corpus.dir));
@@ -1630,6 +1673,22 @@ Result<Settings> parse_settings(std::string_view json_text) {
         // default, so reading the mode first and assigning second would silently discard it.
         top.bool_opt("push_to_talk", s.hotkey.push_to_talk);
         if (top.failed()) return Status{StatusCode::Malformed, top.error()};
+    }
+
+    if (const json::Value* v = root.find("lips")) {
+        Obj o(*v, "settings.lips");
+        std::string keys = s.lips.hotkey.to_display_string();
+        o.str_opt("hotkey", keys);
+        if (keys.empty()) {
+            s.lips.hotkey.vk = 0;
+        } else if (!HotkeySpec::parse(keys, s.lips.hotkey)) {
+            return Status{StatusCode::Malformed, "settings.lips.hotkey: \"" + keys +
+                                                     "\" is not a binding this build understands"};
+        }
+        o.bool_opt("keep_loaded", s.lips.keep_loaded);
+        o.str_opt("camera_id", s.lips.camera_id);
+        o.bool_opt("use_personal", s.lips.use_personal);
+        if (o.failed()) return Status{StatusCode::Malformed, o.error()};
     }
 
     if (const json::Value* v = root.find("session")) {
@@ -1848,6 +1907,7 @@ Result<Settings> parse_settings(std::string_view json_text) {
         if (const json::Value* cv = v->find("corpus")) {
             Obj c(*cv, "settings.privacy.corpus");
             c.bool_opt("enabled", s.corpus.enabled);
+            c.bool_opt("lips", s.corpus.lips);
             c.str_opt("video_device_id", s.corpus.video_device_id);
             c.bool_opt("video_1080p", s.corpus.video_1080p);
             std::string dir = path_to_utf8(s.corpus.dir);
@@ -2041,6 +2101,22 @@ enum : int {
     kIdSaveRecordings,
     kIdWebcam,
     kIdVideo1080,
+    kIdSaveLips,
+    // Lip reading (lip_reader.h): its hotkey on the first page and a page of its own.
+    kIdLipsHotkey,
+    kIdLipsHotkeyNote,
+    kIdLipsKeep,
+    kIdLipsPage,
+    kIdLipsBack,
+    kIdLipsDownload,
+    kIdLipsStatus,
+    kIdLipsDelete,
+    kIdLipsCamera,
+    kIdLipsSession,
+    kIdLipsPersonal,
+    kIdLipsTune,
+    kIdLipsForget,
+    kIdLipsImport,
     kIdCrashRecovery,
     kIdKeepLast,
     kIdLocalGuide,
@@ -2052,7 +2128,8 @@ enum : int {
 
 constexpr int kPageMain = 0;
 constexpr int kPageAdvanced = 1;
-constexpr int kPageCount = 2;
+constexpr int kPageLips = 2;
+constexpr int kPageCount = 3;
 
 // Posted by the Test worker when it has an answer. wParam is the generation the request was
 // issued under, so a reply for a URL the user has since edited is discarded instead of
@@ -2063,6 +2140,12 @@ constexpr UINT kMsgProbeDone = WM_APP + 41;
 // model is there and checked, lParam a heap std::wstring for the status line).
 constexpr UINT kMsgModelProgress = WM_APP + 43;
 constexpr UINT kMsgModelDone = WM_APP + 44;
+
+// The same two for lip reading: progress (wParam a lips::Step, lParam MB done), and the end of a
+// download or of deleting it (lParam a heap std::wstring for the status line).
+constexpr UINT kMsgLipsProgress = WM_APP + 45;
+constexpr UINT kMsgLipsDone = WM_APP + 46;
+constexpr UINT kMsgLipsImported = WM_APP + 47;  // wParam 1 when it worked, lParam why not
 
 constexpr UINT_PTR kMicTimer = 1;
 constexpr ULONGLONG kMicDurationMs = 15000;
@@ -2118,6 +2201,14 @@ struct DialogState {
     // the other. sync_model_progress() decides which of the two is up.
     HWND model_progress = nullptr;
     int model_progress_page = -1;
+
+    // Lip reading's own download. `lips_busy` is an import, or the way back: 1.5 GB in thousands of files.
+    bool lips_download_running = false;
+    bool lips_busy = false;
+    std::shared_ptr<std::atomic<bool>> lips_download_cancel;
+    HWND lips_progress = nullptr;
+    int first_page = kPageMain;
+
     // The page on screen, kept by show_page().
     int page = 0;
 
@@ -2574,8 +2665,8 @@ void refresh_model_ui(HWND dlg, const DialogState& st) {
 }
 
 // The hotkey as the combo shows it, for a sentence that tells the user what to press.
-std::wstring hotkey_shown(HWND dlg) {
-    HWND hk = GetDlgItem(dlg, kIdHotkey);
+std::wstring hotkey_shown(HWND dlg, int id = kIdHotkey) {
+    HWND hk = GetDlgItem(dlg, id);
     const LRESULT i = SendMessageW(hk, CB_GETCURSEL, 0, 0);
     if (i == CB_ERR) return L"the hotkey";
     const LRESULT n = SendMessageW(hk, CB_GETLBTEXTLEN, static_cast<WPARAM>(i), 0);
@@ -2647,6 +2738,198 @@ void start_model_download(HWND dlg, DialogState& st) {
             delete text;
         }
     }).detach();
+}
+
+// ─── Lip reading (lip_setup.h, lip_session.h) ───────────────────────────────────────────────
+
+constexpr LPARAM kNoHotkey = -1;
+
+// The hotkey chosen for lip reading: "none", one of the presets, or the one set by hand in the file.
+HotkeySpec lips_hotkey_shown(HWND dlg, const DialogState& st) {
+    const std::vector<std::pair<std::string, HotkeySpec>> presets = hotkey_presets();
+    const LPARAM i = combo_selected_value(GetDlgItem(dlg, kIdLipsHotkey), kNoHotkey);
+    HotkeySpec k = st.settings.lips.hotkey;
+    if (i == kNoHotkey) {
+        k.vk = 0;
+    } else if (static_cast<size_t>(i) < presets.size()) {
+        k = presets[static_cast<size_t>(i)].second;
+    }
+    return k;
+}
+
+// The webcam in the list, or "" when there is none.
+std::string lips_camera_shown(HWND dlg, const DialogState& st) {
+    const LPARAM i = combo_selected_value(GetDlgItem(dlg, kIdLipsCamera), -1);
+    return i >= 0 && static_cast<size_t>(i) < st.cameras.size() ? st.cameras[static_cast<size_t>(i)].id
+                                                                : std::string();
+}
+
+void sync_lips_progress(const DialogState& st) {
+    if (st.lips_progress == nullptr) return;
+    ShowWindow(st.lips_progress,
+               st.page == kPageLips && st.lips_download_running ? SW_SHOW : SW_HIDE);
+}
+
+// Everything on the page that depends on what is on disk. The status line is left alone while a
+// worker writes it.
+void refresh_lips_ui(HWND dlg, const DialogState& st) {
+    const std::filesystem::path root = lips::default_root();
+    const bool have = lips::installed(root);
+    const bool busy = st.lips_download_running || st.lips_busy;
+    const std::wstring download = L"Download lip reading (" + megabytes(lips::download_bytes()) + L")";
+    SetWindowTextW(GetDlgItem(dlg, kIdLipsDownload), st.lips_download_running ? L"Cancel the download"
+                                                     : have ? L"Lip reading downloaded"
+                                                            : download.c_str());
+    EnableWindow(GetDlgItem(dlg, kIdLipsDownload), st.lips_download_running || (!have && !busy));
+    EnableWindow(GetDlgItem(dlg, kIdLipsDelete), have && !busy);
+    if (!busy) {
+        SetWindowTextW(GetDlgItem(dlg, kIdLipsStatus),
+                       have ? L"Lip reading is on this PC. It works without a connection."
+                            : L"Once, from its makers' own pages. You need nothing else.");
+    }
+
+    const std::vector<lips::SessionInfo> sessions = lips::list_sessions(root);
+    const std::optional<lips::SessionInfo> done = lips::newest_finished(sessions);
+    const std::optional<lips::SessionInfo> open = lips::newest_unfinished(sessions);
+    std::wstring text;
+    if (done) {
+        const std::wstring date = lips::session_date(*done);
+        text = L"Fine-tuned" + (date.empty() ? std::wstring() : L" on " + date) + L", " + wide(done->way) +
+               L": " + std::to_wstring(done->before) + L" of " + std::to_wstring(done->words) +
+               L" test words wrong before, " + std::to_wstring(done->after) + L" after.";
+    }
+    if (open) {
+        if (!text.empty()) text += L"\r\n";
+        text += L"Not finished: " + std::to_wstring(open->recorded) + L" of " + std::to_wstring(open->lines) +
+                L" sentences recorded, " + wide(open->way) + L".";
+    }
+    if (text.empty()) {
+        text = L"Not fine-tuned yet. It works without that, but makes more mistakes, above all when you speak without sound.";
+    }
+    SetWindowTextW(GetDlgItem(dlg, kIdLipsSession), text.c_str());
+    EnableWindow(GetDlgItem(dlg, kIdLipsPersonal), done.has_value());
+    EnableWindow(GetDlgItem(dlg, kIdLipsTune), have && !busy && !lips_camera_shown(dlg, st).empty());
+    EnableWindow(GetDlgItem(dlg, kIdLipsForget), !busy && !sessions.empty());
+    EnableWindow(GetDlgItem(dlg, kIdLipsImport), !busy);
+
+    SetWindowTextW(GetDlgItem(dlg, kIdLipsHotkeyNote),
+                   have && !lips_camera_shown(dlg, st).empty()
+                       ? L"Opens the webcam. The microphone stays closed."
+                       : L"Set it up first: \"Lip reading\" at the bottom.");
+    sync_lips_progress(st);
+}
+
+void start_lips_download(HWND dlg, DialogState& st) {
+    st.lips_download_running = true;
+    st.lips_download_cancel = std::make_shared<std::atomic<bool>>(false);
+    SendMessageW(st.lips_progress, PBM_SETRANGE32, 0,
+                 static_cast<LPARAM>(lips::download_bytes() / 1000000));
+    SendMessageW(st.lips_progress, PBM_SETPOS, 0, 0);
+    SetWindowTextW(GetDlgItem(dlg, kIdLipsStatus), L"Connecting…");
+    refresh_lips_ui(dlg, st);
+
+    // As in start_model_download: the worker shares nothing with the dialog but the flag.
+    std::thread([dlg, cancel = st.lips_download_cancel]() {
+        uint64_t last = UINT64_MAX;
+        const Status result = lips::install(
+            lips::default_root(), lips::scripts_dir(),
+            [&](lips::Step step, uint64_t done, uint64_t) {
+                const uint64_t mb = step == lips::Step::Downloading ? done / 1000000 : 0;
+                const uint64_t now = mb * 4 + static_cast<uint64_t>(step);
+                if (now == last) return;
+                last = now;
+                PostMessageW(dlg, kMsgLipsProgress, static_cast<WPARAM>(step), static_cast<LPARAM>(mb));
+            },
+            *cancel);
+        if (!result.ok()) KD_LOG_WARN("lip reading was not installed: %s", result.to_string().c_str());
+        auto* text = new std::wstring(
+            result.ok()     ? L""  // the handler knows the hotkey
+            : cancel->load() ? L"Cancelled. Press the button again to go on from there."
+                             : wide(result.message()) + L" Press the button again to go on.");
+        if (!PostMessageW(dlg, kMsgLipsDone, 0, reinterpret_cast<LPARAM>(text))) delete text;
+    }).detach();
+}
+
+void pause_lips(const DialogState& st) {
+    if (st.owner != nullptr) SendMessageW(st.owner, WM_COMMAND, kCommandPauseLips, 0);
+}
+
+void delete_lips_download(HWND dlg, DialogState& st) {
+    if (MessageBoxW(dlg,
+                    L"Delete the lip reading download?\n\nThis frees 1.5 GB. Your recordings and your "
+                    L"fine-tuned model stay. Lip reading needs the download again.",
+                    L"Kvit Dictate", MB_OKCANCEL | MB_ICONQUESTION) != IDOK) {
+        return;
+    }
+    pause_lips(st);
+    st.lips_busy = true;
+    SetWindowTextW(GetDlgItem(dlg, kIdLipsStatus), L"Deleting…");
+    refresh_lips_ui(dlg, st);
+    std::thread([dlg]() {
+        const Status result = lips::uninstall(lips::default_root());
+        auto* text = new std::wstring(result.ok() ? L"Deleted." : wide(result.message()));
+        if (!PostMessageW(dlg, kMsgLipsDone, 0, reinterpret_cast<LPARAM>(text))) delete text;
+    }).detach();
+}
+
+void delete_lips_recordings(HWND dlg, DialogState& st) {
+    if (MessageBoxW(dlg,
+                    L"Delete everything fine-tuning recorded and learned?\n\nThis removes the pictures of "
+                    L"your face and mouth and your fine-tuned models. It cannot be undone.",
+                    L"Kvit Dictate", MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2) != IDOK) {
+        return;
+    }
+    pause_lips(st);
+    if (!lips::delete_sessions(lips::default_root())) {
+        MessageBoxW(dlg, L"Some files are in use and were not deleted. Try again in a moment.",
+                    L"Kvit Dictate", MB_OK | MB_ICONWARNING);
+    }
+    refresh_lips_ui(dlg, st);
+}
+
+// A session made elsewhere. It is up to 250 MB, so a worker copies it.
+void import_lips_session(HWND dlg, DialogState& st) {
+    std::filesystem::path from;
+    {
+        const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        Microsoft::WRL::ComPtr<IFileOpenDialog> picker;
+        FILEOPENDIALOGOPTIONS opts{};
+        Microsoft::WRL::ComPtr<IShellItem> item;
+        PWSTR path = nullptr;
+        if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+                                       IID_PPV_ARGS(&picker))) &&
+            SUCCEEDED(picker->GetOptions(&opts)) &&
+            SUCCEEDED(picker->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)) &&
+            SUCCEEDED(picker->SetTitle(L"Choose a session's folder, the one with plan.json in it")) &&
+            SUCCEEDED(picker->Show(dlg)) && SUCCEEDED(picker->GetResult(&item)) &&
+            SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
+            from = path;
+        }
+        CoTaskMemFree(path);
+        item.Reset();
+        picker.Reset();
+        if (SUCCEEDED(com)) CoUninitialize();
+    }
+    if (from.empty() || !IsWindow(dlg)) return;
+    st.lips_busy = true;
+    refresh_lips_ui(dlg, st);
+    SetWindowTextW(GetDlgItem(dlg, kIdLipsSession), L"Copying…");
+    std::thread([dlg, from]() {
+        const Result<lips::SessionInfo> r = lips::import_session(lips::default_root(), from);
+        auto* text = new std::wstring(r.is_ok() ? std::wstring() : wide(r.status().message()));
+        if (!PostMessageW(dlg, kMsgLipsImported, r.is_ok() ? 1 : 0, reinterpret_cast<LPARAM>(text))) {
+            delete text;
+        }
+    }).detach();
+}
+
+void run_lips_session(HWND dlg, DialogState& st) {
+    pause_lips(st);
+    const bool learned = lips::show_session_window(
+        static_cast<uintptr_t>(GetWindowLongPtrW(dlg, GWLP_HINSTANCE)), reinterpret_cast<uintptr_t>(dlg),
+        lips::default_root(), lips::scripts_dir(), lips_camera_shown(dlg, st), st.dark);
+    if (learned) CheckDlgButton(dlg, kIdLipsPersonal, BST_CHECKED);
+    if (IsWindow(dlg)) refresh_lips_ui(dlg, st);
 }
 
 void start_server_test(HWND dlg, DialogState& st) {
@@ -3069,7 +3352,10 @@ void restyle_push_buttons(HWND dlg, DialogState& st) {
     const int push_buttons[] = {kIdOk,           kIdCancel,          kIdDefaults,
                                 kIdSaveSnapshot, kIdRestoreSnapshot, kIdAdvanced,
                                 kIdBack,         kIdServerTest,      kIdModelDownload,
-                                kIdUpdateNow, kIdMicrophonePrivacy, kIdMicCheck};
+                                kIdUpdateNow,    kIdLipsPage,        kIdLipsBack,
+                                kIdLipsDownload, kIdLipsDelete,      kIdLipsTune,
+                                kIdLipsForget,   kIdLipsImport,      kIdMicrophonePrivacy,
+                                kIdMicCheck};
     for (const int id : push_buttons) {
         HWND h = GetDlgItem(dlg, id);
         if (h == nullptr) continue;
@@ -3115,14 +3401,15 @@ void apply_dialog_theme(HWND dlg, DialogState& st, bool dark) {
     restyle_push_buttons(dlg, st);
     st.hot_button = nullptr;
 
-    // The download's progress bar. Its theme has no dark variant, so in dark it goes unthemed,
-    // which is what lets it take colours from these two messages; in light both go back.
-    if (st.model_progress != nullptr) {
+    // The downloads' progress bars. Their theme has no dark variant, so in dark they go unthemed,
+    // which is what lets them take colours from these two messages; in light both go back.
+    for (HWND bar : {st.model_progress, st.lips_progress}) {
+        if (bar == nullptr) continue;
         const theme::DialogPalette& p = theme::dialog_palette(true);
-        SetWindowTheme(st.model_progress, dark ? L"" : nullptr, dark ? L"" : nullptr);
-        SendMessageW(st.model_progress, PBM_SETBKCOLOR, 0,
+        SetWindowTheme(bar, dark ? L"" : nullptr, dark ? L"" : nullptr);
+        SendMessageW(bar, PBM_SETBKCOLOR, 0,
                      dark ? static_cast<LPARAM>(p.field) : static_cast<LPARAM>(CLR_DEFAULT));
-        SendMessageW(st.model_progress, PBM_SETBARCOLOR, 0,
+        SendMessageW(bar, PBM_SETBARCOLOR, 0,
                      dark ? static_cast<LPARAM>(p.button_default)
                           : static_cast<LPARAM>(CLR_DEFAULT));
     }
@@ -3198,6 +3485,19 @@ void load_controls(HWND dlg, DialogState& st) {
     }
     SendMessageW(hk, CB_SETCURSEL, static_cast<WPARAM>(hk_sel), 0);
     CheckDlgButton(dlg, kIdPushToTalk, s.hotkey.push_to_talk ? BST_CHECKED : BST_UNCHECKED);
+
+    HWND lk = GetDlgItem(dlg, kIdLipsHotkey);
+    SendMessageW(lk, CB_RESETCONTENT, 0, 0);
+    combo_add_value(lk, L"none", kNoHotkey);
+    LPARAM lips_key = s.lips.hotkey.vk == 0 ? kNoHotkey : static_cast<LPARAM>(presets.size());
+    for (size_t i = 0; i < presets.size(); ++i) {
+        combo_add_value(lk, wide(presets[i].first).c_str(), static_cast<LPARAM>(i));
+        if (presets[i].second.same_keys(s.lips.hotkey)) lips_key = static_cast<LPARAM>(i);
+    }
+    if (lips_key == static_cast<LPARAM>(presets.size())) {
+        combo_add_value(lk, wide(s.lips.hotkey.to_display_string()).c_str(), lips_key);
+    }
+    combo_select_value(lk, lips_key);
 
     {
         const SessionConfig fallback;
@@ -3326,6 +3626,7 @@ void load_controls(HWND dlg, DialogState& st) {
     CheckDlgButton(dlg, kIdKeepLast, s.keep_last_submission ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(dlg, kIdDiagFile, s.diagnostics_file_enabled ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(dlg, kIdSaveRecordings, s.corpus.enabled ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(dlg, kIdSaveLips, s.corpus.lips ? BST_CHECKED : BST_UNCHECKED);
     HWND camera = GetDlgItem(dlg, kIdWebcam);
     SendMessageW(camera, CB_RESETCONTENT, 0, 0);
     combo_add(camera, L"Off");
@@ -3344,6 +3645,23 @@ void load_controls(HWND dlg, DialogState& st) {
     EnableWindow(GetDlgItem(dlg, kIdVideo1080), s.corpus.enabled && selected > 0);
     CheckDlgButton(dlg, kIdStartup, s.start_with_windows ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(dlg, kIdUpdateCheck, s.check_for_updates ? BST_CHECKED : BST_UNCHECKED);
+
+    HWND lips_camera = GetDlgItem(dlg, kIdLipsCamera);
+    SendMessageW(lips_camera, CB_RESETCONTENT, 0, 0);
+    if (st.cameras.empty()) combo_add_value(lips_camera, L"No webcam found", -1);
+    // The one chosen before is not connected: say so, rather than open another by itself.
+    LPARAM chosen = s.lips.camera_id.empty() ? 0 : -1;
+    for (size_t i = 0; i < st.cameras.size(); ++i) {
+        if (st.cameras[i].id == s.lips.camera_id) chosen = static_cast<LPARAM>(i);
+    }
+    if (chosen < 0 && !st.cameras.empty()) combo_add_value(lips_camera, L"Selected camera unavailable", -1);
+    for (size_t i = 0; i < st.cameras.size(); ++i) {
+        combo_add_value(lips_camera, st.cameras[i].name.c_str(), static_cast<LPARAM>(i));
+    }
+    combo_select_value(lips_camera, chosen);
+    CheckDlgButton(dlg, kIdLipsPersonal, s.lips.use_personal ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(dlg, kIdLipsKeep, s.lips.keep_loaded ? BST_CHECKED : BST_UNCHECKED);
+    refresh_lips_ui(dlg, st);
 
     // The marker.
     SetWindowTextW(GetDlgItem(dlg, kIdAffixPrefix), wide(s.affix.prefix).c_str());
@@ -3408,6 +3726,16 @@ bool read_controls(HWND dlg, DialogState& st, Settings& out) {
     // After the preset assignment, which overwrites the whole spec: the presets are keys, and
     // the mode is the checkbox's to decide whichever branch above ran.
     s.hotkey.push_to_talk = IsDlgButtonChecked(dlg, kIdPushToTalk) == BST_CHECKED;
+    s.lips.hotkey = lips_hotkey_shown(dlg, st);
+    // Only once lip reading can be used. Before that nobody has chosen this key, and normalise()
+    // moves it out of the way.
+    if (s.lips.hotkey.vk != 0 && s.lips.hotkey.same_keys(s.hotkey) &&
+        lips::installed(lips::default_root())) {
+        MessageBoxW(dlg, L"Voice and lip reading need different hotkeys.", L"kvit-dictate settings",
+                    MB_OK | MB_ICONWARNING);
+        SetFocus(GetDlgItem(dlg, kIdLipsHotkey));
+        return false;
+    }
 
     if (const LPARAM ms = selected_duration(GetDlgItem(dlg, kIdEndpointMs)); ms != kNeverItem) {
         s.session.endpoint_silence_ms = static_cast<uint32_t>(ms);
@@ -3451,6 +3779,7 @@ bool read_controls(HWND dlg, DialogState& st, Settings& out) {
     s.keep_last_submission = IsDlgButtonChecked(dlg, kIdKeepLast) == BST_CHECKED;
     set_diagnostic_log(s, IsDlgButtonChecked(dlg, kIdDiagFile) == BST_CHECKED);
     s.corpus.enabled = IsDlgButtonChecked(dlg, kIdSaveRecordings) == BST_CHECKED;
+    s.corpus.lips = IsDlgButtonChecked(dlg, kIdSaveLips) == BST_CHECKED;
     s.corpus.video_1080p = IsDlgButtonChecked(dlg, kIdVideo1080) == BST_CHECKED;
     const LRESULT camera = SendDlgItemMessageW(dlg, kIdWebcam, CB_GETCURSEL, 0, 0);
     if (!s.corpus.enabled || camera == 0) {
@@ -3458,6 +3787,10 @@ bool read_controls(HWND dlg, DialogState& st, Settings& out) {
     } else if (camera > 0 && static_cast<size_t>(camera) <= st.cameras.size()) {
         s.corpus.video_device_id = st.cameras[static_cast<size_t>(camera) - 1].id;
     }
+    // "" stands for a camera that is unplugged. The choice comes back with it.
+    if (std::string id = lips_camera_shown(dlg, st); !id.empty()) s.lips.camera_id = std::move(id);
+    s.lips.use_personal = IsDlgButtonChecked(dlg, kIdLipsPersonal) == BST_CHECKED;
+    s.lips.keep_loaded = IsDlgButtonChecked(dlg, kIdLipsKeep) == BST_CHECKED;
     s.start_with_windows = IsDlgButtonChecked(dlg, kIdStartup) == BST_CHECKED;
     s.check_for_updates = IsDlgButtonChecked(dlg, kIdUpdateCheck) == BST_CHECKED;
 
@@ -3717,7 +4050,10 @@ void build_controls(HWND dlg, DialogState& st) {
     {
         Cursor c{dlg, inst, &st, kPageMain, col2_x, top, top, col_w};
         c.section(L"Dictation");
-        c.label_combo(L"Hotkey", kIdHotkey);
+        c.label_combo(L"Hotkey for voice", kIdHotkey);
+        c.label_combo(L"Hotkey for lip reading", kIdLipsHotkey);
+        c.add(L"STATIC", L"", 0, st.line_h, kIdLipsHotkeyNote);
+        c.gap(4);
         c.check(L"Hold to talk — hold the hotkey while you speak", kIdPushToTalk);
         c.gap(3);
         // The cadence list, its interval and "Let me edit the pill", as two answers
@@ -3791,12 +4127,16 @@ void build_controls(HWND dlg, DialogState& st) {
         c.note(L"Includes timings, window titles and service addresses. Review before sharing.", 2);
 
         c.section(L"Dictation recordings");
-        c.check(L"Save audio and transcripts for each dictation", kIdSaveRecordings);
+        c.check(L"Save voice dictations: audio and text", kIdSaveRecordings);
         c.label_combo(L"Also save webcam video while the microphone is on", kIdWebcam);
         c.check(L"Prefer 1080p video when available", kIdVideo1080);
         c.note(L"Full camera view. About 1.35 GB/hour at 720p or 2.7 at 1080p. "
                L"Esc removes only video. To delete this recording, choose Do not record "
                L"this session in the tray before you finish.", 4);
+        c.check(L"Save lip reading dictations: face pictures and text", kIdSaveLips);
+        c.note(L"Small grey pictures of your mouth and face, and the text as you corrected it, for "
+               L"later fine-tuning. About 28 MB per minute of speaking, in the same folder and size "
+               L"limit. Esc removes only the pictures.", 4);
     }
     {
         Cursor c{dlg, inst, &st, kPageAdvanced, col2_x, top, top, col_w};
@@ -3820,6 +4160,49 @@ void build_controls(HWND dlg, DialogState& st) {
         c.check(L"Keep the last dictation for copying", kIdKeepLast);
         c.note(L"Both files contain plain text. Turning an option off deletes its file. "
                L"You can also clear both from the tray menu.", 3);
+    }
+
+    // ── The Lip reading page ────────────────────────────────────────────────────────────────
+    {
+        Cursor c{dlg, inst, &st, kPageLips, col1_x, top, top, col_w};
+        c.section(L"Download");
+        c.note(L"Lip reading runs on this PC. It needs a model and the program that runs it, and "
+               L"takes 1.5 GB here afterwards.", 2);
+        c.gap(2);
+        c.add(L"BUTTON", L"", WS_TABSTOP | BS_PUSHBUTTON, 26, kIdLipsDownload);
+        c.gap(6);
+        c.add(L"STATIC", L"", SS_NOPREFIX, st.line_h * 3, kIdLipsStatus);
+        st.lips_progress = CreateWindowExW(0, PROGRESS_CLASSW, nullptr,
+                                           WS_CHILD | WS_CLIPSIBLINGS | PBS_SMOOTH, c.x, c.y, c.w,
+                                           px(st, 14), dlg, nullptr, inst, nullptr);
+        c.gap(22);
+        c.add(L"BUTTON", L"Delete the download…", WS_TABSTOP | BS_PUSHBUTTON, 26, kIdLipsDelete);
+
+        c.section(L"Webcam");
+        c.combo(kIdLipsCamera);
+        c.note(L"It is on only while you dictate, and the preview says so. Light from the front helps "
+               L"most. Sit close enough that your face fills a good part of the picture.", 3);
+    }
+    {
+        Cursor c{dlg, inst, &st, kPageLips, col2_x, top, top, col_w};
+        c.section(L"Your lips");
+        c.add(L"STATIC", L"", SS_NOPREFIX, st.line_h * 4, kIdLipsSession);
+        c.gap(2);
+        c.check(L"Use the model fine-tuned on my lips", kIdLipsPersonal);
+        c.gap(4);
+        c.add(L"BUTTON", L"Fine-tune on my lips…", WS_TABSTOP | BS_PUSHBUTTON, 26, kIdLipsTune);
+        c.gap(6);
+        c.add(L"BUTTON", L"Import a session from a folder…", WS_TABSTOP | BS_PUSHBUTTON, 26, kIdLipsImport);
+        c.gap(6);
+        c.add(L"BUTTON", L"Delete my recordings and models…", WS_TABSTOP | BS_PUSHBUTTON, 26, kIdLipsForget);
+
+        c.section(L"Dictating by lips");
+        c.note(L"Say or mouth one sentence at a time. When your lips rest for a second, the sentence "
+               L"ends and its text appears in the preview. Correct it there and press Enter.", 3);
+        c.check(L"Keep the model loaded, so that it starts at once", kIdLipsKeep);
+        c.note(L"That takes 2.2 GB of memory. Otherwise the first press waits about 6 seconds.", 2);
+        c.note(L"Dictating saves no pictures unless you choose that under Advanced settings. "
+               L"Fine-tuning saves small grey ones of your face and mouth. All of them stay on this PC.", 3);
     }
 
     // ── The button row ──────────────────────────────────────────────────────────────────────
@@ -3853,6 +4236,10 @@ void build_controls(HWND dlg, DialogState& st) {
     const int left = px(st, kMargin);
     add_page_button(dlg, inst, st, kPageMain, L"Advanced settings \x203A", kIdAdvanced, left,
                     button_y, px(st, 150));
+
+    add_page_button(dlg, inst, st, kPageMain, L"Lip reading \x203A", kIdLipsPage, left + px(st, 150) + gap,
+                    button_y, px(st, 110));
+    add_page_button(dlg, inst, st, kPageLips, L"\x2039 Back", kIdLipsBack, left, button_y, px(st, 80));
 
     struct Left {
         const wchar_t* text;
@@ -3888,6 +4275,7 @@ void show_page(HWND dlg, DialogState& st, int page) {
     st.page = page;
     show_speech_controls(dlg, st);
     sync_model_progress(dlg, st);
+    sync_lips_progress(st);
 
     // ShowWindow only marks a control for painting; the erase still pending from the hides above
     // can be coalesced on top of it. One explicit, synchronous redraw of the dialog with
@@ -3912,11 +4300,11 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (st) {
                 build_controls(hwnd, *st);
                 load_controls(hwnd, *st);
-                show_page(hwnd, *st, kPageMain);
+                show_page(hwnd, *st, st->first_page);
                 // docs/settings-review.md §5. A first run has opened on This PC (load_controls);
                 // with no model yet, the download is the next press — focused, and the button
                 // Enter presses.
-                if (mode_of(hwnd) == ServerMode::ThisPc &&
+                if (st->first_page == kPageMain && mode_of(hwnd) == ServerMode::ThisPc &&
                     IsWindowEnabled(GetDlgItem(hwnd, kIdModelDownload))) {
                     set_default_button(hwnd, *st, kIdModelDownload);
                     st->initial_focus_id = kIdModelDownload;
@@ -3990,6 +4378,51 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
 
+        case kMsgLipsProgress:
+            if (st && st->lips_download_running) {
+                const auto step = static_cast<lips::Step>(wp);
+                const std::wstring total = megabytes(lips::download_bytes());
+                const std::wstring text =
+                    step == lips::Step::Downloading
+                        ? L"Downloading, " + std::to_wstring(lp) + L" of " + total
+                    : step == lips::Step::Unpacking ? L"Unpacking…"
+                                                    : L"Trying it out. This takes about half a minute…";
+                SetWindowTextW(GetDlgItem(hwnd, kIdLipsStatus), text.c_str());
+                SendMessageW(st->lips_progress, PBM_SETPOS,
+                             step == lips::Step::Downloading
+                                 ? static_cast<WPARAM>(lp)
+                                 : static_cast<WPARAM>(lips::download_bytes() / 1000000), 0);
+            }
+            return 0;
+
+        case kMsgLipsImported: {
+            const std::unique_ptr<std::wstring> text(reinterpret_cast<std::wstring*>(lp));
+            if (st) {
+                st->lips_busy = false;
+                if (wp != 0) CheckDlgButton(hwnd, kIdLipsPersonal, BST_CHECKED);
+                refresh_lips_ui(hwnd, *st);
+                if (wp == 0) MessageBoxW(hwnd, text->c_str(), L"Kvit Dictate", MB_OK | MB_ICONWARNING);
+            }
+            return 0;
+        }
+
+        case kMsgLipsDone: {
+            const std::unique_ptr<std::wstring> text(reinterpret_cast<std::wstring*>(lp));
+            if (st) {
+                st->lips_download_running = false;
+                st->lips_busy = false;
+                st->lips_download_cancel.reset();
+                refresh_lips_ui(hwnd, *st);
+                const std::wstring ready =
+                    lips_hotkey_shown(hwnd, *st).vk == 0
+                        ? L"Ready. Choose a hotkey for it on the first page."
+                        : L"Ready. Press OK, then " + hotkey_shown(hwnd, kIdLipsHotkey) +
+                              L" anywhere, and speak or mouth a sentence.";
+                SetWindowTextW(GetDlgItem(hwnd, kIdLipsStatus), text->empty() ? ready.c_str() : text->c_str());
+            }
+            return 0;
+        }
+
         case WM_COMMAND: {
             if (!st) break;
             const int id = LOWORD(wp);
@@ -3997,8 +4430,11 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             switch (id) {
                 case kIdOk: {
                     stop_mic_check(hwnd, *st);
+                    // Lip reading alone is a complete setup, so then voice may stay without a model.
+                    const bool lips_ready = lips::installed(lips::default_root()) &&
+                                            !lips_camera_shown(hwnd, *st).empty();
                     if (mode_of(hwnd) == ServerMode::ThisPc &&
-                        (st->model_download_running || !nemotron_model_present())) {
+                        (st->model_download_running || (!nemotron_model_present() && !lips_ready))) {
                         show_page(hwnd, *st, kPageMain);
                         if (!st->model_download_running) {
                             refresh_model_ui(hwnd, *st);
@@ -4065,6 +4501,39 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                                  enabled && SendDlgItemMessageW(hwnd, kIdWebcam, CB_GETCURSEL, 0, 0) > 0);
                     return 0;
                 }
+                case kIdLipsPage:
+                    stop_mic_check(hwnd, *st);
+                    show_page(hwnd, *st, kPageLips);
+                    SetFocus(GetDlgItem(hwnd, kIdLipsBack));
+                    return 0;
+                case kIdLipsBack:
+                    show_page(hwnd, *st, kPageMain);
+                    SetFocus(GetDlgItem(hwnd, kIdLipsPage));
+                    return 0;
+                case kIdLipsDownload:
+                    if (st->lips_download_running) {
+                        st->lips_download_cancel->store(true);
+                        EnableWindow(GetDlgItem(hwnd, kIdLipsDownload), FALSE);
+                        SetWindowTextW(GetDlgItem(hwnd, kIdLipsStatus), L"Stopping…");
+                    } else {
+                        start_lips_download(hwnd, *st);
+                    }
+                    return 0;
+                case kIdLipsCamera:
+                    if (code == CBN_SELCHANGE) refresh_lips_ui(hwnd, *st);
+                    return 0;
+                case kIdLipsDelete:
+                    delete_lips_download(hwnd, *st);
+                    return 0;
+                case kIdLipsForget:
+                    delete_lips_recordings(hwnd, *st);
+                    return 0;
+                case kIdLipsImport:
+                    import_lips_session(hwnd, *st);
+                    return 0;
+                case kIdLipsTune:
+                    run_lips_session(hwnd, *st);
+                    return 0;
                 case kIdBack:
                     show_page(hwnd, *st, kPageMain);
                     SetFocus(GetDlgItem(hwnd, kIdAdvanced));
@@ -4241,6 +4710,7 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 // A download nobody can see any more stops after the read it is in; what it
                 // fetched is kept, and the next press carries on from there.
                 if (st->model_download_cancel) st->model_download_cancel->store(true);
+                if (st->lips_download_cancel) st->lips_download_cancel->store(true);
             }
             return 0;
 
@@ -4262,7 +4732,7 @@ uintptr_t open_settings_dialog_window() noexcept {
 }
 
 bool show_settings_dialog(uintptr_t instance, uintptr_t owner, Settings& s,
-                          const ModelManifest& manifest) {
+                          const ModelManifest& manifest, bool lips_page) {
     HINSTANCE inst = reinterpret_cast<HINSTANCE>(instance);
     HWND owner_hwnd = reinterpret_cast<HWND>(owner);
 
@@ -4298,6 +4768,7 @@ bool show_settings_dialog(uintptr_t instance, uintptr_t owner, Settings& s,
     st.settings = s;
     st.owner = owner_hwnd;
     st.manifest = &manifest;
+    if (lips_page) st.first_page = kPageLips;
 
     // The device list is a snapshot taken when the dialog opens. It does not follow a device
     // arriving while the dialog is up; that is a known limit of the no-data-binding approach and

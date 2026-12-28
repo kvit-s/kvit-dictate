@@ -1152,6 +1152,19 @@ KD_TEST(hotkey, with_editing_off_the_hotkey_keeps_plan_1_8s_toggle) {
     KD_CHECK(!o.resume_dictation);
 }
 
+KD_TEST(hotkey, the_hotkey_resumes_after_the_app_itself_went_over_to_editing) {
+    // Lip reading: Enter with a sentence still unread closes the camera and shows the text first.
+    kd::InputFilter f;
+    activate_composing(f);
+    KD_REQUIRE(!f.editing_active());
+    f.note_editing_began();
+    KD_CHECK(f.editing_active());
+    f.on_event(kdown(kd::vk::kLWin, 400));
+    const kd::FilterOutcome o = f.on_event(kdown(kd::vk::kY, 410));
+    KD_CHECK(o.resume_dictation);
+    KD_CHECK(!o.toggle_finalize);
+}
+
 KD_TEST(hotkey, ending_a_session_leaves_no_editing_state_behind) {
     kd::InputFilter f;
     activate_composing(f);
@@ -1938,4 +1951,149 @@ KD_TEST(hotkey, modifier_vk_names_lists_every_key_in_the_set) {
                           kd::modifier_vk_bit(kd::vk::kRWin);
     KD_CHECK_EQ(kd::modifier_vk_names(bits), std::string("LShift, RCtrl, RWin"));
     KD_CHECK_EQ(kd::modifier_vk_names(0), std::string());
+}
+
+// ═════ Two hotkeys: one dictates by voice, the other by lip reading ═════
+
+namespace {
+
+kd::InputFilter two_keys(bool hold = false) {
+    kd::InputFilter f;
+    kd::HotkeySpec voice{}, lips{};
+    lips.vk = kd::vk::kJ;
+    voice.push_to_talk = lips.push_to_talk = hold;
+    f.set_hotkey(voice);
+    f.set_hotkey(lips, kd::InputKind::Lips);
+    kd::EditingConfig on;
+    f.set_editing(on, kd::InputKind::Lips);
+    f.note_ui_heartbeat(100);
+    return f;
+}
+
+kd::FilterOutcome win_and(kd::InputFilter& f, uint32_t vk) {
+    f.on_event(kdown(kd::vk::kLWin));
+    const kd::FilterOutcome o = f.on_event(kdown(vk));
+    f.on_event(kup(vk));
+    f.on_event(kup(kd::vk::kLWin));
+    return o;
+}
+
+}  // namespace
+
+KD_TEST(hotkey, each_of_the_two_hotkeys_starts_its_own_kind) {
+    kd::InputFilter f = two_keys();
+    kd::FilterOutcome o = win_and(f, kd::vk::kY);
+    KD_CHECK(o.activate && o.swallow && o.suppress_start_menu);
+    KD_CHECK(o.activate_kind == kd::InputKind::Voice);
+    // Voice is set to go without the pill here, so typing ends it and reaches the application.
+    KD_CHECK(!f.composing());
+    KD_CHECK(f.on_event(kdown(kd::vk::kA)).stop_on_input);
+    f.on_event(kup(kd::vk::kA));
+    f.note_session_ended();
+
+    o = win_and(f, kd::vk::kJ);
+    KD_CHECK(o.activate && o.swallow && o.suppress_start_menu);
+    KD_CHECK(o.activate_kind == kd::InputKind::Lips);
+    // Lip reading always shows its text in the pill, where the keyboard goes once the app has
+    // confirmed that the dictation is running.
+    KD_CHECK(!f.composing());
+    f.note_session_started(100, kd::InputKind::Lips);
+    KD_CHECK(f.composing());
+    o = f.on_event(kdown(kd::vk::kA));
+    KD_CHECK(o.swallow && o.editing_began && !o.stop_on_input);
+}
+
+KD_TEST(hotkey, the_other_hotkey_does_not_end_or_replace_a_running_session) {
+    for (const auto running : {kd::InputKind::Voice, kd::InputKind::Lips}) {
+        kd::InputFilter f = two_keys();
+        const bool voice = running == kd::InputKind::Voice;
+        KD_REQUIRE(win_and(f, voice ? kd::vk::kY : kd::vk::kJ).activate);
+        f.note_session_started(100, running);
+        const kd::FilterOutcome o = win_and(f, voice ? kd::vk::kJ : kd::vk::kY);
+        KD_CHECK(o.swallow && o.other_hotkey);
+        KD_CHECK(!o.activate && !o.toggle_finalize && !o.stop_on_input && !o.cancel);
+        KD_CHECK(f.session_active());
+    }
+}
+
+KD_TEST(hotkey, without_a_hotkey_for_lip_reading_its_keys_belong_to_windows) {
+    kd::InputFilter f;
+    f.set_hotkey(kd::HotkeySpec{});
+    KD_CHECK(!win_and(f, kd::vk::kJ).swallow);
+    kd::HotkeySpec lips{};
+    lips.vk = kd::vk::kJ;
+    f.set_hotkey(lips, kd::InputKind::Lips);
+    KD_CHECK(win_and(f, kd::vk::kJ).activate);
+    f.note_session_ended();
+    lips.vk = 0;
+    f.set_hotkey(lips, kd::InputKind::Lips);
+    const kd::FilterOutcome o = win_and(f, kd::vk::kJ);
+    KD_CHECK(!o.swallow && !o.activate);
+}
+
+KD_TEST(hotkey, while_a_press_waits_for_the_model_the_keyboard_stays_the_applications) {
+    kd::InputFilter f = two_keys();
+    KD_REQUIRE(win_and(f, kd::vk::kJ).activate);
+    f.note_session_waiting();
+    for (const uint32_t vk : {kd::vk::kA, kd::vk::kReturn, kd::vk::kF1}) {
+        const kd::FilterOutcome o = f.on_event(kdown(vk));
+        KD_CHECK(!o.swallow && !o.commit && !o.stop_on_input && !o.editing_began && !o.foreign_key);
+        KD_CHECK(!f.on_event(kup(vk)).swallow);
+    }
+    KD_CHECK(!f.on_event(mdown(true)).stop_on_input);
+    // The model is ready: from here it is a session like any other.
+    f.note_session_started(100, kd::InputKind::Lips);
+    KD_CHECK(f.composing());
+    KD_CHECK(f.on_event(kdown(kd::vk::kReturn)).commit);
+}
+
+KD_TEST(hotkey, typing_cancels_a_voice_press_that_waits_and_reaches_the_application) {
+    for (const bool click : {false, true}) {
+        kd::InputFilter f = two_keys();
+        KD_REQUIRE(win_and(f, kd::vk::kY).activate);
+        f.note_session_waiting();
+        const kd::FilterOutcome o = f.on_event(click ? mdown(true) : kdown(kd::vk::kA));
+        KD_CHECK(!o.swallow && o.stop_on_input);
+    }
+}
+
+KD_TEST(hotkey, a_waiting_press_is_dropped_by_esc_or_the_same_hotkey_and_replaced_by_the_other) {
+    kd::InputFilter f = two_keys();
+    KD_REQUIRE(win_and(f, kd::vk::kJ).activate);
+    f.note_session_waiting();
+    kd::FilterOutcome o = f.on_event(kdown(kd::vk::kEscape));
+    KD_CHECK(o.cancel && o.swallow);
+    KD_CHECK(f.on_event(kup(kd::vk::kEscape)).swallow);
+    // Esc is over at once, so the next press is a new one, even before the app has answered.
+    KD_REQUIRE(win_and(f, kd::vk::kJ).activate);
+    f.note_session_waiting();
+    o = win_and(f, kd::vk::kJ);
+    KD_CHECK(o.cancel && o.swallow && !o.activate);
+    // A late confirmation of the press that was dropped takes no keys.
+    f.note_session_started(100, kd::InputKind::Lips);
+    KD_CHECK(!f.session_active());
+    KD_REQUIRE(win_and(f, kd::vk::kJ).activate);
+    f.note_session_waiting();
+    o = win_and(f, kd::vk::kY);
+    KD_CHECK(o.activate && o.activate_kind == kd::InputKind::Voice);
+    // And after the app has said that it is over, the same key starts again.
+    f.note_session_ended();
+    KD_CHECK(win_and(f, kd::vk::kJ).activate);
+}
+
+KD_TEST(hotkey, letting_go_of_a_held_hotkey_drops_a_waiting_press) {
+    kd::InputFilter f = two_keys(true);
+    f.on_event(kdown(kd::vk::kLWin));
+    KD_REQUIRE(f.on_event(kdown(kd::vk::kJ)).activate);
+    f.note_session_waiting();
+    KD_CHECK(f.on_event(kup(kd::vk::kJ)).toggle_finalize);
+    KD_CHECK(!f.on_event(kup(kd::vk::kLWin)).toggle_finalize);
+}
+
+KD_TEST(hotkey, a_lost_modifier_release_does_not_block_the_second_hotkey_either) {
+    kd::InputFilter f = two_keys();
+    f.set_key_down_probe([](void*, uint32_t) { return false; });
+    f.on_event(kdown(kd::vk::kLShift));
+    const kd::FilterOutcome o = win_and(f, kd::vk::kJ);
+    KD_CHECK(o.activate && o.stale_modifiers == kd::modifier_vk_bit(kd::vk::kLShift));
 }

@@ -238,6 +238,26 @@ KD_TEST(corpus, generated_camera_frames_round_trip_as_h264_with_wav_positions) {
     while (std::getline(replay_timing, line)) ++lines;
     KD_CHECK_EQ(lines, 26);
 
+    // The same file as a camera without a recording, which is how lip reading looks at one.
+    source.Reset();
+    object.Reset();
+    KD_REQUIRE_EQ(resolver->CreateObjectFromURL(path.c_str(), MF_RESOLUTION_MEDIASOURCE,
+                                              nullptr, &kind, &object), S_OK);
+    KD_REQUIRE_EQ(object.As(&source), S_OK);
+    int pictures = 0, last_level = -1;
+    double last_time = -1;
+    KD_REQUIRE_EQ(kd::webcam::view_source(source.Get(), {}, state,
+        [&](const kd::webcam::Picture& p) {
+            ++pictures;
+            KD_CHECK_EQ(p.width, uint32_t{kWidth});
+            KD_CHECK_EQ(p.height, uint32_t{kHeight});
+            KD_CHECK(p.seconds >= last_time);
+            KD_CHECK(static_cast<int>(p.top[0]) > last_level);  // each frame is a lighter grey
+            last_time = p.seconds;
+            last_level = p.top[0];
+        }), S_OK);
+    KD_CHECK_EQ(pictures, 25);
+
     // A quick tap can end dictation before the device finishes opening.
     source.Reset();
     object.Reset();

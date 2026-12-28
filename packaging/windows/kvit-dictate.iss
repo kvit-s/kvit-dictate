@@ -223,9 +223,10 @@ begin
   if DirExists(ExpandConstant('{localappdata}\kvit-dictate')) then
   begin
     RemoveSettings := SuppressibleMsgBox(
-      'Also delete the speech model (728 MB if downloaded), settings, logs, saved text and recordings?' + #13#10#13#10 +
+      'Also delete the downloaded models (speech: 728 MB, lip reading: 1.5 GB), settings, logs, saved text and recordings?' + #13#10#13#10 +
       'This deletes ' + ExpandConstant('{localappdata}\kvit-dictate') + ', including any audio, '
-      + 'transcripts and webcam videos saved there. Recordings outside this folder stay in place.',
+      + 'transcripts and webcam videos saved there, and everything of lip reading. Recordings outside '
+      + 'this folder stay in place.',
       mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES;
   end;
 end;

@@ -60,8 +60,11 @@
 namespace kd {
 
 struct CorpusConfig {
-    // plan.md §1.9. Nothing here happens unless this was set by hand.
+    // plan.md §1.9. Nothing here happens unless one of these was set by hand. Voice dictations, and
+    // apart from them lip reading ones: those are pictures of a face, so having asked for the first
+    // is not having asked for the second.
     bool enabled = false;
+    bool lips = false;
 
     // Where sessions are written. Empty means `%LOCALAPPDATA%\kvit-dictate\corpus`, which is
     // correct but is on the system drive; a collection run of any length belongs somewhere with
@@ -101,6 +104,11 @@ public:
     // that cannot be written must never stop a dictation.
     Status open(const CorpusConfig& cfg, std::string_view session_id, const json::Value& header);
 
+    // The same for a lip reading dictation, when `cfg.lips` is on. There is no sound: beside
+    // `events.jsonl` the folder gets the pictures of each sentence, `sentence-NN.npz`, which the
+    // lip reading helper writes (lip_reader.h, save()). Its "ms" count from here.
+    Status open_lips(const CorpusConfig& cfg, std::string_view session_id, const json::Value& header);
+
     [[nodiscard]] bool active() const noexcept;
     [[nodiscard]] const std::filesystem::path& session_dir() const noexcept;
     [[nodiscard]] uint64_t audio_ms() const noexcept;
@@ -112,6 +120,7 @@ public:
     // One video per uninterrupted period of microphone capture.
     void start_video();
     void stop_video();
+    // What Esc deletes: the webcam video, or the pictures of a lip reading dictation.
     void discard_video();
     [[nodiscard]] webcam::State video_state() const noexcept;
 
@@ -129,6 +138,7 @@ public:
     [[nodiscard]] bool discard();
 
 private:
+    Status make_session(const CorpusConfig& cfg, std::string_view session_id);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
