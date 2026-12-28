@@ -44,10 +44,6 @@ struct Places {
     explicit Places(const std::filesystem::path& root);
 };
 
-// The model of the newest finished fine-tuning session, or an empty path. Session folders are named
-// by the time they were started, so a session that is not finished yet never takes its place.
-std::filesystem::path newest_personal(const std::filesystem::path& root);
-
 // Ready to read lips: the version this build wants is complete.
 bool installed(const std::filesystem::path& root);
 

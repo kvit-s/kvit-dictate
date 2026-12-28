@@ -19,6 +19,7 @@
 #include <optional>
 #include <stop_token>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "util/result.h"
@@ -38,19 +39,30 @@ struct SessionInfo {
     int words = 0;
     int before = 0;
     int after = 0;
+    // Excludes the test sentences. Zero if the plan doesn't identify them.
+    int training_lines = 0;
+    int training_words = 0;
 };
 
 // Oldest first. A folder this program cannot read is left out.
 std::vector<SessionInfo> list_sessions(const std::filesystem::path& root);
 
-// The one whose model dictation uses, and the one that is still being recorded.
+// An empty name selects the newest finished session. If the chosen session is unavailable,
+// an empty path tells the reader to use the original model.
+std::filesystem::path personal_model(const std::filesystem::path& root, std::string_view session = {});
+
+// The default model for dictation and the session still being recorded.
 std::optional<SessionInfo> newest_finished(const std::vector<SessionInfo>& all);
 std::optional<SessionInfo> newest_unfinished(const std::vector<SessionInfo>& all);
 
 // "28 December 2026", from the folder's name. Empty for a name of another form.
 std::wstring session_date(const SessionInfo& s);
 
-// Everything fine-tuning recorded and learned. True when nothing of it is left.
+// The comparison and training set size for a finished session in Settings.
+std::wstring session_summary(const SessionInfo& s);
+
+// Remove one listed session, including its recordings, or clear the entire session folder.
+bool delete_session(const std::filesystem::path& root, const std::filesystem::path& selected);
 bool delete_sessions(const std::filesystem::path& root);
 
 // Copies a fine-tuned session from another folder, such as a copy kept from another PC or one made
@@ -58,6 +70,14 @@ bool delete_sessions(const std::filesystem::path& root);
 // folder it comes from is only read. The copy is named by the time the session was started, and
 // appears whole or not at all. The error says in words for the person why not.
 Result<SessionInfo> import_session(const std::filesystem::path& root, const std::filesystem::path& from);
+
+// Save a finished session in a new folder under destination, ready for import.
+// Without an explicit selection, use the newest finished session.
+// Existing copies and the original session are left untouched. Without recordings, only
+// the model, plan and results are saved. These are sufficient for import and dictation.
+Result<SessionInfo> export_session(const std::filesystem::path& root,
+                                   const std::filesystem::path& destination, bool include_recordings,
+                                   const std::filesystem::path& selected = {});
 
 // Opens the window over `owner` and returns when it is closed. True when a new model is ready.
 bool show_session_window(uintptr_t instance, uintptr_t owner, const std::filesystem::path& root,

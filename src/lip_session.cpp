@@ -22,6 +22,7 @@
 #include <iterator>
 #include <memory>
 #include <mutex>
+#include <sstream>
 #include <thread>
 
 #include "lip_reader.h"
@@ -69,8 +70,31 @@ std::string bytes_of(const std::filesystem::path& file) {
     return {std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
 }
 
+// The score counts test words only. Use the saved plan for the training set, including
+// imported sessions where the prompts may differ from the ones shipped with this build.
+void count_training(SessionInfo& s, const json::Value& sentences, const json::Value* tests) {
+    if (!tests || !tests->is_array() || tests->size() == 0) return;
+    std::vector<bool> held_out(sentences.size());
+    for (size_t i = 0; i < tests->size(); ++i) {
+        const int64_t index = tests->at(i)->as_int(-1);
+        if (index < 0 || index >= s.lines || held_out[index]) return;
+        held_out[index] = true;
+    }
+    int lines = 0, words = 0;
+    for (size_t i = 0; i < sentences.size(); ++i) {
+        if (held_out[i]) continue;
+        std::istringstream line{std::string(sentences.at(i)->as_string())};
+        const int previous = words;
+        for (std::string word; line >> word;) ++words;
+        if (words == previous) return;
+        ++lines;
+    }
+    s.training_lines = lines;
+    s.training_words = words;
+}
+
 // One folder as a session, or nothing when it is not one this program can read.
-std::optional<SessionInfo> session_in(const std::filesystem::path& folder) {
+std::optional<SessionInfo> session_in(const std::filesystem::path& folder, bool count_recordings = true) {
     std::error_code ec;
     SessionInfo s;
     s.folder = folder;
@@ -82,19 +106,23 @@ std::optional<SessionInfo> session_in(const std::filesystem::path& folder) {
         return std::nullopt;
     }
     const json::Value* sentences = plan.find("sentences");
-    s.lines = sentences == nullptr ? 0 : static_cast<int>(sentences->size());
+    if (!sentences || !sentences->is_array()) return std::nullopt;
+    s.lines = static_cast<int>(sentences->size());
     if (s.lines == 0) return std::nullopt;
-    for (int i = 0; i < s.lines; ++i) {
-        if (std::filesystem::exists(take_file(folder, i), ec)) ++s.recorded;
+    if (count_recordings) {
+        for (int i = 0; i < s.lines; ++i) {
+            if (std::filesystem::exists(take_file(folder, i), ec)) ++s.recorded;
+        }
     }
     json::Value results;
-    if (std::filesystem::exists(folder / "personal.pt", ec) &&
+    if (std::filesystem::is_regular_file(folder / "personal.pt", ec) &&
         read_object(folder / "results.json", results)) {
         const json::Value* score = results.find("score");
         s.finished = true;
         s.words = int_in(score, "words");
         s.before = int_in(score, "before");
         s.after = int_in(score, "after");
+        count_training(s, *sentences, plan.find("test_indices"));
     }
     return s;
 }
@@ -127,22 +155,34 @@ std::wstring started_name(const std::filesystem::path& from) {
     return folder_name(local);
 }
 
-}  // namespace
-
-// ─── The sessions on disk ───────────────────────────────────────────────────────────────────
-
-std::vector<SessionInfo> list_sessions(const std::filesystem::path& root) {
+std::vector<SessionInfo> sessions_in(const std::filesystem::path& root, std::string_view name,
+                                     bool count_recordings) {
     std::vector<SessionInfo> all;
     std::error_code ec;
-    for (const auto& entry : std::filesystem::directory_iterator(Places(root).sessions, ec)) {
-        // An import that is still being copied, or that was cut off.
-        if (entry.path().extension() == L".partial") continue;
-        if (std::optional<SessionInfo> s = session_in(entry.path())) all.push_back(std::move(*s));
+    for (std::filesystem::directory_iterator it(Places(root).sessions, ec), end; !ec && it != end; it.increment(ec)) {
+        if (it->path().extension() == L".partial") continue;
+        // Match by name so settings cannot point the reader outside the sessions directory.
+        if (!name.empty() && path_text(it->path().filename()) != name) continue;
+        if (auto s = session_in(it->path(), count_recordings)) all.push_back(std::move(*s));
     }
     std::sort(all.begin(), all.end(), [](const SessionInfo& a, const SessionInfo& b) {
         return a.folder.filename() < b.folder.filename();
     });
     return all;
+}
+
+}  // namespace
+
+// ─── The sessions on disk ───────────────────────────────────────────────────────────────────
+
+std::vector<SessionInfo> list_sessions(const std::filesystem::path& root) {
+    return sessions_in(root, {}, true);
+}
+
+std::filesystem::path personal_model(const std::filesystem::path& root, std::string_view session) {
+    // Apply the same checks as Settings without looking up every clip at dictation startup.
+    const auto selected = newest_finished(sessions_in(root, session, false));
+    return selected ? selected->folder / "personal.pt" : std::filesystem::path{};
 }
 
 std::optional<SessionInfo> newest_finished(const std::vector<SessionInfo>& all) {
@@ -171,12 +211,103 @@ std::wstring session_date(const SessionInfo& s) {
     return std::to_wstring(day) + L" " + kMonths[month - 1] + L" " + std::to_wstring(year);
 }
 
-bool delete_sessions(const std::filesystem::path& root) {
-    const std::filesystem::path folder = Places(root).sessions;
-    std::error_code ec;
-    std::filesystem::remove_all(folder, ec);
-    return !std::filesystem::exists(folder, ec);
+std::wstring session_summary(const SessionInfo& s) {
+    std::wstring text = L"Word error rate unavailable.";
+    if (s.words > 0) {
+        wchar_t rates[96];
+        swprintf_s(rates, L"Word error rate was %.1f%% before and %.1f%% after.",
+                   100.0 * s.before / s.words, 100.0 * s.after / s.words);
+        text = rates;
+    }
+    if (s.training_lines > 0) {
+        text += L"\r\nTrained on " + std::to_wstring(s.training_lines) +
+                (s.training_lines == 1 ? L" sentence (" : L" sentences (") +
+                std::to_wstring(s.training_words) + (s.training_words == 1 ? L" word)." : L" words).");
+    }
+    return text;
 }
+
+bool delete_session(const std::filesystem::path& root, const std::filesystem::path& selected) {
+    // Recheck the exact folder after confirmation. Never substitute a different session or
+    // follow a junction to an external copy.
+    const auto parent = Places(root).sessions;
+    if (selected.parent_path() != parent || selected.filename().empty() ||
+        (GetFileAttributesW(parent.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT) ||
+        (GetFileAttributesW(selected.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT)) {
+        return false;
+    }
+    const auto found = sessions_in(root, path_text(selected.filename()), false);
+    if (found.size() != 1 || found.front().folder != selected) return false;
+    std::error_code ec;
+    const auto removed = std::filesystem::remove_all(found.front().folder, ec);
+    return !ec && removed > 0;
+}
+
+bool delete_sessions(const std::filesystem::path& root) {
+    std::error_code ec;
+    std::filesystem::remove_all(Places(root).sessions, ec);
+    return !ec;
+}
+
+namespace {
+
+// Import and export use the same file list and model checks. Never copy unrelated files from
+// a session folder, and never reuse a temporary folder someone else may have created.
+Result<SessionInfo> copy_session(SessionInfo session, const std::filesystem::path& to,
+                                 bool include_recordings) {
+    namespace fs = std::filesystem;
+    const fs::path& from = session.folder;
+    if (session.words <= 0) return Status{StatusCode::InvalidArgument, "The result of this session cannot be read."};
+    // PyTorch's file is a ZIP. A copy that was cut off has no end record, and the helper would fail
+    // on it at every start.
+    std::error_code ec;
+    const uint64_t model_bytes = fs::file_size(from / "personal.pt", ec);
+    std::ifstream model(from / "personal.pt", std::ios::binary);
+    std::string head(4, '\0'), tail(static_cast<size_t>(std::min<uint64_t>(ec ? 0 : model_bytes, 4096)), '\0');
+    model.read(head.data(), 4);
+    model.seekg(-static_cast<std::streamoff>(tail.size()), std::ios::end);
+    model.read(tail.data(), static_cast<std::streamsize>(tail.size()));
+    if (!model || head != "PK\x03\x04" || tail.find("PK\x05\x06") == std::string::npos) {
+        return Status{StatusCode::InvalidArgument, "The fine-tuned model in this folder is damaged."};
+    }
+
+    if (fs::exists(to, ec)) {
+        return Status{StatusCode::InvalidArgument, "That name is already in use. Choose another folder."};
+    }
+    fs::path partial = to;
+    partial += L"." + std::to_wstring(GetCurrentProcessId()) + L".partial";
+    if (ec || !fs::create_directories(partial, ec)) {
+        return Status{StatusCode::OsError, "Could not create the session folder. Check write access."};
+    }
+    const auto copy = [&](const fs::path& file) {
+        if (!ec) fs::copy_file(file, partial / file.filename(), ec);
+    };
+    copy(from / "plan.json");
+    session.recorded = 0;
+    for (int i = 0; include_recordings && !ec && i < session.lines; ++i) {
+        const fs::path clip = take_file(from, i);
+        if (fs::exists(clip, ec)) {
+            copy(clip);
+            ++session.recorded;
+        }
+    }
+    copy(from / "personal.pt");
+    copy(from / "results.json");
+    if (!ec && !MoveFileW(partial.c_str(), to.c_str())) {
+        ec = std::error_code(static_cast<int>(GetLastError()), std::system_category());
+    }
+    if (ec) {
+        KD_LOG_WARN("could not copy a lip reading session (error %d)", ec.value());
+        std::error_code ignored;
+        fs::remove_all(partial, ignored);
+        return Status{StatusCode::OsError,
+                      "Could not copy the session. Check free space and write access in the destination."};
+    }
+    session.folder = to;
+    return session;
+}
+
+}  // namespace
 
 Result<SessionInfo> import_session(const std::filesystem::path& root, const std::filesystem::path& from) {
     namespace fs = std::filesystem;
@@ -188,56 +319,49 @@ Result<SessionInfo> import_session(const std::filesystem::path& root, const std:
     if (!found->finished) {
         return no("This session is not fine-tuned yet: its model or its result is missing.");
     }
-    if (found->words <= 0) return no("The result of this session cannot be read.");
-    // PyTorch's file is a ZIP. A copy that was cut off has no end record, and the helper would fail
-    // on it at every start.
-    std::error_code ec;
-    const uint64_t model_bytes = fs::file_size(from / "personal.pt", ec);
-    std::ifstream model(from / "personal.pt", std::ios::binary);
-    std::string head(4, '\0'), tail(static_cast<size_t>(std::min<uint64_t>(ec ? 0 : model_bytes, 4096)), '\0');
-    model.read(head.data(), 4);
-    model.seekg(-static_cast<std::streamoff>(tail.size()), std::ios::end);
-    model.read(tail.data(), static_cast<std::streamsize>(tail.size()));
-    if (!model || head != "PK\x03\x04" || tail.find("PK\x05\x06") == std::string::npos) {
-        return no("The fine-tuned model in this folder is damaged.");
-    }
-
-    const fs::path sessions = Places(root).sessions;
     const std::string result = bytes_of(from / "results.json");
     for (const SessionInfo& s : list_sessions(root)) {
         if (s.finished && bytes_of(s.folder / "results.json") == result) {
             return no("This session is here already.");
         }
     }
-
+    const fs::path sessions = Places(root).sessions;
     const std::wstring name = started_name(from);
     fs::path to = sessions / name;
+    std::error_code ec;
     for (wchar_t extra = L'b'; fs::exists(to, ec) && extra <= L'z'; ++extra) to = sessions / (name + extra);
-    fs::path partial = to;
-    partial += L".partial";
-    fs::remove_all(partial, ec);
-    fs::create_directories(partial, ec);
-    const auto copy = [&](const fs::path& file) {
-        if (!ec) fs::copy_file(file, partial / file.filename(), ec);
-    };
-    copy(from / "plan.json");
-    for (int i = 0; i < found->lines; ++i) {
-        std::error_code missing;
-        if (fs::exists(take_file(from, i), missing)) copy(take_file(from, i));
+    return copy_session(*found, to, true);
+}
+
+Result<SessionInfo> export_session(const std::filesystem::path& root,
+                                   const std::filesystem::path& destination, bool include_recordings,
+                                   const std::filesystem::path& selected) {
+    namespace fs = std::filesystem;
+    // Recheck the selection after the picker closes. A missing session must never cause a
+    // different model or its recordings to be exported.
+    const auto sessions = list_sessions(root);
+    const auto done = std::find_if(sessions.rbegin(), sessions.rend(), [&](const SessionInfo& s) {
+        return s.finished && (selected.empty() || s.folder == selected);
+    });
+    if (done == sessions.rend()) {
+        return Status{StatusCode::NotFound, selected.empty() ? "Finish fine-tuning before exporting a model."
+                                                             : "The selected session is no longer available."};
     }
-    copy(from / "personal.pt");
-    copy(from / "results.json");
-    if (!ec) fs::rename(partial, to, ec);
-    if (ec) {
-        KD_LOG_WARN("a lip reading session was not imported (error %d)", ec.value());
-        std::error_code ignored;
-        fs::remove_all(partial, ignored);
-        return Status{StatusCode::OsError,
-                      "The session could not be copied. Check that this PC has enough free space."};
+
+    // An export inside the app's own folders could disappear when the user deletes a download
+    // or clears the recordings. Resolve junctions before checking the destination.
+    std::error_code ec;
+    const fs::path target = fs::canonical(destination, ec);
+    if (ec || !fs::is_directory(target, ec)) {
+        return Status{StatusCode::InvalidArgument, "Choose an existing folder for the export."};
     }
-    SessionInfo done = *found;
-    done.folder = to;
-    return done;
+    for (fs::path p = target; ; p = p.parent_path()) {
+        if (fs::equivalent(p, root, ec)) {
+            return Status{StatusCode::InvalidArgument, "Choose a folder outside the lip reading files."};
+        }
+        if (p == p.root_path()) break;
+    }
+    return copy_session(*done, target / done->folder.filename(), include_recordings);
 }
 
 // ─── The window ─────────────────────────────────────────────────────────────────────────────
@@ -698,8 +822,7 @@ void SessionWindow::paint(HDC dc) {
             help = L"Both models read the same 20 sentences, which neither had learned from.";
             status = std::to_wstring(now_.before) + L" of " + std::to_wstring(now_.words) + L" words wrong before\n" +
                      std::to_wstring(now_.after) + L" of " + std::to_wstring(now_.words) + L" words wrong after";
-            info = L"\n\n\nDictation reads your lips with this model from now on. The original one is a "
-                   L"choice in Settings.";
+            info = L"\n\n\nYou can choose a model under Lip reading in Settings.";
             footer = L"The recordings stay on this PC until you delete them in Settings.";
             break;
         }

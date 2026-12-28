@@ -55,6 +55,7 @@
 #include "injector.h"
 #include "ipc_client.h"
 #include "lip_reader.h"
+#include "lip_session.h"
 #include "lip_setup.h"
 #include "listening_note.h"
 #include "speech_habits.h"
@@ -1424,9 +1425,9 @@ void App::sync_lips() {
     const About about(*this, kd::InputKind::Lips);
     if (lips_paused_ || quitting_) return;
     const bool ready = lips_ready();
-    const std::filesystem::path personal =
-        settings_.lips.use_personal ? kd::lips::newest_personal(kd::lips::default_root())
-                                    : std::filesystem::path();
+    const auto personal = settings_.lips.use_personal
+                              ? kd::lips::personal_model(kd::lips::default_root(), settings_.lips.personal_session)
+                              : std::filesystem::path();
     if (lips_->running() && (!ready || personal != lips_personal_ ||
                              settings_.lips.camera_id != lips_camera_id_ ||
                              settings_.lip_pause_ms() != lips_pause_ms_)) {
@@ -1448,7 +1449,9 @@ bool App::start_lips() {
     kd::lips::LipReader::Config cfg;
     cfg.root = kd::lips::default_root();
     cfg.scripts = kd::lips::scripts_dir();
-    if (settings_.lips.use_personal) cfg.personal = kd::lips::newest_personal(cfg.root);
+    if (settings_.lips.use_personal) {
+        cfg.personal = kd::lips::personal_model(cfg.root, settings_.lips.personal_session);
+    }
     cfg.camera_id = settings_.lips.camera_id;
     cfg.pause_ms = settings_.lip_pause_ms();
 

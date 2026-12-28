@@ -1019,6 +1019,7 @@ KD_TEST(settings, voice_and_lip_reading_have_a_hotkey_each) {
     KD_CHECK_EQ(older->lips.hotkey.to_display_string(), std::string("Win+J"));
     KD_CHECK(older->lips.hotkey.push_to_talk);
     KD_CHECK(older->lips.use_personal);
+    KD_CHECK(older->lips.personal_session.empty());
     KD_CHECK(older->lips.keep_loaded);
 
     // Somebody who already dictates with Win+J keeps it for voice.
@@ -1031,6 +1032,7 @@ KD_TEST(settings, voice_and_lip_reading_have_a_hotkey_each) {
     kd::Settings s;
     s.lips.camera_id = "camera-1";
     s.lips.use_personal = false;
+    s.lips.personal_session = "2026-04-02-093205";
     s.lips.keep_loaded = false;
     s.lips.hotkey.vk = kd::vk::kF13;
     s.lips.hotkey.mods = kd::kModNone;
@@ -1038,6 +1040,7 @@ KD_TEST(settings, voice_and_lip_reading_have_a_hotkey_each) {
     KD_REQUIRE(static_cast<bool>(back));
     KD_CHECK_EQ(back->lips.camera_id, std::string("camera-1"));
     KD_CHECK(!back->lips.use_personal);
+    KD_CHECK_EQ(back->lips.personal_session, s.lips.personal_session);
     KD_CHECK(!back->lips.keep_loaded);
     KD_CHECK(back->lips.hotkey.same_keys(s.lips.hotkey));
 

@@ -23,8 +23,8 @@ installation and the 728 MB English model, plus space for any recordings.
 3. Start Kvit Dictate. In **Settings**, leave **On this PC** selected and choose
    **Download speech model**. The app downloads the model from Microsoft's
    catalog and verifies the files. Keep Settings open until it finishes.
-   **Cancel** lets you finish later. Retrying reuses complete files and restarts
-   an interrupted file.
+   Click the progress bar to cancel the download without closing Settings.
+   Retrying reuses complete files and restarts an interrupted file.
 4. Select your microphone. Choose **Check microphone** and speak to see the
    input level. This optional check works before the model download and doesn't
    save audio or send it to a service. Choose **Stop check** or let it end after
@@ -73,8 +73,8 @@ shortcut of its own, **Win+J** at first, so either way of dictating is one key p
    Lip reading page.
 3. Press **Win+J**, say or mouth a sentence, and rest your lips for a second. Its text appears in the
    preview a moment later.
-4. For fewer mistakes, choose **Fine-tune on my lips…** and record 80 short sentences in the way you
-   will dictate: aloud, whispered or silently.
+4. For fewer mistakes, choose **Fine-tune** and record 80 short sentences the way you plan to
+   dictate, whether aloud, in a whisper or silently.
 
 In a test with one person who read aloud with the microphone off, the original model got 16% of the
 words wrong, and 7.5% after fine-tuning. Expect clearly more mistakes when you make no sound. Lip

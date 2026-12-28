@@ -9,9 +9,9 @@ when you make no sound. [Accuracy](#accuracy) has the numbers.
 
 ## Setup
 
-1. Open **Settings → Lip reading** and press **Download lip reading (2025 MB)**. The page shows the
-   progress. You can cancel, and the next press goes on from there. Afterwards it takes 1.5 GB on
-   the disk. You don't need Python or any other program.
+1. Open **Settings → Lip reading** and press **Download lip reading (2025 MB)**. The button
+   becomes a progress bar. Click the bar to cancel and press Download again to resume.
+   Once installed, the model and program take up 1.5 GB. The button changes to **Delete download…**.
 2. Choose the webcam on the same page.
 3. Press **OK**.
 
@@ -49,7 +49,7 @@ sentence, the app drops that sentence and says so.
 ## Fine-tuning on your lips
 
 The model works for anybody, but it makes fewer mistakes after it has seen how you move your lips.
-Press **Fine-tune on my lips…** on the Lip reading page. A window shows 80 short sentences and
+Press **Fine-tune** on the Lip reading page. A window shows 80 short sentences and
 records you saying them, in about ten minutes. You can pause, close the window and go on another
 day. The model then learns from 60 of the sentences on this PC's processor. It never learns from the
 other 20. It reads them before and after, and the window ends with both numbers of wrong words.
@@ -60,25 +60,56 @@ differently in each, so a model that learned from one is not measured for anothe
 Fine-tuning took 10 minutes on a 20-core Intel desktop processor and used up to 6.4 GB of memory.
 Expect longer on a laptop, or when other programs keep the processor busy.
 
-Dictation uses your newest fine-tuned model. To go back to the original one, clear **Use the model
-fine-tuned on my lips**. To do the session again, press **Fine-tune on my lips…** again: the old
-model stays in use until the new one is ready. **Delete my recordings and models…** removes
-everything that fine-tuning saved.
+Under **Fine-tuning**, Settings shows the word error rate before and after fine-tuning on the
+same test sentences. It lists the number of sentences and words used for training separately.
+By default, dictation uses the newest finished model. To keep using a particular model, choose
+its date and time under **Use fine-tuned model** and press **OK**. The error rates and training
+counts follow your selection. Training or importing another model leaves your choice in place.
 
-If you have a session in another folder, for example from another PC or from `tools/lipreading`, press
-**Import a session from a folder…** and choose that folder. The app copies its pictures, its results
-and its fine-tuned model, and leaves the folder as it is. The session has to be finished.
+Choose **Always use the newest** to switch automatically as you finish new sessions. Clear
+**Use fine-tuned model** to return to the original model without losing your choice. If your
+chosen session is missing, Settings shows a warning and dictation uses the original model.
+
+### Session backups
+
+Choose **Export fine-tuned model…** and select a destination folder. Under **Fine-tuning session**,
+choose a date and time. The newest finished session is selected by default. Exporting an older
+session leaves the model you use for dictation unchanged.
+
+Each backup includes the model, sentence list and results. Leave **Include face and mouth
+recordings** unchecked to omit the pictures. The model still works without them. If you want
+a copy of the recordings too, check the box and choose a private destination.
+
+Press **Export** to save the backup in a dated subfolder. If the subfolder already exists,
+choose another destination. Save backups outside the app's lip reading folders.
+
+To restore a backup, choose **Import fine-tuned model…** and select the subfolder containing
+`plan.json`. The app copies the model, results and any recordings, leaving the backup intact.
+You can also import a finished session from another PC or from `tools/lipreading`.
+
+### Deleting sessions
+
+Choose **Delete fine-tuning sessions…**. The menu marks the model selected for dictation as
+**(current model)**. If you use the original model, none of the sessions has this label.
+Pick a date and time, then confirm to remove the session's recordings, results and model.
+You can also delete an unfinished session. To remove
+every session, choose **All fine-tuning sessions…**. You keep the download, exported copies
+and saved dictations.
+
+If you delete the model you selected by date, dictation returns to the original model.
+If you chose **Always use the newest**, dictation uses the newest finished session left on
+this PC, or the original model if none remain.
 
 ## Privacy
 
 - The camera is open only between the hotkey and Enter or Esc, and during a fine-tuning session.
 - While you dictate, the pictures are only in memory, unless you turn on
   [saving them](#saving-dictations). Saving voice dictations doesn't turn that on.
-- A fine-tuning session does save pictures: grey ones of your face and mouth, 96 × 96 pixels each.
-  Your face can be recognized in them. They are in
-  `%LOCALAPPDATA%\kvit-dictate\lips\sessions` until you delete them.
-- Nothing is sent anywhere. The download is the only network use, and it sends no information about
-  you beyond what every download does.
+- Fine-tuning saves 96 × 96 grey pictures of your face and mouth. Your face can be recognized
+  in them. The app keeps them in `%LOCALAPPDATA%\kvit-dictate\lips\sessions` until you delete
+  them. If you include recordings in a backup, delete the exported copy separately.
+- Kvit Dictate processes lip reading on this PC. If you export recordings to a shared or synced
+  folder, anyone with access to that folder may see them.
 
 ## Saving dictations
 
@@ -151,9 +182,9 @@ Files under `%LOCALAPPDATA%\kvit-dictate\lips`:
 
 | Folder | Contents | Removed by |
 |---|---|---|
-| `runtime`, `model` | The download, unpacked. | **Delete the download…** |
+| `runtime`, `model` | The download, unpacked. | **Delete download…** |
 | `parts` | A download that isn't complete. | Finishing the download. |
-| `sessions` | One folder for each fine-tuning session: the sentences, the small pictures, the learned part of the model (69 MB) and the results. | **Delete my recordings and models…** |
+| `sessions` | Each fine-tuning folder contains the sentences, pictures, model updates (69 MB) and results. | **Delete fine-tuning sessions…** |
 
 ## Measurements
 

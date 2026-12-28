@@ -371,6 +371,8 @@ struct LipSettings {
     std::string camera_id;
     // Use what fine-tuning learned, when there is something. Off goes back to the original model.
     bool use_personal = true;
+    // A session folder name. Empty follows the newest finished session automatically.
+    std::string personal_session;
 };
 
 // Lips stand still inside a sentence for longer than a voice is silent, so a sentence never ends

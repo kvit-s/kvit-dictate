@@ -1,8 +1,9 @@
 # Speech recognition setup
 
 For local English dictation on Windows, choose **On this PC** in Settings and
-select **Download speech model**. Keep the window open while the app downloads
-and checks 728 MB. Choose **OK**, click in an empty document and press **Win+Y**
+select **Download speech model**. The button becomes a progress bar. Click it to
+cancel or keep Settings open while the app downloads and checks 728 MB.
+Choose **OK**, click in an empty document and press **Win+Y**
 once. Speak, then press **Enter** to insert the text. For other typing modes,
 privacy and removal, see the [Windows guide](../README.md). To dictate by lip reading
 from a webcam instead of voice, see [`lip-reading.md`](lip-reading.md).

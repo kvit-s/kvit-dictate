@@ -277,23 +277,6 @@ fs::path scripts_dir() {
 
 fs::path vc_runtime_dir() { return scripts_dir().parent_path() / L"nemotron"; }
 
-fs::path newest_personal(const fs::path& root) {
-    fs::path newest;
-    std::error_code ec;
-    for (fs::directory_iterator it(Places(root).sessions, ec), end; !ec && it != end; it.increment(ec)) {
-        if (it->path().extension() == L".partial") continue;  // import_session is copying it
-        const fs::path model = it->path() / "personal.pt";
-        std::error_code ignored;
-        // results.json is written last, so a session with one has a whole model.
-        if (!fs::is_regular_file(model, ignored) ||
-            !fs::is_regular_file(it->path() / "results.json", ignored)) {
-            continue;
-        }
-        if (newest.empty() || it->path().filename() > newest.parent_path().filename()) newest = model;
-    }
-    return newest;
-}
-
 bool installed(const fs::path& root) {
     std::ifstream in(version_file(root));
     std::string version;

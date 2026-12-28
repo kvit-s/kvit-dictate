@@ -311,7 +311,7 @@ KD_TEST(lips, an_empty_folder_is_not_an_install) {
     Folder folder;
     KD_CHECK(!lips::installed(folder.path));
     KD_CHECK(lips::uninstall(folder.path).ok());
-    KD_CHECK(lips::newest_personal(folder.path).empty());
+    KD_CHECK(lips::personal_model(folder.path).empty());
 }
 
 // ─── The sessions on disk ───────────────────────────────────────────────────────────────────
@@ -340,7 +340,16 @@ KD_TEST(lips, sessions_are_listed_and_the_newest_finished_one_is_used) {
     KD_CHECK_EQ(done->way, std::string("Whisper"));
     KD_CHECK_EQ(done->before, 24);
     KD_CHECK_EQ(done->after, 11);
-    KD_CHECK(lips::newest_personal(folder.path) == done->folder / "personal.pt");
+    KD_CHECK(lips::personal_model(folder.path) == done->folder / "personal.pt");
+    KD_CHECK(lips::personal_model(folder.path, "2026-04-01-080000") == at / "2026-04-01-080000" / "personal.pt");
+    KD_CHECK(lips::personal_model(folder.path, "2026-06-03-090000").empty());  // unfinished
+    KD_CHECK(lips::personal_model(folder.path, "missing").empty());
+    KD_CHECK(lips::personal_model(folder.path, "../sessions/2026-04-01-080000").empty());
+    put(at / "2026-06-04-090000" / "personal.pt", "x");
+    put(at / "2026-06-04-090000" / "results.json", results);
+    put(at / "2026-06-04-090000" / "plan.json", "unreadable");
+    KD_CHECK(lips::personal_model(folder.path, "2026-06-04-090000").empty());
+    KD_CHECK(lips::personal_model(folder.path) == done->folder / "personal.pt");
     const auto open = lips::newest_unfinished(all);
     KD_REQUIRE(open.has_value());
     KD_CHECK_EQ(open->recorded, 2);
@@ -348,6 +357,73 @@ KD_TEST(lips, sessions_are_listed_and_the_newest_finished_one_is_used) {
 
     KD_CHECK(lips::delete_sessions(folder.path));
     KD_CHECK(lips::list_sessions(folder.path).empty());
+}
+
+KD_TEST(lips, deleting_one_session_keeps_other_models_recordings_and_backups) {
+    Folder folder;
+    const auto root = folder.path / "lips";
+    const auto sessions = lips::Places(root).sessions;
+    const auto older = sessions / "2026-04-01-080000";
+    const auto newer = sessions / "2026-04-01-140000";
+    const auto unfinished = sessions / "2026-04-02-110000";
+    const auto backup = folder.path / "backup" / older.filename();
+    const auto partial = sessions / "2026-04-03-110000.partial";
+    for (const auto& at : {older, newer, unfinished, backup, partial}) {
+        put(at / "plan.json", R"({"mode":"Whisper","sentences":["One."]})");
+        put(at / "take-01.npz", "clip");
+        if (at != unfinished) {
+            put(at / "personal.pt", "model");
+            put(at / "results.json", R"({"score":{"words":1,"before":1,"after":0}})");
+        }
+    }
+    put(sessions / "other" / "note.txt", "unrelated");
+    put(lips::Places(root).model, "original");
+    KD_CHECK(!lips::delete_session(root, {}));
+    KD_CHECK(!lips::delete_session(root, sessions));
+    KD_CHECK(!lips::delete_session(root, sessions / "other"));
+    KD_CHECK(!lips::delete_session(root, backup));
+    KD_CHECK(!lips::delete_session(root, partial));
+    KD_CHECK(!lips::delete_session(root, newer / ".." / older.filename()));
+    KD_CHECK(lips::personal_model(root) == newer / "personal.pt");
+    KD_REQUIRE(lips::delete_session(root, newer));
+    KD_CHECK(!fs::exists(newer));
+    KD_CHECK(!lips::delete_session(root, newer));
+    KD_CHECK(lips::personal_model(root) == older / "personal.pt");
+    KD_CHECK(fs::exists(older / "take-01.npz"));
+    KD_CHECK(fs::exists(unfinished / "take-01.npz"));
+    KD_REQUIRE(lips::delete_session(root, unfinished));
+    KD_CHECK(!fs::exists(unfinished));
+    KD_REQUIRE(lips::delete_session(root, older));
+    KD_CHECK(!fs::exists(older));
+    KD_CHECK(lips::personal_model(root).empty());
+    KD_CHECK(fs::exists(lips::Places(root).model));
+    KD_CHECK(fs::exists(backup / "personal.pt"));
+    KD_CHECK(fs::exists(backup / "take-01.npz"));
+    KD_CHECK(fs::exists(partial / "plan.json"));
+    KD_CHECK(fs::exists(sessions / "other" / "note.txt"));
+}
+
+KD_TEST(lips, the_summary_separates_training_words_from_the_test_error_rates) {
+    Folder folder;
+    const fs::path at = lips::Places(folder.path).sessions / "2026-04-03-153000";
+    put(at / "personal.pt", "model");
+    put(at / "plan.json", R"({"mode":"Read aloud","sentences":["One two.","Three.","Four  five six!"],
+                             "test_indices":[1]})");
+    put(at / "results.json", R"({"score":{"words":1,"before":2,"after":0}})");
+    const auto done = lips::newest_finished(lips::list_sessions(folder.path));
+    KD_REQUIRE(done.has_value());
+    KD_CHECK(lips::session_summary(*done) == L"Word error rate was 200.0% before and 0.0% after.\r\n"
+                                             L"Trained on 2 sentences (5 words).");
+
+    // A missing or invalid split must not count the test prompts as training material.
+    for (const char* plan : {R"({"mode":"Whisper","sentences":["a","b"]})",
+                             R"({"mode":"Whisper","sentences":["a","b"],"test_indices":[2]})"}) {
+        put(at / "plan.json", plan);
+        put(at / "results.json", R"({"score":{"words":0}})");
+        const auto unknown = lips::newest_finished(lips::list_sessions(folder.path));
+        KD_REQUIRE(unknown.has_value());
+        KD_CHECK(lips::session_summary(*unknown) == L"Word error rate unavailable.");
+    }
 }
 
 KD_TEST(lips, a_session_from_another_folder_is_copied_whole_and_only_once) {
@@ -362,7 +438,7 @@ KD_TEST(lips, a_session_from_another_folder_is_copied_whole_and_only_once) {
     };
     put(from / "story.html", "not part of the session");
     refused("no lip reading session");
-    put(from / "plan.json", R"({"mode":"Read aloud","sentences":["a","b","c"]})");
+    put(from / "plan.json", R"({"mode":"Read aloud","sentences":["one two","b","c"],"test_indices":[2]})");
     put(from / "take-01.npz", "one");
     put(from / "take-03.npz", "three");
     refused("not fine-tuned yet");
@@ -391,11 +467,13 @@ KD_TEST(lips, a_session_from_another_folder_is_copied_whole_and_only_once) {
     KD_CHECK(copied == std::vector<std::string>({"personal.pt", "plan.json", "results.json",
                                                  "take-01.npz", "take-03.npz"}));
     KD_CHECK(fs::exists(from / "personal.pt"));
-    KD_CHECK(lips::newest_personal(folder.path) == to / "personal.pt");
+    KD_CHECK(lips::personal_model(folder.path) == to / "personal.pt");
     const auto all = lips::list_sessions(folder.path);
     KD_REQUIRE_EQ(all.size(), size_t{1});
     KD_CHECK_EQ(all[0].after, 11);
     KD_CHECK_EQ(all[0].recorded, 2);
+    KD_CHECK(lips::session_summary(all[0]) == L"Word error rate was 16.3% before and 7.5% after.\r\n"
+                                              L"Trained on 2 sentences (3 words).");
 
     KD_CHECK(!lips::import_session(folder.path, from).is_ok());
     KD_CHECK_EQ(lips::list_sessions(folder.path).size(), size_t{1});
@@ -407,7 +485,129 @@ KD_TEST(lips, a_session_from_another_folder_is_copied_whole_and_only_once) {
     cut += L".partial";
     fs::rename(to, cut);
     KD_CHECK(lips::list_sessions(folder.path).empty());
-    KD_CHECK(lips::newest_personal(folder.path).empty());
+    KD_CHECK(lips::personal_model(folder.path).empty());
+    KD_CHECK(lips::personal_model(folder.path, cut.filename().string()).empty());
+}
+
+KD_TEST(lips, exporting_the_latest_finished_session_and_importing_it_again) {
+    Folder folder;
+    const fs::path root = folder.path / "app";
+    const fs::path sessions = lips::Places(root).sessions;
+    const fs::path destination = folder.path / L"Saved \u00fc";
+    fs::create_directories(destination);
+    const std::string plan = R"({"mode":"Whisper","sentences":["one two","three"],"test_indices":[1]})";
+    const fs::path newest = sessions / "2026-04-07-124500";
+    put(sessions / "2026-04-08-101010" / "plan.json", plan);
+    KD_CHECK(!lips::export_session(root, destination, true));
+    KD_CHECK(fs::is_empty(destination));
+    for (const auto& source : {sessions / "2026-04-05-080000", newest}) {
+        put(source / "plan.json", plan);
+        put(source / "results.json", R"({"score":{"words":1,"before":1,"after":0}})");
+        put(source / "personal.pt", "PK\x03\x04 model PK\x05\x06 end");
+    }
+    put(newest / "take-01.npz", "first clip");
+    put(newest / "take-02.npz", "second clip");
+    put(newest / "take-03.npz", "unrelated");
+    put(newest / "other.txt", "unrelated");
+    KD_CHECK(!lips::export_session(root, newest, true));
+    KD_CHECK(!lips::export_session(root, sessions, true));
+    KD_CHECK(!lips::export_session(root, root, true));
+
+    const auto saved = lips::export_session(root, destination, true);
+    KD_REQUIRE(saved.is_ok());
+    const fs::path backup = destination / newest.filename();
+    KD_CHECK(fs::equivalent(backup, saved->folder));
+    KD_CHECK(!fs::exists(backup / "other.txt"));
+    KD_CHECK(!fs::exists(backup / "take-03.npz"));
+    KD_CHECK(fs::exists(newest / "personal.pt"));
+    KD_CHECK(!lips::export_session(root, destination, true));
+    KD_CHECK(lips::delete_sessions(root));
+    const auto restored = lips::import_session(root, backup);
+    KD_REQUIRE(restored.is_ok());
+    KD_CHECK(restored->folder == newest);
+    KD_CHECK_EQ(restored->recorded, 2);
+    KD_CHECK_EQ(restored->training_words, 2);
+    KD_CHECK_EQ(restored->before, 1);
+    KD_CHECK_EQ(restored->after, 0);
+    KD_CHECK_EQ(fs::file_size(newest / "take-02.npz"), std::string("second clip").size());
+    KD_CHECK(fs::exists(backup / "personal.pt"));
+}
+
+KD_TEST(lips, export_without_recordings_can_be_imported_and_used) {
+    Folder folder;
+    const auto root = folder.path / "app";
+    const auto source = lips::Places(root).sessions / "2026-06-07-130500";
+    const auto destination = folder.path / "backup";
+    fs::create_directory(destination);
+    put(source / "plan.json", R"({"mode":"Whisper","sentences":["One two.","Three."],"test_indices":[1]})");
+    put(source / "results.json", R"({"score":{"words":1,"before":1,"after":0}})");
+    put(source / "personal.pt", "PK\x03\x04 model PK\x05\x06 end");
+    put(source / "take-01.npz", "face");
+    put(source / "take-02.npz", "mouth");
+    const auto saved = lips::export_session(root, destination, false);
+    KD_REQUIRE(saved.is_ok());
+    KD_CHECK_EQ(saved->recorded, 0);
+    std::vector<std::string> names;
+    for (const auto& e : fs::directory_iterator(saved->folder)) names.push_back(e.path().filename().string());
+    std::sort(names.begin(), names.end());
+    KD_CHECK(names == std::vector<std::string>({"personal.pt", "plan.json", "results.json"}));
+    KD_CHECK(fs::exists(source / "take-01.npz"));
+    const auto restored = lips::import_session(folder.path / "other", saved->folder);
+    KD_REQUIRE(restored.is_ok());
+    KD_CHECK_EQ(restored->recorded, 0);
+    KD_CHECK_EQ(restored->training_words, 2);
+    KD_CHECK(lips::personal_model(folder.path / "other") == restored->folder / "personal.pt");
+}
+
+KD_TEST(lips, export_uses_the_selected_session_even_when_a_newer_one_exists) {
+    Folder folder;
+    const fs::path root = folder.path / "app";
+    const fs::path sessions = lips::Places(root).sessions;
+    const fs::path morning = sessions / "2026-06-07-074000";
+    const fs::path evening = sessions / "2026-06-07-180000";
+    const fs::path open = sessions / "2026-06-08-102000";
+    const fs::path destination = folder.path / "backup";
+    fs::create_directory(destination);
+    for (const auto& path : {morning, evening, open}) {
+        put(path / "plan.json", R"({"mode":"Whisper","sentences":["One.","Two."],"test_indices":[1]})");
+        if (path == open) continue;
+        put(path / "personal.pt", "PK\x03\x04 model PK\x05\x06 end");
+        put(path / "results.json", path == morning ? R"({"score":{"words":1,"before":1,"after":0}})"
+                                                   : R"({"score":{"words":1,"before":0,"after":1}})");
+        put(path / "take-01.npz", "clip");
+    }
+    KD_CHECK(!lips::export_session(root, destination, true, open));
+    KD_CHECK(!lips::export_session(root, destination, true, sessions / "missing"));
+    KD_CHECK(fs::is_empty(destination));
+
+    const auto saved = lips::export_session(root, destination, true, morning);
+    KD_REQUIRE(saved.is_ok());
+    KD_CHECK(saved->folder.filename() == morning.filename());
+    KD_CHECK(fs::exists(saved->folder / "take-01.npz"));
+    KD_CHECK(lips::personal_model(root) == evening / "personal.pt");
+    const auto restored = lips::import_session(folder.path / "other", saved->folder);
+    KD_REQUIRE(restored.is_ok());
+    KD_CHECK_EQ(restored->after, 0);
+    KD_CHECK_EQ(restored->before, 1);
+}
+
+KD_TEST(lips, failed_exports_leave_existing_files_alone_and_remove_incomplete_copies) {
+    Folder folder;
+    const fs::path root = folder.path / "app";
+    const fs::path source = lips::Places(root).sessions / "2026-04-07-124500";
+    const fs::path destination = folder.path / "copies";
+    put(destination / "keep.txt", "keep");
+    put(source / "plan.json", R"({"mode":"Whisper","sentences":["one"]})");
+    put(source / "results.json", R"({"score":{"words":1,"before":1,"after":0}})");
+    put(source / "personal.pt", "cut off");
+    KD_CHECK(!lips::export_session(root, destination, true));
+    put(source / "personal.pt", "PK\x03\x04 model PK\x05\x06 end");
+    fs::create_directory(source / "take-01.npz");  // a directory cannot be copied as a clip
+    KD_CHECK(!lips::export_session(root, destination, true));
+    for (const auto& entry : fs::directory_iterator(destination)) {
+        KD_CHECK(entry.path().filename() == "keep.txt");
+    }
+    KD_CHECK(fs::exists(destination / "keep.txt"));
 }
 
 // ─── The helper process ─────────────────────────────────────────────────────────────────────

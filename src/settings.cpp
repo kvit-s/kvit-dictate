@@ -849,7 +849,7 @@ Status check_model_launchable(const ModelManifest& m, std::string_view model_id)
 //     "hotkey": "Win+Y",                                  // HotkeySpec::to_display_string()
 //     "push_to_talk": false,                              // true: hold to talk, release types it in
 //     "lips": { "hotkey": "Win+J",                        // "" is none; the app needs the download too
-//               "keep_loaded": true, "camera_id": "", "use_personal": true },
+//               "keep_loaded": true, "camera_id": "", "use_personal": true, "personal_session": "" },
 //     "session":   { "endpoint_silence_ms": 800,          // plan.md §1.6 — ends an UTTERANCE
 //                    "session_silence_ms": 120000,        //            — ends the SESSION
 //                    "session_silence_never": false,
@@ -1428,6 +1428,7 @@ std::string serialize_settings(const Settings& s) {
         put_bool(o, "keep_loaded", s.lips.keep_loaded);
         put_str(o, "camera_id", s.lips.camera_id);
         put_bool(o, "use_personal", s.lips.use_personal);
+        put_str(o, "personal_session", s.lips.personal_session);
         root.set("lips", std::move(o));
     }
 
@@ -1688,6 +1689,7 @@ Result<Settings> parse_settings(std::string_view json_text) {
         o.bool_opt("keep_loaded", s.lips.keep_loaded);
         o.str_opt("camera_id", s.lips.camera_id);
         o.bool_opt("use_personal", s.lips.use_personal);
+        o.str_opt("personal_session", s.lips.personal_session);
         if (o.failed()) return Status{StatusCode::Malformed, o.error()};
     }
 
@@ -2109,14 +2111,14 @@ enum : int {
     kIdLipsPage,
     kIdLipsBack,
     kIdLipsDownload,
-    kIdLipsStatus,
-    kIdLipsDelete,
     kIdLipsCamera,
     kIdLipsSession,
     kIdLipsPersonal,
+    kIdLipsModel,
     kIdLipsTune,
     kIdLipsForget,
     kIdLipsImport,
+    kIdLipsExport,
     kIdCrashRecovery,
     kIdKeepLast,
     kIdLocalGuide,
@@ -2136,16 +2138,16 @@ constexpr int kPageCount = 3;
 // overwriting the newer one.
 constexpr UINT kMsgProbeDone = WM_APP + 41;
 
-// The model download: progress (wParam MB done, lParam MB in all), and the end (wParam 1 when the
+// The model download: progress (wParam MB done, lParam 1 for verification), and the end (wParam 1 when the
 // model is there and checked, lParam a heap std::wstring for the status line).
 constexpr UINT kMsgModelProgress = WM_APP + 43;
 constexpr UINT kMsgModelDone = WM_APP + 44;
 
 // The same two for lip reading: progress (wParam a lips::Step, lParam MB done), and the end of a
-// download or of deleting it (lParam a heap std::wstring for the status line).
+// download or of deleting it (lParam a heap std::wstring for any error).
 constexpr UINT kMsgLipsProgress = WM_APP + 45;
 constexpr UINT kMsgLipsDone = WM_APP + 46;
-constexpr UINT kMsgLipsImported = WM_APP + 47;  // wParam 1 when it worked, lParam why not
+constexpr UINT kMsgLipsCopied = WM_APP + 47;  // wParam 1 on success, lParam export path or error
 
 constexpr UINT_PTR kMicTimer = 1;
 constexpr ULONGLONG kMicDurationMs = 15000;
@@ -2167,6 +2169,15 @@ struct MicrophoneCheck final : audio::IAudioSink {
     }
     void on_device_change(const audio::DeviceInfo&, bool) override {}
     void on_discontinuity(uint32_t, const char*) override {}
+};
+
+enum class LipsTask { Idle, Download, Delete, Import, Export };
+
+struct DownloadButton {
+    // Only the cancellation flag is shared with the worker. Null when the button is idle.
+    std::shared_ptr<std::atomic<bool>> cancel;
+    int done_mb = 0;
+    int total_mb = 0;
 };
 
 struct DialogState {
@@ -2192,21 +2203,10 @@ struct DialogState {
     uint32_t probe_generation = 0;
     bool probe_running = false;
 
-    // The model download. Shared with its worker, which outlives nothing it does not own: closing
-    // the dialog sets this, and the worker stops after the read it is in.
-    bool model_download_running = false;
-    std::shared_ptr<std::atomic<bool>> model_download_cancel;
-    // The download's progress bar. It takes the status line's place while a download runs, so
-    // it is not in page_controls: show_page() would show it and the line together, one on top of
-    // the other. sync_model_progress() decides which of the two is up.
-    HWND model_progress = nullptr;
-    int model_progress_page = -1;
-
-    // Lip reading's own download. `lips_busy` is an import, or the way back: 1.5 GB in thousands of files.
-    bool lips_download_running = false;
-    bool lips_busy = false;
-    std::shared_ptr<std::atomic<bool>> lips_download_cancel;
-    HWND lips_progress = nullptr;
+    DownloadButton speech_download;
+    DownloadButton lips_download;
+    LipsTask lips_task = LipsTask::Idle;
+    std::vector<lips::SessionInfo> lips_sessions;
     int first_page = kPageMain;
 
     // The page on screen, kept by show_page().
@@ -2228,9 +2228,8 @@ struct DialogState {
     //: is to survive a font or DPI this file did not anticipate.
     int line_h = 15;
 
-    // The tallest column, in logical px, filled in by `Cursor::mark()` while the controls are
-    // built. The dialog is then sized from it (`fit_page_height`) instead of from a constant.
-    int content_h = 0;
+    // Tallest column on each page, in logical px, measured by Cursor::mark().
+    int content_h[kPageCount]{};
     bool accepted = false;
     bool running = true;
 
@@ -2326,7 +2325,7 @@ struct Cursor {
         // `y` is in device px and `content_h` in logical px, which is what page_height() hands
         // back to px(). Recording device px there scaled the window twice above 100 %.
         const int logical = MulDiv(y - top_y, 96, st->dpi);
-        if (logical > st->content_h) st->content_h = logical;
+        if (logical > st->content_h[page]) st->content_h[page] = logical;
     }
 
     HWND add(const wchar_t* cls, const wchar_t* text, DWORD style, int logical_height, int id,
@@ -2395,12 +2394,12 @@ struct Cursor {
     // A list with no label of its own, under a heading that already says what it is.
     HWND combo(int id) {
         const int top_of_combo = y;
-        const int tallest = st->content_h;
+        const int tallest = st->content_h[page];
         HWND h = add(L"COMBOBOX", L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, 220, id);
         // add() measured the dropped-down list, which floats over whatever is below; the column
         // ends at the closed control. Without this a list at the foot of a column made the whole
         // window 200 px taller.
-        st->content_h = tallest;
+        st->content_h[page] = tallest;
         y = top_of_combo + px(*st, 24);
         mark();
         gap(6);
@@ -2599,7 +2598,7 @@ void update_server_mode_ui(HWND dlg) {
     const bool local = mode_of(dlg) == ServerMode::ThisPc;
     show_speech_controls(dlg, st);
     CheckDlgButton(dlg, kIdServerLivePreview, st.live_preview_choice ? BST_CHECKED : BST_UNCHECKED);
-    EnableWindow(GetDlgItem(dlg, kIdOk), !st.model_download_running || !local);
+    EnableWindow(GetDlgItem(dlg, kIdOk), !st.speech_download.cancel || !local);
     ++st.probe_generation;
     SetDlgItemTextW(dlg, kIdServerStatus,
                     local ? L"Test loads the model without opening your microphone. Cancel lets you finish setup later."
@@ -2639,6 +2638,32 @@ std::string trimmed_api_key(HWND dlg) {
     return narrow(key);
 }
 
+// Both downloads can run at once. Each button keeps its caption and fill across page changes.
+void style_push_button(HWND button, const DialogState& st, int id);
+
+const DownloadButton* active_download(const DialogState& st, int id) {
+    if (id == kIdModelDownload && st.speech_download.cancel) return &st.speech_download;
+    if (id == kIdLipsDownload && st.lips_download.cancel) return &st.lips_download;
+    return nullptr;
+}
+
+void show_download_progress(HWND dlg, int id, DownloadButton& download, int mb,
+                            const wchar_t* phase = nullptr, bool can_cancel = true) {
+    if (!download.cancel || download.cancel->load()) return;
+    download.done_mb = phase ? download.total_mb : mb;
+    std::wstring text = phase ? phase : L"Downloading " + std::to_wstring(mb) + L" of " +
+                                        std::to_wstring(download.total_mb) + L" MB";
+    if (can_cancel) text += L"  ·  Click to cancel";
+    else EnableWindow(GetDlgItem(dlg, id), FALSE);
+    SetDlgItemTextW(dlg, id, text.c_str());
+}
+
+void cancel_download(HWND dlg, int id, DownloadButton& download) {
+    download.cancel->store(true);
+    EnableWindow(GetDlgItem(dlg, id), FALSE);
+    SetDlgItemTextW(dlg, id, L"Stopping…");
+}
+
 // ─── The Nemotron model, for "This PC" ──────────────────────────────────────────────────────
 
 // Whether the model is in its folder. By size only, which is a directory listing; the hashes
@@ -2647,15 +2672,17 @@ bool nemotron_model_present() {
     return verify_model_dir(nemotron_en_catalog_model(), default_nemotron_model_dir(), false).ok();
 }
 
-std::wstring megabytes(uint64_t bytes) { return std::to_wstring(bytes / 1000000) + L" MB"; }
+int speech_download_mb() {
+    return static_cast<int>(nemotron_en_catalog_model().total_bytes() / 1000000);
+}
 
-// The button and the line under it, from what is on disk. Not while a download runs: the worker's
-// progress owns both until it is done.
+// Keep the current progress caption until the worker finishes.
 void refresh_model_ui(HWND dlg, const DialogState& st) {
-    if (st.model_download_running) return;
-    const bool have = nemotron_model_present();
-    const std::wstring size = megabytes(nemotron_en_catalog_model().total_bytes());
     HWND button = GetDlgItem(dlg, kIdModelDownload);
+    style_push_button(button, st, kIdModelDownload);
+    if (st.speech_download.cancel) return;
+    const bool have = nemotron_model_present();
+    const std::wstring size = std::to_wstring(speech_download_mb()) + L" MB";
     SetWindowTextW(button, have ? L"Speech model downloaded"
                                 : (L"Download speech model (" + size + L")").c_str());
     EnableWindow(button, have ? FALSE : TRUE);
@@ -2677,38 +2704,18 @@ std::wstring hotkey_shown(HWND dlg, int id = kIdHotkey) {
     return text;
 }
 
-// Which of the two is up in the status line's place: the progress bar while a download runs, the
-// line of text otherwise, and neither on another page.
-void sync_model_progress(HWND dlg, const DialogState& st) {
-    if (st.model_progress == nullptr) return;
-    const bool on_page = st.page == st.model_progress_page;
-    const bool bar = on_page && st.model_download_running;
-    ShowWindow(GetDlgItem(dlg, kIdModelStatus), on_page && !bar ? SW_SHOW : SW_HIDE);
-    ShowWindow(st.model_progress, bar ? SW_SHOW : SW_HIDE);
-}
-
-// The download, on a worker, with its progress as a bar in the status line's place.
-//
-// Same shape as start_server_test: the worker copies what it needs, reads no DialogState, and
-// posts its answer. What it shares is one flag, so that closing the dialog stops a 728 MB
-// download instead of leaving it running behind a window that is gone. What it had fetched
-// stays in `<dir>.partial` and the next press carries on from the first file not yet complete.
+// Completed files stay in the partial folder for the next attempt.
 void start_model_download(HWND dlg, DialogState& st) {
-    if (st.model_download_running) return;
     ++st.probe_generation;
-    st.model_download_running = true;
     if (mode_of(dlg) == ServerMode::ThisPc) {
         EnableWindow(GetDlgItem(dlg, kIdOk), FALSE);
-        SetDlgItemTextW(dlg, kIdServerStatus, L"Keep Settings open while downloading. "
-                        L"Cancel stops the download. Try again later to reuse completed files.");
+        SetDlgItemTextW(dlg, kIdServerStatus, L"Keep Settings open until the download finishes.");
     }
-    st.model_download_cancel = std::make_shared<std::atomic<bool>>(false);
-    EnableWindow(GetDlgItem(dlg, kIdModelDownload), FALSE);
-    SetWindowTextW(GetDlgItem(dlg, kIdModelDownload), L"Downloading…");
-    SendMessageW(st.model_progress, PBM_SETPOS, 0, 0);
-    sync_model_progress(dlg, st);
+    st.speech_download = {std::make_shared<std::atomic<bool>>(false), 0, speech_download_mb()};
+    refresh_model_ui(dlg, st);
+    show_download_progress(dlg, kIdModelDownload, st.speech_download, 0);
 
-    std::thread([dlg, cancel = st.model_download_cancel]() {
+    std::thread([dlg, cancel = st.speech_download.cancel]() {
         const CatalogModel& model = nemotron_en_catalog_model();
         const std::filesystem::path dir = default_nemotron_model_dir();
         uint64_t last_percent = 101;
@@ -2718,16 +2725,19 @@ void start_model_download(HWND dlg, DialogState& st) {
                 const uint64_t percent = total == 0 ? 100 : done * 100 / total;
                 if (percent == last_percent) return;
                 last_percent = percent;
-                PostMessageW(dlg, kMsgModelProgress, static_cast<WPARAM>(done / 1000000),
-                             static_cast<LPARAM>(total / 1000000));
+                PostMessageW(dlg, kMsgModelProgress, static_cast<WPARAM>(done / 1000000), 0);
             },
             *cancel);
         // A folder that was already there was only checked by size; this is the full check.
-        if (result.ok()) result = verify_model_dir(model, dir, true);
+        if (result.ok()) {
+            PostMessageW(dlg, kMsgModelProgress, 0, 1);
+            result = verify_model_dir(model, dir, true);
+        }
         auto* text = new std::wstring(
             result.ok() ? L"Downloaded and checked. Choose \"On this PC\" to use it."
-                        : L"The download did not finish: " + wide(result.message()) +
-                              L" Press the button again to carry on.");
+            : cancel->load() ? L"Download cancelled. Select Download speech model to resume."
+                             : L"The download did not finish. " + wide(result.message()) +
+                                   L" Select Download speech model to retry.");
         if (result.ok()) {
             KD_LOG_INFO("the Nemotron model is downloaded and checked");
         } else {
@@ -2764,72 +2774,102 @@ std::string lips_camera_shown(HWND dlg, const DialogState& st) {
                                                                 : std::string();
 }
 
-void sync_lips_progress(const DialogState& st) {
-    if (st.lips_progress == nullptr) return;
-    ShowWindow(st.lips_progress,
-               st.page == kPageLips && st.lips_download_running ? SW_SHOW : SW_HIDE);
+int lips_download_mb() {
+    static const int total = static_cast<int>(lips::download_bytes() / 1000000);
+    return total;
 }
 
-// Everything on the page that depends on what is on disk. The status line is left alone while a
-// worker writes it.
-void refresh_lips_ui(HWND dlg, const DialogState& st) {
-    const std::filesystem::path root = lips::default_root();
-    const bool have = lips::installed(root);
-    const bool busy = st.lips_download_running || st.lips_busy;
-    const std::wstring download = L"Download lip reading (" + megabytes(lips::download_bytes()) + L")";
-    SetWindowTextW(GetDlgItem(dlg, kIdLipsDownload), st.lips_download_running ? L"Cancel the download"
-                                                     : have ? L"Lip reading downloaded"
-                                                            : download.c_str());
-    EnableWindow(GetDlgItem(dlg, kIdLipsDownload), st.lips_download_running || (!have && !busy));
-    EnableWindow(GetDlgItem(dlg, kIdLipsDelete), have && !busy);
-    if (!busy) {
-        SetWindowTextW(GetDlgItem(dlg, kIdLipsStatus),
-                       have ? L"Lip reading is on this PC. It works without a connection."
-                            : L"Once, from its makers' own pages. You need nothing else.");
-    }
+// Use the same compact date and time for model selection, export and deletion.
+std::wstring session_label(const lips::SessionInfo& s) {
+    const auto name = s.folder.filename().wstring();
+    if (name.size() < 17 || lips::session_date(s).empty()) return name;
+    return name.substr(0, 10) + L" " + name.substr(11, 2) + L":" + name.substr(13, 2) +
+           L":" + name.substr(15);
+}
 
-    const std::vector<lips::SessionInfo> sessions = lips::list_sessions(root);
-    const std::optional<lips::SessionInfo> done = lips::newest_finished(sessions);
-    const std::optional<lips::SessionInfo> open = lips::newest_unfinished(sessions);
+constexpr LPARAM kNewestSession = -1;
+constexpr LPARAM kMissingSession = -2;
+
+void show_lips_selection(HWND dlg, const DialogState& st) {
+    const HWND combo = GetDlgItem(dlg, kIdLipsModel);
+    const LPARAM selected = combo_selected_value(combo, kNewestSession);
+    const auto latest = lips::newest_finished(st.lips_sessions);
+    const auto open = lips::newest_unfinished(st.lips_sessions);
+    const bool enabled = IsDlgButtonChecked(dlg, kIdLipsPersonal) == BST_CHECKED;
+    EnableWindow(combo, latest.has_value() && enabled);
     std::wstring text;
-    if (done) {
-        const std::wstring date = lips::session_date(*done);
-        text = L"Fine-tuned" + (date.empty() ? std::wstring() : L" on " + date) + L", " + wide(done->way) +
-               L": " + std::to_wstring(done->before) + L" of " + std::to_wstring(done->words) +
-               L" test words wrong before, " + std::to_wstring(done->after) + L" after.";
+    if (selected == kMissingSession) {
+        text = L"Selected model unavailable. Dictation uses the original model.";
+    } else if (selected >= 0 && static_cast<size_t>(selected) < st.lips_sessions.size()) {
+        text = lips::session_summary(st.lips_sessions[static_cast<size_t>(selected)]);
+    } else if (latest) {
+        text = lips::session_summary(*latest);
     }
     if (open) {
         if (!text.empty()) text += L"\r\n";
-        text += L"Not finished: " + std::to_wstring(open->recorded) + L" of " + std::to_wstring(open->lines) +
-                L" sentences recorded, " + wide(open->way) + L".";
+        text += L"Recorded " + std::to_wstring(open->recorded) + L" of " + std::to_wstring(open->lines) +
+                L" sentences for the next model.";
     }
-    if (text.empty()) {
-        text = L"Not fine-tuned yet. It works without that, but makes more mistakes, above all when you speak without sound.";
+    if (text.empty()) text = L"Record 80 sentences to fine-tune the model.";
+    if (st.lips_task == LipsTask::Import) text = L"Importing fine-tuned model…";
+    if (st.lips_task == LipsTask::Export) text = L"Exporting fine-tuned model…";
+    SetDlgItemTextW(dlg, kIdLipsSession, text.c_str());
+}
+
+// Changing the camera or restoring settings must preserve the current progress and cancel state.
+void refresh_lips_ui(HWND dlg, DialogState& st) {
+    const std::filesystem::path root = lips::default_root();
+    const bool have = lips::installed(root);
+    const bool busy = st.lips_task != LipsTask::Idle;
+    HWND download = GetDlgItem(dlg, kIdLipsDownload);
+    style_push_button(download, st, kIdLipsDownload);
+    if (st.lips_task != LipsTask::Download) {
+        const std::wstring label =
+            st.lips_task == LipsTask::Delete ? L"Deleting…"
+            : have ? L"Delete download…"
+                   : L"Download lip reading (" + std::to_wstring(lips_download_mb()) + L" MB)";
+        SetWindowTextW(download, label.c_str());
+        EnableWindow(download, !busy);
     }
-    SetWindowTextW(GetDlgItem(dlg, kIdLipsSession), text.c_str());
-    EnableWindow(GetDlgItem(dlg, kIdLipsPersonal), done.has_value());
+
+    st.lips_sessions = lips::list_sessions(root);
+    const auto latest = lips::newest_finished(st.lips_sessions);
+    const auto& choice = st.settings.lips.personal_session;
+    HWND combo = GetDlgItem(dlg, kIdLipsModel);
+    SendMessageW(combo, CB_RESETCONTENT, 0, 0);
+    const std::wstring automatic = latest ? L"Always use the newest (" + session_label(*latest) + L")"
+                                         : L"No fine-tuned model yet";
+    combo_add_value(combo, automatic.c_str(), kNewestSession);
+    LPARAM selected = choice.empty() ? kNewestSession : kMissingSession;
+    for (size_t i = st.lips_sessions.size(); i-- > 0;) {
+        const auto& session = st.lips_sessions[i];
+        if (!session.finished) continue;
+        combo_add_value(combo, session_label(session).c_str(), static_cast<LPARAM>(i));
+        if (narrow(session.folder.filename().wstring()) == choice) selected = static_cast<LPARAM>(i);
+    }
+    if (selected == kMissingSession) combo_add_value(combo, L"Selected model unavailable", selected);
+    combo_select_value(combo, selected);
+    show_lips_selection(dlg, st);
+    EnableWindow(GetDlgItem(dlg, kIdLipsPersonal), latest.has_value());
     EnableWindow(GetDlgItem(dlg, kIdLipsTune), have && !busy && !lips_camera_shown(dlg, st).empty());
-    EnableWindow(GetDlgItem(dlg, kIdLipsForget), !busy && !sessions.empty());
+    EnableWindow(GetDlgItem(dlg, kIdLipsForget), !busy && !st.lips_sessions.empty());
     EnableWindow(GetDlgItem(dlg, kIdLipsImport), !busy);
+    EnableWindow(GetDlgItem(dlg, kIdLipsExport), !busy && latest.has_value());
 
     SetWindowTextW(GetDlgItem(dlg, kIdLipsHotkeyNote),
                    have && !lips_camera_shown(dlg, st).empty()
                        ? L"Opens the webcam. The microphone stays closed."
                        : L"Set it up first: \"Lip reading\" at the bottom.");
-    sync_lips_progress(st);
 }
 
 void start_lips_download(HWND dlg, DialogState& st) {
-    st.lips_download_running = true;
-    st.lips_download_cancel = std::make_shared<std::atomic<bool>>(false);
-    SendMessageW(st.lips_progress, PBM_SETRANGE32, 0,
-                 static_cast<LPARAM>(lips::download_bytes() / 1000000));
-    SendMessageW(st.lips_progress, PBM_SETPOS, 0, 0);
-    SetWindowTextW(GetDlgItem(dlg, kIdLipsStatus), L"Connecting…");
+    st.lips_task = LipsTask::Download;
+    st.lips_download = {std::make_shared<std::atomic<bool>>(false), 0, lips_download_mb()};
     refresh_lips_ui(dlg, st);
+    show_download_progress(dlg, kIdLipsDownload, st.lips_download, 0);
 
     // As in start_model_download: the worker shares nothing with the dialog but the flag.
-    std::thread([dlg, cancel = st.lips_download_cancel]() {
+    std::thread([dlg, cancel = st.lips_download.cancel]() {
         uint64_t last = UINT64_MAX;
         const Status result = lips::install(
             lips::default_root(), lips::scripts_dir(),
@@ -2842,10 +2882,7 @@ void start_lips_download(HWND dlg, DialogState& st) {
             },
             *cancel);
         if (!result.ok()) KD_LOG_WARN("lip reading was not installed: %s", result.to_string().c_str());
-        auto* text = new std::wstring(
-            result.ok()     ? L""  // the handler knows the hotkey
-            : cancel->load() ? L"Cancelled. Press the button again to go on from there."
-                             : wide(result.message()) + L" Press the button again to go on.");
+        auto* text = new std::wstring(result.ok() || cancel->load() ? L"" : wide(result.message()));
         if (!PostMessageW(dlg, kMsgLipsDone, 0, reinterpret_cast<LPARAM>(text))) delete text;
     }).detach();
 }
@@ -2856,68 +2893,174 @@ void pause_lips(const DialogState& st) {
 
 void delete_lips_download(HWND dlg, DialogState& st) {
     if (MessageBoxW(dlg,
-                    L"Delete the lip reading download?\n\nThis frees 1.5 GB. Your recordings and your "
-                    L"fine-tuned model stay. Lip reading needs the download again.",
-                    L"Kvit Dictate", MB_OKCANCEL | MB_ICONQUESTION) != IDOK) {
+                    L"Delete the lip reading download?\n\nThis frees 1.5 GB and keeps your recordings "
+                    L"and fine-tuned models. You'll need to download the files again to read lips.",
+                    L"Kvit Dictate", MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2) != IDOK) {
         return;
     }
     pause_lips(st);
-    st.lips_busy = true;
-    SetWindowTextW(GetDlgItem(dlg, kIdLipsStatus), L"Deleting…");
+    st.lips_task = LipsTask::Delete;
     refresh_lips_ui(dlg, st);
     std::thread([dlg]() {
         const Status result = lips::uninstall(lips::default_root());
-        auto* text = new std::wstring(result.ok() ? L"Deleted." : wide(result.message()));
+        auto* text = new std::wstring(result.ok() ? L"" : wide(result.message()));
         if (!PostMessageW(dlg, kMsgLipsDone, 0, reinterpret_cast<LPARAM>(text))) delete text;
     }).detach();
 }
 
 void delete_lips_recordings(HWND dlg, DialogState& st) {
-    if (MessageBoxW(dlg,
-                    L"Delete everything fine-tuning recorded and learned?\n\nThis removes the pictures of "
-                    L"your face and mouth and your fine-tuned models. It cannot be undone.",
-                    L"Kvit Dictate", MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2) != IDOK) {
+    if (st.lips_task != LipsTask::Idle) return;
+    // Keep the deletion choice independent of the model selected for dictation.
+    const auto sessions = st.lips_sessions;
+    if (sessions.empty()) return;
+    const auto root = lips::default_root();
+    const auto current = IsDlgButtonChecked(dlg, kIdLipsPersonal) == BST_CHECKED
+                             ? lips::personal_model(root, st.settings.lips.personal_session).parent_path()
+                             : std::filesystem::path{};
+    HMENU menu = CreatePopupMenu();
+    if (!menu) return;
+    constexpr UINT kAll = 1, kFirst = 2;
+    for (size_t i = sessions.size(); i-- > 0;) {
+        std::wstring label = session_label(sessions[i]);
+        if (!sessions[i].finished) label += L" (unfinished)";
+        else if (sessions[i].folder == current) label += L" (current model)";
+        label += L"…";
+        AppendMenuW(menu, MF_STRING, kFirst + i, label.c_str());
+    }
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, kAll, L"All fine-tuning sessions…");
+    RECT button{};
+    GetWindowRect(GetDlgItem(dlg, kIdLipsForget), &button);
+    const UINT choice = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, button.left, button.bottom,
+                                       0, dlg, nullptr);
+    DestroyMenu(menu);
+    if (!choice || !IsWindow(dlg) || st.lips_task != LipsTask::Idle) return;
+
+    const bool all = choice == kAll;
+    if (!all && choice - kFirst >= sessions.size()) return;
+    const auto* session = all ? nullptr : &sessions[choice - kFirst];
+    const bool selected = session &&
+        narrow(session->folder.filename().wstring()) == st.settings.lips.personal_session;
+    std::wstring message;
+    if (session) {
+        message = L"Delete the fine-tuning session from " + session_label(*session) + L"?\n\n";
+        if (session->folder == current) message += L"This is the current model for dictation.\n\n";
+        message += session->finished
+            ? L"This permanently deletes the model, results and any recordings from this session. "
+            : L"This permanently deletes the unfinished session and its recordings. ";
+        message += L"You keep all other sessions and exported copies.";
+        if (selected) message += L"\n\nDictation will use the original model until you choose another one.";
+    } else {
+        message = L"Delete all fine-tuning sessions in Kvit Dictate?\n\nThis permanently deletes the "
+                  L"recordings of your face and mouth, results and fine-tuned models. "
+                  L"You keep your exports, the original download and your dictation recordings.";
+    }
+    if (MessageBoxW(dlg, message.c_str(), L"Kvit Dictate",
+                    MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2) != IDOK) {
         return;
     }
     pause_lips(st);
-    if (!lips::delete_sessions(lips::default_root())) {
-        MessageBoxW(dlg, L"Some files are in use and were not deleted. Try again in a moment.",
+    const bool deleted = session ? lips::delete_session(root, session->folder) : lips::delete_sessions(root);
+    if (!deleted) {
+        MessageBoxW(dlg, L"Could not finish deleting the files. They may be missing or in use.",
                     L"Kvit Dictate", MB_OK | MB_ICONWARNING);
+    } else if (all || selected) {
+        st.settings.lips.personal_session.clear();
+        if (selected) CheckDlgButton(dlg, kIdLipsPersonal, BST_UNCHECKED);
     }
     refresh_lips_ui(dlg, st);
 }
 
-// A session made elsewhere. It is up to 250 MB, so a worker copies it.
-void import_lips_session(HWND dlg, DialogState& st) {
-    std::filesystem::path from;
-    {
-        const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-        Microsoft::WRL::ComPtr<IFileOpenDialog> picker;
-        FILEOPENDIALOGOPTIONS opts{};
-        Microsoft::WRL::ComPtr<IShellItem> item;
-        PWSTR path = nullptr;
-        if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
-                                       IID_PPV_ARGS(&picker))) &&
-            SUCCEEDED(picker->GetOptions(&opts)) &&
-            SUCCEEDED(picker->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)) &&
-            SUCCEEDED(picker->SetTitle(L"Choose a session's folder, the one with plan.json in it")) &&
-            SUCCEEDED(picker->Show(dlg)) && SUCCEEDED(picker->GetResult(&item)) &&
-            SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
-            from = path;
+struct SessionFolderChoice {
+    std::filesystem::path folder;
+    std::filesystem::path session;
+    bool include_recordings = false;
+};
+
+HRESULT choose_session_folder(HWND dlg, bool exporting, SessionFolderChoice& choice) {
+    constexpr DWORD kRecordings = 1001, kSessions = 1002, kGroup = 1003;
+    std::vector<lips::SessionInfo> sessions;
+    Microsoft::WRL::ComPtr<IFileOpenDialog> picker;
+    Microsoft::WRL::ComPtr<IFileDialogCustomize> options;
+    FILEOPENDIALOGOPTIONS opts{};
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(&picker))) ||
+        FAILED(picker->GetOptions(&opts)) ||
+        FAILED(picker->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)) ||
+        FAILED(picker->SetTitle(exporting ? L"Choose where to save the fine-tuned model"
+                                         : L"Choose the fine-tuning folder containing plan.json")) ||
+        FAILED(picker->SetOkButtonLabel(exporting ? L"Export" : L"Import"))) return E_FAIL;
+    if (exporting) {
+        sessions = lips::list_sessions(lips::default_root());
+        std::erase_if(sessions, [](const auto& session) { return !session.finished; });
+        std::reverse(sessions.begin(), sessions.end());
+        if (sessions.empty()) return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+        if (FAILED(picker.As(&options)) || FAILED(options->StartVisualGroup(kGroup, L"Fine-tuning session")) ||
+            FAILED(options->AddComboBox(kSessions))) return E_FAIL;
+        for (size_t i = 0; i < sessions.size(); ++i) {
+            const auto label = session_label(sessions[i]);
+            if (FAILED(options->AddControlItem(kSessions, static_cast<DWORD>(i + 1), label.c_str()))) {
+                return E_FAIL;
+            }
         }
-        CoTaskMemFree(path);
-        item.Reset();
-        picker.Reset();
-        if (SUCCEEDED(com)) CoUninitialize();
+        if (FAILED(options->SetSelectedControlItem(kSessions, 1)) ||
+            FAILED(options->AddCheckButton(kRecordings, L"Include face and mouth recordings", FALSE)) ||
+            FAILED(options->EndVisualGroup())) return E_FAIL;
     }
-    if (from.empty() || !IsWindow(dlg)) return;
-    st.lips_busy = true;
+    const HRESULT shown = picker->Show(dlg);
+    if (FAILED(shown)) return shown;
+    if (exporting) {
+        DWORD selected = 0;
+        BOOL include = FALSE;
+        if (FAILED(options->GetSelectedControlItem(kSessions, &selected)) ||
+            selected == 0 || selected > sessions.size() ||
+            FAILED(options->GetCheckButtonState(kRecordings, &include))) return E_FAIL;
+        const auto& session = sessions[selected - 1];
+        choice.session = session.folder;
+        choice.include_recordings = include && session.recorded > 0;
+    }
+    Microsoft::WRL::ComPtr<IShellItem> item;
+    PWSTR path = nullptr;
+    if (FAILED(picker->GetResult(&item)) || FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
+        return E_FAIL;
+    }
+    choice.folder = path;
+    CoTaskMemFree(path);
+    return S_OK;
+}
+
+// A session can be 250 MB. Keep the dialog responsive while copying in either direction.
+void copy_lips_session(HWND dlg, DialogState& st, LipsTask task) {
+    if (st.lips_task != LipsTask::Idle) return;
+    const bool exporting = task == LipsTask::Export;
+    SessionFolderChoice choice;
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    const HRESULT picked = choose_session_folder(dlg, exporting, choice);
+    if (SUCCEEDED(com)) CoUninitialize();
+    if (!IsWindow(dlg) || picked == HRESULT_FROM_WIN32(ERROR_CANCELLED)) return;
+    if (FAILED(picked)) {
+        refresh_lips_ui(dlg, st);
+        MessageBoxW(dlg, picked == HRESULT_FROM_WIN32(ERROR_NOT_FOUND)
+                             ? L"Finish fine-tuning before exporting a model."
+                             : L"Could not read the folder selection. Please try again.",
+                    L"Kvit Dictate", MB_OK | MB_ICONWARNING);
+        return;
+    }
+    st.lips_task = task;
     refresh_lips_ui(dlg, st);
-    SetWindowTextW(GetDlgItem(dlg, kIdLipsSession), L"Copying…");
-    std::thread([dlg, from]() {
-        const Result<lips::SessionInfo> r = lips::import_session(lips::default_root(), from);
-        auto* text = new std::wstring(r.is_ok() ? std::wstring() : wide(r.status().message()));
-        if (!PostMessageW(dlg, kMsgLipsImported, r.is_ok() ? 1 : 0, reinterpret_cast<LPARAM>(text))) {
+    std::thread([dlg, choice, exporting]() {
+        const auto root = lips::default_root();
+        const auto r = exporting ? lips::export_session(root, choice.folder, choice.include_recordings,
+                                                       choice.session)
+                                 : lips::import_session(root, choice.folder);
+        auto* text = new std::wstring;
+        if (!r) *text = wide(r.status().message());
+        else if (exporting) {
+            *text = r->recorded ? L"Saved the model, results and recordings in\n\n"
+                                : L"Saved the model and results without recordings in\n\n";
+            *text += r->folder.wstring();
+        }
+        if (!PostMessageW(dlg, kMsgLipsCopied, r.is_ok() ? 1 : 0, reinterpret_cast<LPARAM>(text))) {
             delete text;
         }
     }).detach();
@@ -3277,8 +3420,8 @@ LRESULT CALLBACK check_radio_subclass(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
 }
 
 void draw_dialog_button(DialogState& st, const DRAWITEMSTRUCT* di) {
-    if (di == nullptr || !st.dark) return;
-    const theme::DialogPalette& p = theme::dialog_palette(true);
+    if (di == nullptr) return;
+    const theme::DialogPalette& p = theme::dialog_palette(st.dark);
 
     const bool pressed = (di->itemState & ODS_SELECTED) != 0;
     const bool disabled = (di->itemState & ODS_DISABLED) != 0;
@@ -3299,6 +3442,16 @@ void draw_dialog_button(DialogState& st, const DRAWITEMSTRUCT* di) {
         FillRect(di->hDC, &rc, brush);
         DeleteObject(brush);
     }
+    const DownloadButton* download = active_download(st, di->CtlID);
+    if (download) {
+        RECT progress = rc;
+        progress.right = rc.left + MulDiv(rc.right - rc.left, download->done_mb, download->total_mb);
+        // Keep the full caption readable on both sides of the moving edge.
+        if (HBRUSH bar = CreateSolidBrush(st.dark ? RGB(10, 85, 145) : RGB(161, 212, 255))) {
+            FillRect(di->hDC, &progress, bar);
+            DeleteObject(bar);
+        }
+    }
     // The focus ring is the only place a bright line belongs: it is the answer to "where does
     // the keyboard go next", and it is drawn only while the button actually has the focus.
     if (HBRUSH edge = CreateSolidBrush(focused ? p.text : p.button_border)) {
@@ -3309,7 +3462,7 @@ void draw_dialog_button(DialogState& st, const DRAWITEMSTRUCT* di) {
     wchar_t text[128]{};
     GetWindowTextW(di->hwndItem, text, ARRAYSIZE(text));
     SetBkMode(di->hDC, TRANSPARENT);
-    SetTextColor(di->hDC, disabled ? p.disabled_text : p.text);
+    SetTextColor(di->hDC, disabled && !download ? p.disabled_text : p.text);
     HGDIOBJ previous = SelectObject(di->hDC, st.font);
     // Pressed buttons move their label a pixel down and right, which is the other half of what
     // makes a flat button feel like it was clicked.
@@ -3343,25 +3496,30 @@ LRESULT CALLBACK button_hover_subclass(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
     return DefSubclassProc(hwnd, msg, wp, lp);
 }
 
-// Every push button in the window, light or dark. BS_OWNERDRAW is what makes WM_DRAWITEM arrive
-// for them in dark, and it occupies the same four style bits as BS_PUSHBUTTON and
-// BS_DEFPUSHBUTTON — so the type has to be put back explicitly on the way to light, and the
-// default button has to be put back as the *default* specifically, or Enter would stop being the
-// accept key. Also called when the default button changes (set_default_button).
+// Draw progress inside the same button in both themes. In light mode Windows draws the
+// other buttons, including this one once the download ends.
+void style_push_button(HWND button, const DialogState& st, int id) {
+    const bool draw = st.dark || active_download(st, id);
+    const LONG_PTR type = draw ? BS_OWNERDRAW : (id == st.default_id ? BS_DEFPUSHBUTTON : BS_PUSHBUTTON);
+    const LONG_PTR style = GetWindowLongPtrW(button, GWL_STYLE);
+    if ((style & BS_TYPEMASK) != type) {
+        SetWindowLongPtrW(button, GWL_STYLE, (style & ~static_cast<LONG_PTR>(BS_TYPEMASK)) | type);
+        InvalidateRect(button, nullptr, TRUE);
+    }
+}
+
 void restyle_push_buttons(HWND dlg, DialogState& st) {
     const int push_buttons[] = {kIdOk,           kIdCancel,          kIdDefaults,
                                 kIdSaveSnapshot, kIdRestoreSnapshot, kIdAdvanced,
                                 kIdBack,         kIdServerTest,      kIdModelDownload,
                                 kIdUpdateNow,    kIdLipsPage,        kIdLipsBack,
-                                kIdLipsDownload, kIdLipsDelete,      kIdLipsTune,
-                                kIdLipsForget,   kIdLipsImport,      kIdMicrophonePrivacy,
+                                kIdLipsDownload, kIdLipsTune,        kIdLipsForget,
+                                kIdLipsImport,   kIdLipsExport,      kIdMicrophonePrivacy,
                                 kIdMicCheck};
     for (const int id : push_buttons) {
         HWND h = GetDlgItem(dlg, id);
         if (h == nullptr) continue;
-        LONG_PTR style = GetWindowLongPtrW(h, GWL_STYLE) & ~static_cast<LONG_PTR>(BS_TYPEMASK);
-        style |= st.dark ? BS_OWNERDRAW : (id == st.default_id ? BS_DEFPUSHBUTTON : BS_PUSHBUTTON);
-        SetWindowLongPtrW(h, GWL_STYLE, style);
+        style_push_button(h, st, id);
         // Inert while `dark` is false, and installed once: a subclass added and removed on every
         // scheme change is one more thing to get wrong for no gain.
         SetWindowSubclass(h, button_hover_subclass, 1, reinterpret_cast<DWORD_PTR>(&st));
@@ -3400,19 +3558,6 @@ void apply_dialog_theme(HWND dlg, DialogState& st, bool dark) {
 
     restyle_push_buttons(dlg, st);
     st.hot_button = nullptr;
-
-    // The downloads' progress bars. Their theme has no dark variant, so in dark they go unthemed,
-    // which is what lets them take colours from these two messages; in light both go back.
-    for (HWND bar : {st.model_progress, st.lips_progress}) {
-        if (bar == nullptr) continue;
-        const theme::DialogPalette& p = theme::dialog_palette(true);
-        SetWindowTheme(bar, dark ? L"" : nullptr, dark ? L"" : nullptr);
-        SendMessageW(bar, PBM_SETBKCOLOR, 0,
-                     dark ? static_cast<LPARAM>(p.field) : static_cast<LPARAM>(CLR_DEFAULT));
-        SendMessageW(bar, PBM_SETBARCOLOR, 0,
-                     dark ? static_cast<LPARAM>(p.button_default)
-                          : static_cast<LPARAM>(CLR_DEFAULT));
-    }
 
     // Every check box and radio button on both pages. Enumerated rather than listed by id: a list
     // would go stale the first time one was
@@ -3942,18 +4087,45 @@ constexpr int kMargin = 12;
 constexpr int kTop = kMargin - 10;
 constexpr int kButtonRow = 26;
 
-// The page height this dialog will actually use: the tallest column, never less than the minimum.
-//
-// Deliberately not clamped to the screen here. A column taller than the work area is a content
-// problem, and silently clipping it is exactly the failure this replaces; `show_settings_dialog`
-// warns and lets the window be tall, which at least leaves every control reachable by moving it.
-int page_height(const DialogState& st) {
-    return st.content_h > kPageHeightMin ? st.content_h : kPageHeightMin;
+// Main and Advanced share a height. Lip reading needs only its own two columns.
+int page_height(const DialogState& st, int page) {
+    const int content = page == kPageLips ? st.content_h[kPageLips]
+                                          : std::max(st.content_h[kPageMain], st.content_h[kPageAdvanced]);
+    return std::max(content, kPageHeightMin);
+}
+
+int button_row_y(const DialogState& st, int page) {
+    return px(st, kTop) + px(st, page_height(st, page)) + px(st, kMargin);
 }
 
 // The client area's height, in logical px: the page, a margin, the button row, a margin.
 int client_height(const DialogState& st) {
-    return kTop + page_height(st) + kMargin + kButtonRow + kMargin;
+    return kTop + page_height(st, st.page) + kMargin + kButtonRow + kMargin;
+}
+
+// Keep the window centred vertically as the page changes. If the smaller window was moved,
+// keep the title bar and the bottom buttons in the work area when going back.
+void fit_page_height(HWND dlg, const DialogState& st, int page) {
+    const int delta = px(st, page_height(st, page)) - px(st, page_height(st, st.page));
+    if (!delta) return;
+    for (int id : {kIdOk, kIdCancel}) {
+        HWND button = GetDlgItem(dlg, id);
+        RECT r{};
+        GetWindowRect(button, &r);
+        MapWindowPoints(nullptr, dlg, reinterpret_cast<POINT*>(&r), 2);
+        SetWindowPos(button, nullptr, r.left, button_row_y(st, page), 0, 0,
+                     SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    if (!IsWindowVisible(dlg)) return;  // the initial size and position are set after WM_CREATE
+    RECT r{};
+    GetWindowRect(dlg, &r);
+    const LONG height = r.bottom - r.top + delta;
+    LONG y = r.top - delta / 2;
+    MONITORINFO monitor{sizeof(monitor)};
+    if (GetMonitorInfoW(MonitorFromWindow(dlg, MONITOR_DEFAULTTONEAREST), &monitor)) {
+        y = std::max(monitor.rcWork.top, std::min(y, monitor.rcWork.bottom - height));
+    }
+    SetWindowPos(dlg, nullptr, r.left, y, r.right - r.left, height, SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
 // A push button in the row along the bottom that belongs to one page, so that show_page() shows
@@ -3974,7 +4146,6 @@ HWND add_page_button(HWND dlg, HINSTANCE inst, DialogState& st, int page, const 
 void build_controls(HWND dlg, DialogState& st) {
     HINSTANCE inst = reinterpret_cast<HINSTANCE>(GetWindowLongPtrW(dlg, GWLP_HINSTANCE));
 
-    st.content_h = 0;
     const int col_w = px(st, (kPageWidth - kMargin * 2) / 2);
     const int col1_x = px(st, kMargin);
     const int col2_x = col1_x + col_w + px(st, kMargin * 2);
@@ -3996,13 +4167,7 @@ void build_controls(HWND dlg, DialogState& st) {
         c.add(L"BUTTON", L"Download speech model", WS_TABSTOP | BS_PUSHBUTTON, 26,
               kIdModelDownload);
         c.gap(4);
-        const int status_y = c.y;
         c.add(L"STATIC", L"", 0, st.line_h * 2, kIdModelStatus);
-        // In the status line's place, and shown instead of it while a download runs.
-        st.model_progress = CreateWindowExW(
-            0, PROGRESS_CLASSW, nullptr, WS_CHILD | WS_CLIPSIBLINGS | PBS_SMOOTH, c.x,
-            status_y + px(st, 4), c.w, px(st, 14), dlg, nullptr, inst, nullptr);
-        st.model_progress_page = c.page;
         c.indent(-kUnderRadio);
         c.gap(6);
 
@@ -4166,43 +4331,41 @@ void build_controls(HWND dlg, DialogState& st) {
     {
         Cursor c{dlg, inst, &st, kPageLips, col1_x, top, top, col_w};
         c.section(L"Download");
-        c.note(L"Lip reading runs on this PC. It needs a model and the program that runs it, and "
-               L"takes 1.5 GB here afterwards.", 2);
+        c.note(L"Lip reading needs a model and a program to run it.\r\n"
+               L"Together they take up 1.5 GB once installed.", 2);
         c.gap(2);
         c.add(L"BUTTON", L"", WS_TABSTOP | BS_PUSHBUTTON, 26, kIdLipsDownload);
-        c.gap(6);
-        c.add(L"STATIC", L"", SS_NOPREFIX, st.line_h * 3, kIdLipsStatus);
-        st.lips_progress = CreateWindowExW(0, PROGRESS_CLASSW, nullptr,
-                                           WS_CHILD | WS_CLIPSIBLINGS | PBS_SMOOTH, c.x, c.y, c.w,
-                                           px(st, 14), dlg, nullptr, inst, nullptr);
-        c.gap(22);
-        c.add(L"BUTTON", L"Delete the download…", WS_TABSTOP | BS_PUSHBUTTON, 26, kIdLipsDelete);
 
         c.section(L"Webcam");
         c.combo(kIdLipsCamera);
-        c.note(L"It is on only while you dictate, and the preview says so. Light from the front helps "
-               L"most. Sit close enough that your face fills a good part of the picture.", 3);
-    }
-    {
-        Cursor c{dlg, inst, &st, kPageLips, col2_x, top, top, col_w};
-        c.section(L"Your lips");
-        c.add(L"STATIC", L"", SS_NOPREFIX, st.line_h * 4, kIdLipsSession);
-        c.gap(2);
-        c.check(L"Use the model fine-tuned on my lips", kIdLipsPersonal);
-        c.gap(4);
-        c.add(L"BUTTON", L"Fine-tune on my lips…", WS_TABSTOP | BS_PUSHBUTTON, 26, kIdLipsTune);
-        c.gap(6);
-        c.add(L"BUTTON", L"Import a session from a folder…", WS_TABSTOP | BS_PUSHBUTTON, 26, kIdLipsImport);
-        c.gap(6);
-        c.add(L"BUTTON", L"Delete my recordings and models…", WS_TABSTOP | BS_PUSHBUTTON, 26, kIdLipsForget);
 
         c.section(L"Dictating by lips");
         c.note(L"Say or mouth one sentence at a time. When your lips rest for a second, the sentence "
                L"ends and its text appears in the preview. Correct it there and press Enter.", 3);
         c.check(L"Keep the model loaded, so that it starts at once", kIdLipsKeep);
         c.note(L"That takes 2.2 GB of memory. Otherwise the first press waits about 6 seconds.", 2);
-        c.note(L"Dictating saves no pictures unless you choose that under Advanced settings. "
-               L"Fine-tuning saves small grey ones of your face and mouth. All of them stay on this PC.", 3);
+    }
+    {
+        Cursor c{dlg, inst, &st, kPageLips, col2_x, top, top, col_w};
+        c.section(L"Fine-tuning");
+        c.check(L"Use fine-tuned model", kIdLipsPersonal);
+        c.combo(kIdLipsModel);
+        c.add(L"STATIC", L"", SS_NOPREFIX, st.line_h * 3, kIdLipsSession);
+        c.gap(4);
+        c.add(L"BUTTON", L"Fine-tune", WS_TABSTOP | BS_PUSHBUTTON, 26, kIdLipsTune);
+        c.gap(6);
+        c.add(L"BUTTON", L"Import fine-tuned model…",
+              WS_TABSTOP | BS_PUSHBUTTON, 26, kIdLipsImport);
+        c.gap(6);
+        c.add(L"BUTTON", L"Export fine-tuned model…",
+              WS_TABSTOP | BS_PUSHBUTTON, 26, kIdLipsExport);
+        c.gap(6);
+        c.add(L"BUTTON", L"Delete fine-tuning sessions…",
+              WS_TABSTOP | BS_PUSHBUTTON, 26, kIdLipsForget);
+
+        c.section(L"Recordings");
+        c.note(L"Fine-tuning saves pictures of your face and mouth on this PC. "
+               L"You can include them when you export. To save dictations too, use Advanced settings.", 3);
     }
 
     // ── The button row ──────────────────────────────────────────────────────────────────────
@@ -4211,9 +4374,7 @@ void build_controls(HWND dlg, DialogState& st) {
     // the Advanced page the three that load or keep a whole set of values.
     const int button_w = px(st, 96);
     const int button_h = px(st, kButtonRow);
-    // From the content, not from a constant: `page_height` is whatever the tallest column on
-    // either page needed, and the window below is sized from the same number.
-    const int button_y = px(st, kTop) + px(st, page_height(st)) + px(st, kMargin);
+    const int button_y = button_row_y(st, kPageMain);
     const int right = px(st, kMargin + kPageWidth);
     const int gap = px(st, 8);
 
@@ -4239,7 +4400,8 @@ void build_controls(HWND dlg, DialogState& st) {
 
     add_page_button(dlg, inst, st, kPageMain, L"Lip reading \x203A", kIdLipsPage, left + px(st, 150) + gap,
                     button_y, px(st, 110));
-    add_page_button(dlg, inst, st, kPageLips, L"\x2039 Back", kIdLipsBack, left, button_y, px(st, 80));
+    add_page_button(dlg, inst, st, kPageLips, L"\x2039 Back", kIdLipsBack, left,
+                    button_row_y(st, kPageLips), px(st, 80));
 
     struct Left {
         const wchar_t* text;
@@ -4271,11 +4433,10 @@ void show_page(HWND dlg, DialogState& st, int page) {
         if (p == page) continue;
         for (HWND h : st.page_controls[p]) ShowWindow(h, SW_HIDE);
     }
+    fit_page_height(dlg, st, page);
     for (HWND h : st.page_controls[page]) ShowWindow(h, SW_SHOW);
     st.page = page;
     show_speech_controls(dlg, st);
-    sync_model_progress(dlg, st);
-    sync_lips_progress(st);
 
     // ShowWindow only marks a control for painting; the erase still pending from the hides above
     // can be coalesced on top of it. One explicit, synchronous redraw of the dialog with
@@ -4340,19 +4501,17 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
 
         case kMsgModelProgress:
-            if (st && st->model_download_running && st->model_progress != nullptr) {
-                SendMessageW(st->model_progress, PBM_SETRANGE32, 0, lp);
-                SendMessageW(st->model_progress, PBM_SETPOS, wp, 0);
+            if (st) {
+                show_download_progress(hwnd, kIdModelDownload, st->speech_download, static_cast<int>(wp),
+                                       lp ? L"Checking speech model…" : nullptr, !lp);
             }
             return 0;
 
         case kMsgModelDone: {
             auto* text = reinterpret_cast<std::wstring*>(lp);
             if (st) {
-                st->model_download_running = false;
+                st->speech_download = {};
                 EnableWindow(GetDlgItem(hwnd, kIdOk), TRUE);
-                st->model_download_cancel.reset();
-                sync_model_progress(hwnd, *st);
                 refresh_model_ui(hwnd, *st);
                 // Someone who downloaded the model and has typed no address wants This PC; making
                 // them find the radio as well would be one more step for nothing. An address in
@@ -4379,29 +4538,26 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
 
         case kMsgLipsProgress:
-            if (st && st->lips_download_running) {
+            if (st) {
                 const auto step = static_cast<lips::Step>(wp);
-                const std::wstring total = megabytes(lips::download_bytes());
-                const std::wstring text =
-                    step == lips::Step::Downloading
-                        ? L"Downloading, " + std::to_wstring(lp) + L" of " + total
-                    : step == lips::Step::Unpacking ? L"Unpacking…"
-                                                    : L"Trying it out. This takes about half a minute…";
-                SetWindowTextW(GetDlgItem(hwnd, kIdLipsStatus), text.c_str());
-                SendMessageW(st->lips_progress, PBM_SETPOS,
-                             step == lips::Step::Downloading
-                                 ? static_cast<WPARAM>(lp)
-                                 : static_cast<WPARAM>(lips::download_bytes() / 1000000), 0);
+                const wchar_t* phase = step == lips::Step::Checking ? L"Checking installation…"
+                                       : step == lips::Step::Unpacking ? L"Unpacking…" : nullptr;
+                show_download_progress(hwnd, kIdLipsDownload, st->lips_download, static_cast<int>(lp), phase);
             }
             return 0;
 
-        case kMsgLipsImported: {
+        case kMsgLipsCopied: {
             const std::unique_ptr<std::wstring> text(reinterpret_cast<std::wstring*>(lp));
             if (st) {
-                st->lips_busy = false;
-                if (wp != 0) CheckDlgButton(hwnd, kIdLipsPersonal, BST_CHECKED);
+                const bool exported = st->lips_task == LipsTask::Export;
+                st->lips_task = LipsTask::Idle;
+                if (wp != 0 && !exported) CheckDlgButton(hwnd, kIdLipsPersonal, BST_CHECKED);
                 refresh_lips_ui(hwnd, *st);
-                if (wp == 0) MessageBoxW(hwnd, text->c_str(), L"Kvit Dictate", MB_OK | MB_ICONWARNING);
+                if (wp == 0) {
+                    MessageBoxW(hwnd, text->c_str(), L"Kvit Dictate", MB_OK | MB_ICONWARNING);
+                } else if (exported) {
+                    MessageBoxW(hwnd, text->c_str(), L"Kvit Dictate", MB_OK | MB_ICONINFORMATION);
+                }
             }
             return 0;
         }
@@ -4409,16 +4565,10 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case kMsgLipsDone: {
             const std::unique_ptr<std::wstring> text(reinterpret_cast<std::wstring*>(lp));
             if (st) {
-                st->lips_download_running = false;
-                st->lips_busy = false;
-                st->lips_download_cancel.reset();
+                st->lips_task = LipsTask::Idle;
+                st->lips_download = {};
                 refresh_lips_ui(hwnd, *st);
-                const std::wstring ready =
-                    lips_hotkey_shown(hwnd, *st).vk == 0
-                        ? L"Ready. Choose a hotkey for it on the first page."
-                        : L"Ready. Press OK, then " + hotkey_shown(hwnd, kIdLipsHotkey) +
-                              L" anywhere, and speak or mouth a sentence.";
-                SetWindowTextW(GetDlgItem(hwnd, kIdLipsStatus), text->empty() ? ready.c_str() : text->c_str());
+                if (!text->empty()) MessageBoxW(hwnd, text->c_str(), L"Kvit Dictate", MB_OK | MB_ICONWARNING);
             }
             return 0;
         }
@@ -4434,9 +4584,9 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     const bool lips_ready = lips::installed(lips::default_root()) &&
                                             !lips_camera_shown(hwnd, *st).empty();
                     if (mode_of(hwnd) == ServerMode::ThisPc &&
-                        (st->model_download_running || (!nemotron_model_present() && !lips_ready))) {
+                        (st->speech_download.cancel || (!nemotron_model_present() && !lips_ready))) {
                         show_page(hwnd, *st, kPageMain);
-                        if (!st->model_download_running) {
+                        if (!st->speech_download.cancel) {
                             refresh_model_ui(hwnd, *st);
                             SetDlgItemTextW(hwnd, kIdServerStatus,
                                 L"Download the English speech model first, choose a speech service "
@@ -4511,25 +4661,45 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     SetFocus(GetDlgItem(hwnd, kIdLipsPage));
                     return 0;
                 case kIdLipsDownload:
-                    if (st->lips_download_running) {
-                        st->lips_download_cancel->store(true);
-                        EnableWindow(GetDlgItem(hwnd, kIdLipsDownload), FALSE);
-                        SetWindowTextW(GetDlgItem(hwnd, kIdLipsStatus), L"Stopping…");
-                    } else {
-                        start_lips_download(hwnd, *st);
+                    if (st->lips_task == LipsTask::Download) {
+                        cancel_download(hwnd, kIdLipsDownload, st->lips_download);
+                    } else if (st->lips_task == LipsTask::Idle) {
+                        if (lips::installed(lips::default_root())) delete_lips_download(hwnd, *st);
+                        else start_lips_download(hwnd, *st);
                     }
                     return 0;
                 case kIdLipsCamera:
                     if (code == CBN_SELCHANGE) refresh_lips_ui(hwnd, *st);
                     return 0;
-                case kIdLipsDelete:
-                    delete_lips_download(hwnd, *st);
+                case kIdLipsPersonal:
+                    if (code == BN_CLICKED) show_lips_selection(hwnd, *st);
+                    return 0;
+                case kIdLipsModel:
+                    if (code == CBN_SELCHANGE) {
+                        HWND combo = GetDlgItem(hwnd, id);
+                        const LPARAM i = combo_selected_value(combo, kNewestSession);
+                        auto& choice = st->settings.lips.personal_session;
+                        if (i == kNewestSession) choice.clear();
+                        else if (i >= 0 && static_cast<size_t>(i) < st->lips_sessions.size()) {
+                            choice = narrow(st->lips_sessions[static_cast<size_t>(i)].folder.filename().wstring());
+                        }
+                        // Once a replacement is chosen, the warning is no longer a valid option.
+                        const auto last = SendMessageW(combo, CB_GETCOUNT, 0, 0) - 1;
+                        if (i != kMissingSession && last >= 0 &&
+                            SendMessageW(combo, CB_GETITEMDATA, last, 0) == kMissingSession) {
+                            SendMessageW(combo, CB_DELETESTRING, last, 0);
+                        }
+                        show_lips_selection(hwnd, *st);
+                    }
                     return 0;
                 case kIdLipsForget:
                     delete_lips_recordings(hwnd, *st);
                     return 0;
                 case kIdLipsImport:
-                    import_lips_session(hwnd, *st);
+                    copy_lips_session(hwnd, *st, LipsTask::Import);
+                    return 0;
+                case kIdLipsExport:
+                    copy_lips_session(hwnd, *st, LipsTask::Export);
                     return 0;
                 case kIdLipsTune:
                     run_lips_session(hwnd, *st);
@@ -4576,9 +4746,12 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     start_server_test(hwnd, *st);
                     return 0;
                 case kIdModelDownload:
-                    // While it runs the button is greyed, and Enter goes back to OK.
-                    set_default_button(hwnd, *st, kIdOk);
-                    start_model_download(hwnd, *st);
+                    if (st->speech_download.cancel) {
+                        cancel_download(hwnd, kIdModelDownload, st->speech_download);
+                    } else {
+                        set_default_button(hwnd, *st, kIdOk);
+                        start_model_download(hwnd, *st);
+                    }
                     return 0;
                 case kIdUpdateNow:
                     // To the owner, which owns the update flow (main.cpp). Posted: the flow
@@ -4619,7 +4792,8 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     update_server_warning(hwnd);
                     // A first run's Download stays the default only while This PC is chosen.
                     set_default_button(hwnd, *st,
-                        id == kIdServerModeThisPc && IsWindowEnabled(GetDlgItem(hwnd, kIdModelDownload))
+                        id == kIdServerModeThisPc && !st->speech_download.cancel &&
+                            IsWindowEnabled(GetDlgItem(hwnd, kIdModelDownload))
                             ? kIdModelDownload : kIdOk);
                     return 0;
                 case kIdTheme:
@@ -4639,9 +4813,7 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return MAKELRESULT(st != nullptr ? st->default_id : kIdOk, DC_HASDEFID);
 
         case WM_DRAWITEM:
-            // The three push buttons, and only while the dialog is dark — nothing else in this
-            // dialog is ever owner-drawn.
-            if (st && st->dark) {
+            if (st && (st->dark || active_download(*st, static_cast<int>(wp)))) {
                 draw_dialog_button(*st, reinterpret_cast<const DRAWITEMSTRUCT*>(lp));
                 return TRUE;
             }
@@ -4709,8 +4881,8 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 st->running = false;
                 // A download nobody can see any more stops after the read it is in; what it
                 // fetched is kept, and the next press carries on from there.
-                if (st->model_download_cancel) st->model_download_cancel->store(true);
-                if (st->lips_download_cancel) st->lips_download_cancel->store(true);
+                if (st->speech_download.cancel) st->speech_download.cancel->store(true);
+                if (st->lips_download.cancel) st->lips_download.cancel->store(true);
             }
             return 0;
 
@@ -4838,7 +5010,7 @@ bool show_settings_dialog(uintptr_t instance, uintptr_t owner, Settings& s,
         SetWindowPos(dlg, nullptr, 0, 0, grown.right - grown.left, grown.bottom - grown.top,
                      SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
         KD_LOG_DEBUG("settings dialog sized to %d logical px of page (line_h=%d)",
-                     page_height(st), st.line_h);
+                     page_height(st, st.page), st.line_h);
 
         // A page taller than the screen is a content problem, not a layout one, and clipping it
         // silently is the failure this whole mechanism replaces. Say so; the window is still
