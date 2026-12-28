@@ -34,6 +34,7 @@
 #include <filesystem>
 #include <string>
 
+#include "../private_desktop.h"
 #include "lip_session.h"
 #include "settings.h"
 #include "recordings.h"
@@ -167,6 +168,9 @@ void CALLBACK on_tick(HWND, UINT, UINT_PTR, DWORD) {
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
+    if (!kd::tools::use_private_desktop()) {
+        std::fwprintf(stderr, L"no private desktop; the window may take the focus\n");
+    }
     std::wstring settings_path;
     std::wstring recordings;
     std::wstring scene;

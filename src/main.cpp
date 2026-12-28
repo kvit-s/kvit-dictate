@@ -64,6 +64,7 @@
 #include "protocol.h"
 #include "session.h"
 #include "settings.h"
+#include "target_wait.h"
 #include "theme.h"
 #include "tray_icon.h"
 #include "updater.h"
@@ -234,6 +235,9 @@ constexpr uint64_t kHintMs = 2500;
 // Long enough to be read by somebody who looked back at the document first; the next hotkey press
 // clears it sooner, and the tray keeps saying it until the next session starts.
 constexpr uint64_t kNoticeMs = 10000;
+
+// How long a hotkey press waits for a foreground window before the pill says that it is waiting.
+constexpr uint64_t kNoForegroundNoteMs = 1000;
 
 // Is this connection state one that still reaches IDLE on its own? The four states of a child
 // coming up are; the three that mean a session is already in flight are handled before this is
@@ -859,6 +863,8 @@ private:
     // first load is ~0.7 s, so it is a race now, and still handled.
     bool activation_pending_ = false;
     uint64_t activation_deadline_ms_ = 0;
+    // When a hotkey press first found no foreground window; 0 when none is waiting for one.
+    uint64_t no_foreground_since_ms_ = 0;
 
     std::mutex ipc_mutex_;
     std::mutex audio_mutex_;
@@ -875,7 +881,27 @@ private:
     // A failed paste must never replace a user's clipboard without a Copy command.
     std::string undelivered_;
     bool delivery_failed_ = false;
-    void offer_copy(std::string text);
+    std::optional<kd::TargetIdentity> undelivered_target_;
+    void offer_copy(std::string text, std::optional<kd::TargetIdentity> target);
+    // The pill with the unsent text's buttons. It stays until one is pressed or the next session.
+    void show_undelivered(const char* line);
+
+    // Text whose window was not in front when it was due. It goes in as soon as the window is
+    // back, for up to kd::kTargetAwayMs; after that the pill offers it.
+    struct Delivery {
+        std::string text;
+        kd::TargetIdentity target;
+        kd::DeliveryWait wait;
+    };
+    std::optional<Delivery> delivery_;
+    kd::TargetAbsence target_absence_;
+    void start_delivery(std::string text, const kd::TargetIdentity& target);
+    void pump_delivery();
+    void drop_delivery();  // and the pill that says it is waiting
+    void show_waiting();
+    kd::InjectStatus deliver(const std::string& text, const kd::TargetIdentity& target,
+                             const char* why);
+    [[nodiscard]] kd::InjectConfig inject_config_for(const std::string& process_name) const;
     void clear_saved_text(bool pending, bool delivered);
 
     // ── The post-submission review (overlay.h, "Post-submission actions") ───────────────────
@@ -885,17 +911,21 @@ private:
         Copy,          // put it on the clipboard and leave it there
         TypeAgain,     // SendInput, because the clipboard path is what just failed
         CopyAndPaste,  // clipboard, because SendInput is what just failed
+        SendUnsent,    // the text never went in: bring its window back and insert it
+        Close,         // leave it in the tray menu
     };
     struct Review {
         std::string text;
         kd::InjectMethod method = kd::InjectMethod::SendInput;
         kd::TargetIdentity target{};
         std::string process_name;
+        bool unsent = false;  // nothing was inserted; show_undelivered() put this up
     };
     std::optional<Review> review_;
     std::vector<ReviewAction> review_actions_;
 
-    void begin_review(const std::string& text, const kd::InjectResult& res);
+    void begin_review(const std::string& text, const kd::InjectResult& res,
+                      const kd::TargetIdentity& target);
     void end_review(const char* why);
     void apply_review_action(size_t index);
     void remember_app_policy(kd::InjectMethod worked, const char* why);
@@ -1508,7 +1538,8 @@ void App::on_lips_lost() {
     const bool dictating = wanted && target_.has_value();
     stop_lips("lip reading stopped", (L"kvit-dictate — " + widen(why)).c_str());
     // Then the pill may already say that the text was not inserted, and where to get it.
-    const bool said = dictating && notice_expires_ms_ != 0;
+    const bool said = dictating && (notice_expires_ms_ != 0 || review_.has_value() ||
+                                    delivery_.has_value());
     lips_problem_ = why;
     set_tray_state(kd::OverlayState::Error);
     // Not started again by itself: the usual cause is memory, and it would be the same again. The
@@ -1891,6 +1922,10 @@ LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp) {
                     }
                     finish_dictation("finalize grace expired");
                 }
+                if (target_.has_value()) {
+                    target_absence_.observe(kd::validate_target(*target_), clock_.now_ms());
+                }
+                pump_delivery();
                 // The held press, honoured the moment the machine itself says it can accept a
                 // `start`. begin_dictation() is re-entered from the top rather than resumed
                 // part-way, so the target is captured *now* and every refusal — password field,
@@ -1901,7 +1936,8 @@ LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp) {
                     engine().session->state() == kd::proto::ConnState::Idle) {
                     activation_pending_ = false;
                     activation_deadline_ms_ = 0;
-                    KD_LOG_INFO("model ready; starting the activation that was waiting for it");
+                    if (no_foreground_since_ms_ == 0)
+                        KD_LOG_INFO("model ready; starting the activation that was waiting for it");
                     begin_dictation(input_);
                 }
                 if (activation_pending_ && clock_.now_ms() >= activation_deadline_ms_) {
@@ -1932,7 +1968,9 @@ LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp) {
                 // reading, and a countdown would make that a race. Focus moving is the honest
                 // signal that they are done with that document, and it is also the moment
                 // "Type it again" stops being safe to offer.
-                if (review_.has_value() && !kd::validate_target(review_->target)) {
+                // Text that never went in is different: the pill has the only offer of it.
+                if (review_.has_value() && !review_->unsent &&
+                    !kd::validate_target(review_->target)) {
                     end_review("focus left the target");
                 }
                 // docs/editing.md §4.4's hint, expired on the tick that already exists.
@@ -2096,12 +2134,15 @@ LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp) {
                     if (!undelivered_.empty() && kd::set_clipboard_text(undelivered_)) {
                         undelivered_.clear();
                         if (!target_) clear_recovery("copied by the user");
+                        if (review_.has_value() && review_->unsent) end_review("copied");
                     } else {
                         show_notice("Could not copy the text. Try again from the tray menu.");
                     }
                     return 0;
                 case kMenuClearText:
                     undelivered_.clear();
+                    drop_delivery();
+                    if (review_.has_value() && review_->unsent) end_review("cleared");
                     clear_saved_text(true, true);
                     return 0;
                 case kMenuCopyLast: {
@@ -2507,6 +2548,9 @@ void App::apply(const kd::SessionMachine::Outcome& o, const kd::proto::Message* 
                     if (o.error.has_value()) {
                         overlay_->flag_violation(o.error->msg);
                     } else if (engine().session != nullptr &&
+                               engine().session->refusal() == kd::InjectStatus::TargetChanged) {
+                        overlay_->flag_violation("another window came to the front");
+                    } else if (engine().session != nullptr &&
                                engine().session->refusal() != kd::InjectStatus::Ok) {
                         overlay_->flag_violation(kd::to_string(engine().session->refusal()));
                     } else {
@@ -2734,17 +2778,21 @@ void App::perform_commit(const kd::CommitEngine::Result& r) {
 
     // Keep the final words even if the user has already moved to another window.
     // Never type into a new target or replace the user's clipboard.
+    bool target_gone = false;
     if (!kd::validate_target(*target_)) {
         if (settings_.stability_in_effect(input_).cadence == kd::Cadence::EndOfSession) {
-            edit_.append(text);
-            recovery_dirty_ = true;
+            // Nothing is typed until the end, so a program that takes the foreground for a
+            // moment costs nothing here. Only a window that stays away ends the session.
+            target_absence_.observe(false, clock_.now_ms());
+            target_gone = target_absence_.gone(clock_.now_ms());
         } else {
             if (!delivery_failed_) undelivered_.clear();
             undelivered_ += text;
+            undelivered_target_ = *target_;
+            delivery_failed_ = true;
+            if (!finalizing_) end_dictation(kd::LocalEvent::TargetChanged);
+            return;
         }
-        delivery_failed_ = true;
-        if (!finalizing_) end_dictation(kd::LocalEvent::TargetChanged);
-        return;
     }
 
     // Cadence::EndOfSession (plan.md §1.4): accumulate, do not type. The engine has already
@@ -2799,6 +2847,7 @@ void App::perform_commit(const kd::CommitEngine::Result& r) {
         // vanished from the pill the moment the speaker paused, while the buffer behind it was
         // perfectly intact and typed in full at the end. Reported exactly that way.
         render_preview({});
+        if (target_gone && !finalizing_) end_dictation(kd::LocalEvent::TargetChanged);
         return;
     }
 
@@ -2838,6 +2887,7 @@ void App::perform_commit(const kd::CommitEngine::Result& r) {
         // from pixels (plan.md §1.5).
         if (!delivery_failed_) undelivered_.clear();
         undelivered_ += text;
+        undelivered_target_ = *target_;
         delivery_failed_ = true;
         KD_LOG_ERROR("injection failed: %s", kd::to_string(res.status));
         set_tray_state(res.status == kd::InjectStatus::ElevatedUnsupported
@@ -3210,7 +3260,10 @@ void App::begin_dictation(kd::InputKind kind) {
     // The keyboard filter already tracks the shortcut so that releasing a push-to-talk key can
     // cancel a slow start. Resolve every way out of here without a dictation, including failures
     // before a target, a microphone or a camera exists.
-    if (!try_dictation(kind)) hotkey_->note_session_ended();
+    if (!try_dictation(kind)) {
+        no_foreground_since_ms_ = 0;
+        hotkey_->note_session_ended();
+    }
 }
 
 void App::hold_press(uint64_t wait_ms) {
@@ -3222,6 +3275,7 @@ void App::hold_press(uint64_t wait_ms) {
 void App::cancel_pending_activation() {
     activation_pending_ = false;
     activation_deadline_ms_ = 0;
+    no_foreground_since_ms_ = 0;
     if (hotkey_) hotkey_->note_session_ended();
 }
 
@@ -3255,6 +3309,20 @@ bool App::try_dictation(kd::InputKind kind) {
         return false;
     }
 
+    // Text still waiting for its window goes in now if the window is there. Otherwise it moves to
+    // the tray menu: it must not be typed into the middle of the session that starts here.
+    pump_delivery();
+    if (delivery_.has_value()) {
+        KD_LOG_WARN("a new session started while text was waiting for its window; it is in the "
+                    "tray menu");
+        undelivered_ = std::move(delivery_->text);
+        undelivered_target_ = delivery_->target;
+        drop_delivery();
+    }
+    if (review_.has_value() && review_->unsent) end_review("a new session");
+    // Until this press has a target of its own, the pill follows the foreground window.
+    if (overlay_ != nullptr) overlay_->set_target_window(0);
+
     // A new press is the user's next attempt, so a notice about the last one has done its job.
     // Whatever this press leads to sets the pill itself below.
     if (notice_expires_ms_ != 0) {
@@ -3271,6 +3339,7 @@ bool App::try_dictation(kd::InputKind kind) {
         }
         activation_pending_ = false;
         activation_deadline_ms_ = 0;
+        no_foreground_since_ms_ = 0;
     }
     use(kind);
     if (commit_ != nullptr) commit_->set_params(settings_.stability_in_effect(kind));
@@ -3353,11 +3422,33 @@ bool App::try_dictation(kd::InputKind kind) {
 
     auto captured = kd::capture_foreground_target();
     if (!captured) {
-        KD_LOG_WARN("no usable foreground target: %s", captured.status().message().c_str());
+        // Usually another program is taking the foreground for a moment, so the press is held and
+        // tried again on every tick. The deadline of the held press is later than this one, so
+        // that the notice below is what the user reads.
+        const uint64_t now = clock_.now_ms();
+        if (no_foreground_since_ms_ == 0) {
+            KD_LOG_WARN("no usable foreground target: %s; holding the press",
+                        captured.status().message().c_str());
+            no_foreground_since_ms_ = now;
+        }
+        if (now - no_foreground_since_ms_ < kd::kTargetAwayMs) {
+            hold_press(kd::kTargetAwayMs * 2);
+            // Not at once: the pill would flash up away from the window and then move to it.
+            if (overlay_ != nullptr && now - no_foreground_since_ms_ >= kNoForegroundNoteMs) {
+                overlay_->set_state(kd::OverlayState::ModelLoading);
+                overlay_->set_hint("Waiting for a window to type into\xE2\x80\xA6");
+                overlay_->show();
+            }
+            return true;
+        }
+        KD_LOG_WARN("there was still no foreground window; the press was dropped");
         show_notice("Click where you want to type, then start dictation again.");
         return false;
     }
+    no_foreground_since_ms_ = 0;
     target_ = captured.value();
+    target_absence_.reset();
+    if (overlay_ != nullptr) overlay_->set_target_window(target_->top_level);
     // A new target, so nothing is owed to the old one. finish_dictation() clears this on the
     // path every session ends through; this is the belt to that braces, and it matters because
     // the flag decides whether a "]" gets typed into a window that never saw a "[".
@@ -3367,11 +3458,6 @@ bool App::try_dictation(kd::InputKind kind) {
     // type into it at all. docs/supported-targets.md is where these come from: they are
     // measurements, not guesses, and this is the mechanism the matrix's tiers are declared
     // through. find_app_policy() existed, was tested, and had never been called.
-    kd::InjectConfig inject_cfg = settings_.inject;
-    // The global paste-chord default, which lives on Settings rather than InjectConfig because
-    // it is a preference and not a mechanism. Applied before the per-app policy below, so a
-    // policy can still be the more specific answer.
-    inject_cfg.paste_ctrl_shift_v = settings_.paste_ctrl_shift_v_default;
     if (const kd::AppPolicy* p =
             kd::find_app_policy(settings_.app_policies, target_->process_name)) {
         if (!p->supported) {
@@ -3387,13 +3473,12 @@ bool App::try_dictation(kd::InputKind kind) {
         }
         KD_LOG_INFO("policy for %s: method=%s%s", target_->process_name.c_str(),
                     kd::to_string(p->method), p->use_ctrl_shift_v ? " ctrl+shift+v" : "");
-        inject_cfg.method = p->method;
         // injector.cpp picks the paste chord from TargetIdentity::is_console and says in its own
         // comment that a caller applying an AppPolicy override sets it here. A terminal-style
         // paste chord in a non-terminal is exactly what this flag exists to force.
         if (p->use_ctrl_shift_v) target_->is_console = true;
     }
-    injector_->set_config(inject_cfg);
+    injector_->set_config(inject_config_for(target_->process_name));
 
     // Decided BEFORE a word is spoken. plan.md §1.7: SendInput into a higher-integrity window is
     // silently ignored and the return value does not identify UIPI as the cause, so discovering
@@ -4084,6 +4169,9 @@ void App::save_recovery() {
     if (!settings_.crash_recovery || corpus_skip_) return;
 
     if (edit_.empty()) {
+        // After a session an empty buffer can mean that its text could not be inserted. The file
+        // is then the copy that survives a crash.
+        if (!target_ && (delivery_.has_value() || !undelivered_.empty())) return;
         clear_recovery("the buffer is empty");
         return;
     }
@@ -4125,15 +4213,16 @@ void App::save_recovery() {
 
 // ─── The post-submission review ─────────────────────────────────────────────────────────────
 
-void App::begin_review(const std::string& text, const kd::InjectResult& res) {
-    if (text.empty() || !target_.has_value() || overlay_ == nullptr) return;
+void App::begin_review(const std::string& text, const kd::InjectResult& res,
+                       const kd::TargetIdentity& target) {
+    if (text.empty() || overlay_ == nullptr) return;
     if (res.status != kd::InjectStatus::Ok) return;  // a failure already says so in the tray
 
     Review r;
     r.text = text;
     r.method = res.typed_instead ? kd::InjectMethod::SendInput : injector_->config().method;
-    r.target = *target_;
-    r.process_name = target_->process_name;
+    r.target = target;
+    r.process_name = target.process_name;
     // One label for both retries, deliberately. "Type it again" and "Copy and paste" named the
     // *mechanism*, which is ours to worry about and not the user's — and they named it wrongly
     // often enough to be confusing, since which one appears depends on what already ran. The
@@ -4166,11 +4255,13 @@ void App::begin_review(const std::string& text, const kd::InjectResult& res) {
     // the mechanism in a word nobody outside this codebase uses.
     overlay_->set_hint("Text didn't arrive?");
     overlay_->set_actions(labels);
+    overlay_->show();  // a delivery that had to wait can outlive the pill
 }
 
 void App::end_review(const char* why) {
     if (!review_.has_value()) return;
     KD_LOG_DEBUG("the post-submission pill closed: %s", why);
+    if (review_->unsent && overlay_ != nullptr) overlay_->set_state(kd::OverlayState::Idle);
     review_.reset();
     review_actions_.clear();
     if (hotkey_ != nullptr) hotkey_->set_review_open(false);
@@ -4204,10 +4295,27 @@ void App::apply_review_action(size_t index) {
                 KD_LOG_INFO("the last dictation (%zu bytes) is on the clipboard", r.text.size());
             } else {
                 end_review("clipboard busy");
-                offer_copy(r.text);
+                offer_copy(r.text, r.target);
                 return;
             }
+            if (r.unsent) {
+                undelivered_.clear();
+                clear_recovery("copied by the user");
+                set_tray_state(kd::OverlayState::Idle);
+            }
             end_review("copied");
+            return;
+
+        case ReviewAction::SendUnsent:
+            end_review("sending it again");
+            // The click on the pill is what lets this process hand the foreground over.
+            SetForegroundWindow(reinterpret_cast<HWND>(r.target.top_level));
+            start_delivery(r.text, r.target);
+            show_waiting();
+            return;
+
+        case ReviewAction::Close:
+            end_review("closed by the user");
             return;
 
         case ReviewAction::TypeAgain:
@@ -4219,7 +4327,7 @@ void App::apply_review_action(size_t index) {
             if ((retype && r.text.find_first_of("\r\n\t") != std::string::npos) ||
                 !kd::validate_target(r.target)) {
                 end_review("the target moved");
-                offer_copy(r.text);
+                offer_copy(r.text, r.target);
                 return;
             }
 
@@ -4233,7 +4341,7 @@ void App::apply_review_action(size_t index) {
                 KD_LOG_ERROR("the retry with %s failed: %s", kd::to_string(other),
                              kd::to_string(res.status));
                 end_review("the retry failed");
-                offer_copy(r.text);
+                offer_copy(r.text, r.target);
                 return;
             }
 
@@ -4395,7 +4503,8 @@ void App::recover_previous_session() {
 
     // A crash must not silently replace whatever the user copied since then.
     undelivered_ = std::move(text);
-    show_notice("Recovered text. Choose Copy unsent text from the tray menu.");
+    undelivered_target_.reset();
+    show_undelivered("Text recovered from an interrupted dictation");
 }
 
 void App::clear_saved_text(bool pending, bool delivered) {
@@ -4416,6 +4525,8 @@ void App::clear_saved_text(bool pending, bool delivered) {
 }
 
 void App::flush_deferred_commits(const char* why) {
+    // Bring the recovery copy up to date first: from here the text is in memory only.
+    if (recovery_dirty_) save_recovery();
     if (edit_.empty()) return;
     // Taken first, so no path can flush the same text twice. EditBuffer::take() moves the text
     // out and leaves the buffer empty in one step, which is the same rule the previous
@@ -4433,46 +4544,184 @@ void App::flush_deferred_commits(const char* why) {
     // The target has to be revalidated here for the same reason perform_commit revalidates:
     // SendInput types into whatever is focused *now*, not into the window we were aiming at.
     // `validate_target` requires that window to still be the foreground one, so once focus has
-    // moved there is no way to put the text where it was meant to go.
-    if (!delivery_failed_ && target_.has_value() && kd::validate_target(*target_)) {
-        const kd::InjectResult res = injector_->inject(*target_, text);
-        if (res.status == kd::InjectStatus::Ok) {
-            // The elapsed time is logged, and it is the whole reason this line carries a number
-            // at all: under end-of-session a whole dictation arrives as one injection, the user
-            // watches it appear character by character, and the only way to tell our pacing from
-            // the target's own drain rate afterwards is to know how long *we* were busy. Anything
-            // the user saw after this many microseconds was the receiving application catching
-            // up, not this program still typing.
-            KD_LOG_INFO("flushed %zu deferred bytes on %s in %llu us (%llu chars/s from here)",
-                        text.size(), why, static_cast<unsigned long long>(res.elapsed_us),
-                        res.elapsed_us == 0
-                            ? 0ull
-                            : static_cast<unsigned long long>(res.bytes_injected) * 1000000ull /
-                                  res.elapsed_us);
-            // Before clear_recovery, which is about to delete the only other copy. Injection
-            // reporting Ok is not the same as the text having arrived — the clipboard path says
-            // so explicitly at its return — so this is the copy that survives that gap.
-            save_last_submission(text);
-            clear_recovery("the text reached the document");
-            // Offered here rather than in finish_dictation: this is the one place that knows both
-            // what was delivered and which mechanism delivered it, while target_ is still set.
-            begin_review(text, res);
-            if (anchor_ != nullptr) anchor_->refresh_caret(target_->focus);
+    // moved the text waits for that window to come back.
+    if (!target_.has_value()) {
+        KD_LOG_WARN("there is no target at flush time (%s)", why);
+        offer_copy(text, std::nullopt);
+        return;
+    }
+    if (kd::validate_target(*target_)) {
+        const kd::InjectStatus status = deliver(text, *target_, why);
+        if (status == kd::InjectStatus::Ok) return;
+        if (status != kd::InjectStatus::TargetChanged) {
+            offer_copy(text, *target_);
             return;
         }
-        KD_LOG_ERROR("deferred flush failed to inject: %s", kd::to_string(res.status));
-    } else {
-        KD_LOG_WARN("target is gone at flush time (%s); the document cannot receive the text",
-                    why);
     }
-
-    offer_copy(text);
+    KD_LOG_WARN("the target is not in front at flush time (%s); waiting for it", why);
+    start_delivery(text, *target_);
 }
 
-void App::offer_copy(std::string text) {
+kd::InjectConfig App::inject_config_for(const std::string& process_name) const {
+    kd::InjectConfig cfg = settings_.inject;
+    // The global paste-chord default, which lives on Settings rather than InjectConfig because
+    // it is a preference and not a mechanism. Applied before the per-app policy below, so a
+    // policy can still be the more specific answer.
+    cfg.paste_ctrl_shift_v = settings_.paste_ctrl_shift_v_default;
+    if (const kd::AppPolicy* p = kd::find_app_policy(settings_.app_policies, process_name)) {
+        cfg.method = p->method;
+    }
+    return cfg;
+}
+
+// One attempt at a whole dictation. Everything that follows a success is here, so that text that
+// had to wait for its window ends up exactly like text that did not.
+kd::InjectStatus App::deliver(const std::string& text, const kd::TargetIdentity& target,
+                              const char* why) {
+    const kd::InjectResult res = injector_->inject(target, text);
+    if (res.status == kd::InjectStatus::Ok) {
+        // The elapsed time is logged, and it is the whole reason this line carries a number
+        // at all: under end-of-session a whole dictation arrives as one injection, the user
+        // watches it appear character by character, and the only way to tell our pacing from
+        // the target's own drain rate afterwards is to know how long *we* were busy. Anything
+        // the user saw after this many microseconds was the receiving application catching
+        // up, not this program still typing.
+        KD_LOG_INFO("flushed %zu deferred bytes on %s in %llu us (%llu chars/s from here)",
+                    text.size(), why, static_cast<unsigned long long>(res.elapsed_us),
+                    res.elapsed_us == 0
+                        ? 0ull
+                        : static_cast<unsigned long long>(res.bytes_injected) * 1000000ull /
+                              res.elapsed_us);
+        // Before clear_recovery, which is about to delete the only other copy. Injection
+        // reporting Ok is not the same as the text having arrived — the clipboard path says
+        // so explicitly at its return — so this is the copy that survives that gap.
+        save_last_submission(text);
+        clear_recovery("the text reached the document");
+        // Offered here rather than in finish_dictation: this is the one place that knows both
+        // what was delivered and which mechanism delivered it, while target_ is still set.
+        begin_review(text, res, target);
+        if (anchor_ != nullptr) anchor_->refresh_caret(target.focus);
+    } else {
+        KD_LOG_ERROR("deferred flush failed to inject: %s", kd::to_string(res.status));
+    }
+    return res.status;
+}
+
+void App::start_delivery(std::string text, const kd::TargetIdentity& target) {
+    delivery_ = Delivery{std::move(text), target, kd::DeliveryWait(clock_.now_ms())};
+}
+
+// Runs on every tick, and once more when a new session is about to start.
+void App::pump_delivery() {
+    if (!delivery_.has_value() || target_.has_value()) return;
+    HWND window = reinterpret_cast<HWND>(delivery_->target.top_level);
+
+    kd::DeliveryWait::View view;
+    view.window_exists = IsWindow(window) != FALSE;
+    view.in_front = kd::validate_target(delivery_->target);
+    view.any_foreground = GetForegroundWindow() != nullptr;
+    view.minimized = IsIconic(window) != FALSE;
+
+    switch (delivery_->wait.next(view, clock_.now_ms())) {
+        case kd::DeliveryWait::Step::Wait:
+            return;
+        case kd::DeliveryWait::Step::RaiseWindow:
+            SetForegroundWindow(window);
+            return;
+        case kd::DeliveryWait::Step::GiveUp:
+            KD_LOG_WARN("the text's window %s; the pill offers the text",
+                        view.window_exists ? "did not come back in time" : "has closed");
+            break;
+        case kd::DeliveryWait::Step::Insert: {
+            // Taken out first: nothing that runs during the injection may send the text again.
+            const Delivery d = *delivery_;
+            delivery_.reset();
+            injector_->set_config(inject_config_for(d.target.process_name));
+            const kd::InjectStatus status = deliver(d.text, d.target, "its window came back");
+            injector_->set_config(settings_.inject);
+            if (status == kd::InjectStatus::Ok) {
+                if (undelivered_ == d.text) undelivered_.clear();
+                set_tray_state(kd::OverlayState::Idle);
+                if (overlay_ != nullptr) {
+                    overlay_->set_status({});
+                    overlay_->set_state(kd::OverlayState::Idle);
+                }
+                return;
+            }
+            delivery_ = d;
+            // The window left again before a word went in. Anything else will not get better.
+            if (status == kd::InjectStatus::TargetChanged && !d.wait.expired(clock_.now_ms())) return;
+            break;
+        }
+    }
+
+    const Delivery d = std::move(*delivery_);
+    delivery_.reset();
+    if (overlay_ != nullptr) overlay_->set_status({});
+    offer_copy(d.text, d.target);
+}
+
+void App::drop_delivery() {
+    if (!delivery_.has_value()) return;
+    delivery_.reset();
+    if (overlay_ == nullptr) return;
+    overlay_->set_status({});
+    overlay_->set_state(kd::OverlayState::Idle);
+    overlay_->hide();
+    publish_pill_rect();
+}
+
+void App::show_waiting() {
+    if (overlay_ == nullptr || !delivery_.has_value()) return;
+    overlay_->set_target_window(delivery_->target.top_level);
+    overlay_->clear_violation();
+    overlay_->clear_hint();
+    overlay_->set_state(kd::OverlayState::Finalizing);
+    overlay_->set_status("Another window is in front. Waiting to insert your text\xE2\x80\xA6");
+    overlay_->show();
+}
+
+void App::offer_copy(std::string text, std::optional<kd::TargetIdentity> target) {
     undelivered_ = std::move(text);
+    undelivered_target_ = std::move(target);
     if (target_) delivery_failed_ = true;
-    else show_notice("Text not inserted. Choose Copy unsent text from the tray menu.");
+    else show_undelivered("Text not inserted");
+}
+
+void App::show_undelivered(const char* line) {
+    if (quitting_ || undelivered_.empty()) return;
+    set_tray_state(kd::OverlayState::Error);
+    engine().reason = L"kvit-dictate \x2014 " + widen(line) + L". It is in this menu.";
+    update_tray();
+    KD_LOG_INFO("pill offers unsent text (%zu bytes): %s", undelivered_.size(), line);
+    if (overlay_ == nullptr) return;
+    if (review_.has_value()) end_review("unsent text took the pill");
+    hint_expires_ms_ = 0;
+    notice_expires_ms_ = 0;
+
+    Review r;
+    r.unsent = true;
+    r.text = undelivered_;
+    if (undelivered_target_) r.target = *undelivered_target_;
+    r.process_name = r.target.process_name;
+    review_actions_ = {ReviewAction::Copy};
+    std::vector<std::string> labels = {"Copy"};
+    if (IsWindow(reinterpret_cast<HWND>(r.target.top_level))) {
+        review_actions_.push_back(ReviewAction::SendUnsent);
+        labels.emplace_back("Insert now");
+    }
+    review_actions_.push_back(ReviewAction::Close);
+    labels.emplace_back("Close");
+    // The hook is not told, unlike in begin_review(): a key or a click elsewhere closes that pill,
+    // and this one has to outlast the user going back to their window.
+    overlay_->set_target_window(r.target.top_level);
+    overlay_->clear_violation();
+    review_ = std::move(r);
+    overlay_->set_state(kd::OverlayState::Error);
+    overlay_->set_hint(line);
+    overlay_->set_actions(labels);
+    overlay_->show();
+    publish_pill_rect();
 }
 
 void App::close_affix(const char* why) {
@@ -4604,10 +4853,12 @@ void App::finish_dictation(const char* why) {
     if (delivery_failed_) {
         delivery_failed_ = false;
         notice_after_session_ = false;
-        show_notice("Text not inserted. Choose Copy unsent text from the tray menu.");
+        show_undelivered("Text not inserted");
     } else if (notice_after_session_) {
         notice_after_session_ = false;
         show_notice(notice_line(false));
+    } else {
+        show_waiting();  // only while text is waiting for its window
     }
 }
 

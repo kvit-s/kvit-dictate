@@ -238,6 +238,7 @@ set(KD_CORE_HEADERS
     src/speech_habits.h
     src/edit_buffer.h
     src/listening_note.h
+    src/target_wait.h
     src/translator.h
     src/updater.h
 )
@@ -556,6 +557,7 @@ if(KD_BUILD_TESTS)
         tests/test_speech_habits.cpp
         tests/test_edit_buffer.cpp
         tests/test_listening_note.cpp
+        tests/test_target_wait.cpp
         tests/test_normalizer.cpp
         tests/test_injector.cpp
         tests/test_translator.cpp
@@ -631,6 +633,7 @@ if(KD_BUILD_TESTS)
         corpus          # src/corpus.cpp - the prune rule, which deletes the user's data
         speech_habits   # src/speech_habits.cpp - bench/speech_habits.py's measures, ported
         edit_buffer     # src/edit_buffer.cpp
+        target_wait     # src/target_wait.h — another program takes the foreground for a moment
         listening_note  # src/listening_note.cpp — "still transcribing" against "not hearing you"
         settings        # src/settings.cpp — the round trip, and docs/editing.md §12's block
         normalizer      # src/normalizer.cpp — the term guard and the request/response codecs

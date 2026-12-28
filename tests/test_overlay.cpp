@@ -705,3 +705,76 @@ KD_TEST(overlay, the_unreachable_note_says_when_it_is_trying_again) {
     KD_CHECK(line.find("trying again") != std::string::npos);
     KD_CHECK(kd::utf8::validate(line));
 }
+
+// ═══ The pill stays with its target ═════════════════════════════════════════════════════════
+//
+// Reported on 2026-12-28 as "the pill jumps from one end of the screen to the other during
+// dictation". Another program kept taking the foreground, and the pill followed the foreground
+// window. These tests run on a desktop without a foreground window, which is what Windows
+// reported during most of those jumps.
+
+KD_TEST(overlay, the_pill_stays_beside_its_target_when_nothing_is_in_front) {
+    HWND target = CreateWindowExW(WS_EX_NOACTIVATE, L"STATIC", L"target", WS_POPUP | WS_VISIBLE,
+                                  40, 40, 500, 300, nullptr, nullptr, GetModuleHandleW(nullptr),
+                                  nullptr);
+    KD_REQUIRE(target != nullptr);
+    kd::Overlay o;
+    KD_REQUIRE(o.create(reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)), {}).ok());
+    o.set_mode(kd::OverlayMode::FloatingPill);
+    kd::anchor::Anchor click;
+    click.insertion_point = {200, 100};
+    click.confidence = 0.6f;
+    click.source = kd::anchor::Source::LastClick;
+    o.set_anchor(click);
+    o.set_state(kd::OverlayState::Listening);
+    o.set_target_window(reinterpret_cast<uintptr_t>(target));
+    o.show();
+    const kd::anchor::Rect beside = o.pill_rect();
+    KD_REQUIRE(!beside.empty());
+
+    // The same picture without a target falls to the bottom of the screen: the old jump.
+    kd::Overlay lost;
+    KD_REQUIRE(lost.create(reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)), {}).ok());
+    lost.set_mode(kd::OverlayMode::FloatingPill);
+    lost.set_anchor(click);
+    lost.set_state(kd::OverlayState::Listening);
+    if (GetForegroundWindow() == nullptr) {
+        lost.show();
+        KD_CHECK(lost.pill_rect().top > beside.bottom);
+    }
+
+    // Later clicks and longer text do not move it either.
+    click.insertion_point = {400, 250};
+    o.set_anchor(click);
+    o.set_text("a few words", "");
+    o.render();
+    KD_CHECK_EQ(o.pill_rect().top, beside.top);
+    KD_CHECK_EQ(o.pill_rect().left, beside.left);
+
+    // A target that has closed is no longer followed, and the pill does not jump for it.
+    DestroyWindow(target);
+    o.set_text("a few more words", "");
+    o.render();
+    KD_CHECK_EQ(o.pill_rect().top, beside.top);
+}
+
+KD_TEST(overlay, unsent_text_has_room_for_three_buttons) {
+    kd::Overlay o;
+    KD_REQUIRE(o.create(reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)), {}).ok());
+    o.set_mode(kd::OverlayMode::FloatingPill);
+    o.set_state(kd::OverlayState::Error);
+    o.set_hint("Text not inserted");
+    o.set_actions({"Copy", "Insert now", "Close"});
+    o.show();
+    const kd::anchor::Rect r = o.pill_rect();
+    KD_REQUIRE(!r.empty());
+    KD_CHECK(!o.click_through());
+    bool seen[3] = {};
+    for (int y = 0; y < r.height(); ++y) {
+        for (int x = 0; x < r.width(); ++x) {
+            size_t i = 0;
+            if (o.hit_test_action(x, y, i) && i < 3) seen[i] = true;
+        }
+    }
+    KD_CHECK(seen[0] && seen[1] && seen[2]);
+}

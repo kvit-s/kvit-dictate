@@ -320,6 +320,11 @@ public:
     // config in anchor.h selected — the overlay never invents a position from a stale anchor.
     void set_anchor(const std::optional<anchor::Anchor>& a);
 
+    // The window the text is meant for. The pill stays beside it whatever is in the foreground,
+    // so another program taking the foreground for a moment does not move the pill. 0, or a
+    // window that has closed, goes back to following the foreground window.
+    void set_target_window(uintptr_t hwnd);
+
     // plan.md §1.4 violation handling: "the overlay flags the utterance". This is a visible,
     // persistent mark on the affected utterance — not a toast that disappears — because the
     // user needs to know which sentence in their document may be wrong.
@@ -417,9 +422,10 @@ public:
     // entirely, produces this same result with no text inserted". There is no signal that would
     // separate those, so the recovery is offered rather than triggered.
     //
-    // At most two, because there are only two useful answers — put it somewhere I can paste it,
-    // or type it again — and a third would be a menu. The caller decides which apply from the
-    // method it used and the clipboard state it got back; this only draws what it is given.
+    // At most three. After a delivery there are two useful answers: put it somewhere I can paste
+    // it, or type it again. When the text could not be inserted the pill stays until it is
+    // answered, so it also needs a way to close it. The caller decides which apply; this only
+    // draws what it is given.
     //
     // **Labels only, with nothing written above them.** There was a line of explanatory text
     // here and it earned none of the space it took: the buttons say what they do, and the pill

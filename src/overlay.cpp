@@ -788,6 +788,11 @@ struct OverlayCore {
     // on hide. See anchor_for_placement().
     std::optional<anchor::Anchor> pill_anchor;
     HWND pill_foreground = nullptr;
+    HWND target_window = nullptr;  // overlay.h set_target_window
+    [[nodiscard]] HWND placement_window() const noexcept {
+        return target_window != nullptr && IsWindow(target_window) ? target_window
+                                                                   : GetForegroundWindow();
+    }
 
     bool violation = false;
     std::string violation_reason;
@@ -1139,10 +1144,12 @@ std::optional<anchor::Anchor> OverlayCore::anchor_for_placement(OverlayMode em) 
     }
 
     // The pill takes the anchor once, when it appears, and keeps it until it hides — see the
-    // FloatingPill branch of layout_overlay for why. A new foreground window is a new target, so
-    // it starts the choice over rather than leaving the pill next to the window the user left.
-    HWND fg = GetForegroundWindow();
-    if (fg != pill_foreground) {
+    // FloatingPill branch of layout_overlay for why. A new window is a new target, so it starts
+    // the choice over rather than leaving the pill next to the window the user left. No window at
+    // all is not a new target: Windows reports that for as long as another program is taking the
+    // foreground and not using it.
+    HWND fg = placement_window();
+    if (fg != nullptr && fg != pill_foreground) {
         pill_foreground = fg;
         pill_anchor.reset();
     }
@@ -1169,9 +1176,9 @@ anchor::Rect OverlayCore::monitor_work_area_and_dpi(const std::optional<anchor::
         POINT pt{at->insertion_point.x, at->insertion_point.y};
         mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
     } else {
-        // No anchor: the target's monitor is the next best thing, and the foreground window is
-        // the target by definition — this window can never be it (WS_EX_NOACTIVATE).
-        HWND fg = GetForegroundWindow();
+        // No anchor: the target's monitor is the next best thing. Without a target it is the
+        // foreground window, which this one can never be (WS_EX_NOACTIVATE).
+        HWND fg = placement_window();
         mon = fg ? MonitorFromWindow(fg, MONITOR_DEFAULTTOPRIMARY)
                  : MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
     }
@@ -2293,6 +2300,13 @@ void Overlay::set_not_hearing(bool not_hearing) {
     impl_->dirty = true;
 }
 
+void Overlay::set_target_window(uintptr_t hwnd) {
+    HWND h = reinterpret_cast<HWND>(hwnd);
+    if (impl_->target_window == h) return;
+    impl_->target_window = h;
+    impl_->dirty = true;
+}
+
 void Overlay::set_status(std::string_view s) {
     if (impl_->status == s) return;
     impl_->status.assign(s);
@@ -2489,11 +2503,11 @@ bool Overlay::hit_test_mic_button(int32_t x, int32_t y) const {
 }
 
 void Overlay::set_actions(const std::vector<std::string>& labels) {
-    // At most two: overlay.h says why, and truncating here rather than asserting keeps a caller
-    // that grows a third from losing the two that matter.
+    // At most three: overlay.h says why, and truncating here rather than asserting keeps a caller
+    // that grows a fourth from losing the ones that matter.
     std::vector<std::string> kept(labels.begin(),
                                   labels.begin() + static_cast<ptrdiff_t>(std::min<size_t>(
-                                                       labels.size(), 2)));
+                                                       labels.size(), 3)));
     if (impl_->actions == kept) {
         return;
     }

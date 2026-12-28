@@ -21,6 +21,7 @@
 #include <string_view>
 #include <vector>
 
+#include "../tools/private_desktop.h"
 #include "kd_test.h"
 
 namespace {
@@ -219,4 +220,10 @@ int run_all(int argc, char** argv) {
 
 }  // namespace kd::test
 
-int main(int argc, char** argv) { return kd::test::run_all(argc, argv); }
+int main(int argc, char** argv) {
+    // Some suites open real windows, which must not take the focus from the person at the PC.
+    if (!kd::tools::use_private_desktop()) {
+        std::fprintf(stderr, "kd_tests: no private desktop; test windows may take the focus\n");
+    }
+    return kd::test::run_all(argc, argv);
+}

@@ -116,7 +116,7 @@ leaves the following options off. Existing settings files may have them on.
 
 | Advanced settings | Files and removal |
 |---|---|
-| Save pending text | `recover.txt` holds the pending preview in plain text. After an interruption, choose **Copy unsent text** from the tray menu. The next session can replace the file. |
+| Save pending text | `recover.txt` holds the pending preview in plain text. After an interruption, choose **Copy** on the preview or **Copy unsent text** from the tray menu. The next session can replace the file. |
 | Keep the last dictation | `last-dictation.txt` holds one submission in plain text for copying from the tray. |
 | Save voice dictations | `corpus` contains session folders. The app removes older recognized recordings when starting a session over the default 8 GiB limit. Extra files can prevent cleanup. |
 | Webcam | If selected, the app saves the full camera view alongside audio. Video stays local. See [webcam recordings](docs/webcam-dictation.md). |
@@ -144,7 +144,7 @@ clips. Use **Open the recordings folder** while recording is enabled to find the
 | The microphone level stays flat | Check mute, select a different input and choose **Check microphone** again. The meter detects sound, including background noise. |
 | The microphone won't open | Select a connected microphone. Choose **Windows permissions** and check access for desktop apps. |
 | The preview is missing on a remote desktop | In Advanced settings, clear **Hide the preview from screen sharing and screenshots**. |
-| The text didn't arrive | Check the target before retrying to avoid duplicates. Choose **Copy** on the preview or **Copy unsent text** if offered in the tray. For a failed insertion the app keeps the latest unsent text in memory until copied, cleared, replaced or closed. |
+| The text didn't arrive | Check the target before retrying to avoid duplicates. If another window comes to the front, the app waits 5 seconds for yours to return. After that, choose **Copy** or **Insert now** on the preview, or **Copy unsent text** in the tray menu. For a failed insertion the app keeps the latest unsent text in memory until copied, cleared, replaced or closed. |
 | A service doesn't answer | Check the URL and service status. The app retries and stays on the selected service. See [setup](docs/setup.md). |
 
 ## Updates and removal

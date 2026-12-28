@@ -336,6 +336,12 @@ So the only things that end a composing session are the things that *mean* it: E
 Esc, a click outside the pill, focus moving to another window, and the session-silence timer. That
 list is long enough. No stray key needs to be on it.
 
+Focus counts as moved only after five seconds without a break (`kTargetAwayMs` in
+`src/target_wait.h`). Other programs take the foreground for up to about three seconds without the
+user doing anything, and Windows then gives it back. The pill stays where it is during that time.
+Text that is finished while the window is away goes in when the window returns within the same five
+seconds; after that the pill offers **Copy**, **Insert now** and **Close**.
+
 The cost is that Ctrl+S silently does nothing, which is its own small confusion — so it is not
 silent. The pill shows a single line naming the key and saying what to do about it:
 
