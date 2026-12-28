@@ -32,13 +32,8 @@
 //
 // ─── Privacy: off unless asked, and it stays that way ───────────────────────────────────────
 //
-// plan.md §1.9 prohibits persisting transcripts or audio by default. This is exactly what that
-// rule is about — durable, accumulating, audio included — so unlike `privacy.crash_recovery`
-// (settings.h, which holds only undelivered text and deletes it on delivery) this one defaults
-// **off** and is not turned on by anything but the user saying so.
-//
-// Three properties keep an enabled corpus honest rather than merely allowed:
-//
+// Audio, transcripts and text recovery are all opt-in.
+// When recording is enabled,
 //   * it is bounded, by bytes and by age, and prunes oldest-first on every session;
 //   * it is visible — the tray says so for as long as it is recording;
 //   * it is skippable per session, because in a fortnight of collection somebody will dictate a
@@ -130,6 +125,8 @@ public:
 
     // Finish: a last `end` event, correct sizes, files closed. Idempotent.
     void close(std::string_view reason, const json::Value& tail);
+    // Stop all writers before removing just the files created by the current recording.
+    [[nodiscard]] bool discard();
 
 private:
     struct Impl;

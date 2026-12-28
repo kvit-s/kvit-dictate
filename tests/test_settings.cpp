@@ -930,28 +930,24 @@ KD_TEST(settings, a_websocket_url_in_local_mode_is_dropped_rather_than_refused) 
     KD_CHECK(back->server.url.empty());
 }
 
-// settings.h `privacy.crash_recovery`. Defaults ON, which is the one privacy default in this
-// program that points away from "off", so it is asserted rather than left to be noticed when a
-// refactor flips it: with it off, an interrupted session's words are unrecoverable — not merely
-// inconvenient, because the overlay is excluded from screen capture and nothing outside the
-// process can see the buffer.
-KD_TEST(settings, crash_recovery_defaults_on_and_survives_a_file_that_predates_it) {
+KD_TEST(settings, saving_text_requires_a_saved_choice) {
     const kd::Settings fresh;
-    KD_CHECK(fresh.crash_recovery);
-
-    // A settings file written before the field existed. It must come back on, not off: a user
-    // who upgrades has not opted out of anything.
-    const char* older = R"({"schema":1,"privacy":{"log_level":"info"}})";
-    const kd::Result<kd::Settings> loaded = kd::parse_settings(older);
-    KD_REQUIRE(static_cast<bool>(loaded));
-    KD_CHECK(loaded->crash_recovery);
+    KD_CHECK(!fresh.crash_recovery);
+    KD_CHECK(!fresh.keep_last_submission);
+    const auto older = kd::parse_settings(R"({"schema":1,"privacy":{"log_level":"info"}})");
+    KD_REQUIRE(older.is_ok());
+    KD_CHECK(!older->crash_recovery);
+    KD_CHECK(!older->keep_last_submission);
+    const auto saved = kd::parse_settings(R"({"privacy":{"keep_last_submission":true}})");
+    KD_REQUIRE(saved.is_ok());
+    KD_CHECK(!saved->crash_recovery);
+    KD_CHECK(saved->keep_last_submission);
+    const auto pending = kd::parse_settings(R"({"privacy":{"crash_recovery":true}})");
+    KD_REQUIRE(pending.is_ok());
+    KD_CHECK(pending->crash_recovery);
+    KD_CHECK(!pending->keep_last_submission);
 }
 
-// settings.h `privacy.keep_last_submission`, and plan.md §1.9's second named exception. It keeps
-// a *delivered* dictation, which is a persisted transcript, so the default is asserted here for
-// the same reason the one above is: it points away from §1.9's "off", and the argument for it —
-// that the clipboard path reports Ok when nothing arrived, so the failure it covers is silent —
-// lives in a comment that a refactor is free to delete. This test is not.
 // The global paste chord reaches the injector. It was persisted, shown in the dialog and read
 // by nothing for as long as it existed, so what is asserted here is the wiring rather than the
 // value: a checkbox nobody consults is worse than no checkbox, because it looks like a control.
@@ -967,17 +963,14 @@ KD_TEST(settings, the_global_paste_chord_default_reaches_the_inject_config) {
     KD_CHECK(out.paste_ctrl_shift_v_default);
 }
 
-KD_TEST(settings, keeping_the_last_dictation_defaults_on_and_survives_an_older_file) {
-    const kd::Settings fresh;
-    KD_CHECK(fresh.keep_last_submission);
-
-    const char* older = R"({"schema":1,"privacy":{"log_level":"info","crash_recovery":false}})";
-    const kd::Result<kd::Settings> loaded = kd::parse_settings(older);
-    KD_REQUIRE(static_cast<bool>(loaded));
-    KD_CHECK(loaded->keep_last_submission);
-    // Independent of its neighbour: switching one off must not switch the other off, which is
-    // exactly the mistake a shared "privacy is off" flag would make.
-    KD_CHECK(!loaded->crash_recovery);
+KD_TEST(settings, choosing_this_pc_disables_remote_text_cleanup) {
+    const auto loaded = kd::parse_settings(R"({
+        "server":{"mode":"this-pc"},
+        "cadence":{"mode":"end-of-session"},
+        "normalizer":{"enabled":true,"url":"https://example.org/v1/text/normalize"}
+    })");
+    KD_REQUIRE(loaded.is_ok());
+    KD_CHECK(!loaded->normalizer.enabled);
 }
 
 // ─── server.mode = this-pc ──────────────────────────────────────────────────────────────────
@@ -1302,4 +1295,11 @@ KD_TEST(settings, live_preview_is_always_on_for_this_pc_and_the_service_choice_i
     KD_CHECK(!s.server.live_preview_in_effect());
     s.server.live_preview = true;
     KD_CHECK(s.server.live_preview_in_effect());
+}
+
+KD_TEST(settings, a_remote_api_key_requires_https) {
+    KD_CHECK(!kd::validate_api_key("demo", "http://example.org").empty());
+    KD_CHECK(kd::validate_api_key("demo", "https://example.org").empty());
+    KD_CHECK(kd::validate_api_key("demo", "http://127.0.0.1:12001").empty());
+    KD_CHECK(kd::validate_api_key("", "http://example.org").empty());
 }

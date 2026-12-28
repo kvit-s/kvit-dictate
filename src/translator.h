@@ -77,6 +77,8 @@ struct TranslatorSpec {
     // only the bare switch `--api-key-stdin`, and `launch` writes the key itself into the child's
     // stdin pipe and closes it.
     std::string api_key;
+    // Settings Test sends a request without audio even for a service without a key.
+    bool probe_service = false;
 
     // Live preview: `partial`s with a computed `stable_bytes`, against a model that
     // structurally violates monotonicity. On by default, and labelled in the dialog — see

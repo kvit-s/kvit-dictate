@@ -51,6 +51,7 @@
 #include "recordings.h"
 #include "hotkey.h"
 #include "normalizer.h"
+#include "model_download.h"
 #include "injector.h"
 #include "ipc_client.h"
 #include "listening_note.h"
@@ -69,6 +70,33 @@
 #include "util/utf8.h"
 
 namespace {
+
+// Match the per-user Run entry written by the installer. A ZIP copy may share
+// settings with an installation, so only uncheck the entry for this executable.
+constexpr wchar_t kRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+constexpr wchar_t kRunName[] = L"kvit-dictate";
+
+std::wstring startup_command() {
+    return L"\"" + (kd::executable_directory() / L"kvit-dictate.exe").wstring() + L"\"";
+}
+
+bool starts_with_windows() {
+    wchar_t value[1024]{};
+    DWORD bytes = sizeof(value);
+    return RegGetValueW(HKEY_CURRENT_USER, kRunKey, kRunName, RRF_RT_REG_SZ, nullptr,
+                        value, &bytes) == ERROR_SUCCESS &&
+           _wcsicmp(value, startup_command().c_str()) == 0;
+}
+
+bool change_startup(bool enable) {
+    if (!enable) {
+        if (!starts_with_windows()) return true;
+        return RegDeleteKeyValueW(HKEY_CURRENT_USER, kRunKey, kRunName) == ERROR_SUCCESS;
+    }
+    const auto command = startup_command();
+    return RegSetKeyValueW(HKEY_CURRENT_USER, kRunKey, kRunName, REG_SZ, command.c_str(),
+                           static_cast<DWORD>((command.size() + 1) * sizeof(wchar_t))) == ERROR_SUCCESS;
+}
 
 // ─── Window messages ────────────────────────────────────────────────────────────────────────
 //
@@ -238,6 +266,8 @@ constexpr UINT kMenuHistory = 107;
 // offered where the history is. 108 is kMenuCheckUpdates.
 constexpr UINT kMenuSpeechHabits = 109;
 constexpr UINT kMenuRecordings = 110;
+constexpr UINT kMenuCopyPending = 111;
+constexpr UINT kMenuClearText = 112;
 // "Check for updates…", or "Install kvit-dictate X…" once a check found X. The settings dialog's
 // button posts the same id, which is why it lives in settings.h.
 constexpr UINT kMenuCheckUpdates = kd::kCommandCheckForUpdates;
@@ -423,6 +453,8 @@ private:
     void apply_overlay_mode();
 
     void begin_dictation();
+    void try_begin_dictation();
+    void cancel_pending_activation();
     void end_dictation(kd::LocalEvent why);
     void finish_dictation(const char* why);
     // Holds the display awake for as long as a session is running. See the definition for why a
@@ -473,11 +505,7 @@ private:
 
     // ── Surviving anything that is not the user ending the session ──────────────────────────
     //
-    // settings.h `privacy.crash_recovery` carries the argument for why these exist and why they
-    // default to on. In short: under `Cadence::EndOfSession` the undelivered text lives only in
-    // `EditBuffer`, the clipboard fallback sits on the graceful path, and the overlay is
-    // excluded from screen capture — so nothing outside this process can see the buffer, and any
-    // end that is not `finish_dictation` destroys it.
+    // The user can opt into one plain-text file for each kind of recovery.
     [[nodiscard]] static std::filesystem::path recovery_path();
 
     // The last *delivered* submission, kept past delivery so it can be recovered when injection
@@ -515,11 +543,10 @@ private:
 #endif
     bool connect_server();
     bool start_engine();
-    // True when *something* could serve this build: a configured URL, or — in a development
-    // build that still has the pipe binding and a models.json — a local sidecar. False is the
-    // no-server state of docs/protocol.md §10.6, and in a shipped build it is exactly
-    // "the user has not typed an address yet".
     [[nodiscard]] bool has_local_sidecar_option() const {
+        if (settings_.server.mode == kd::ServerMode::ThisPc)
+            return kd::verify_model_dir(kd::nemotron_en_catalog_model(),
+                                        kd::default_nemotron_model_dir(), false).ok();
         if (settings_.server.configured()) return true;
 #ifdef KD_ENABLE_SIDECAR_SPAWN
         return !manifest_.models.empty();
@@ -539,9 +566,7 @@ private:
     void on_sidecar_lost();
 
     void show_settings();
-    // Balloon + open Settings, at most once per run of the app. release-plan.md §2.3: the
-    // failure must never be silent — but a notification on every hotkey press would be its own
-    // kind of broken.
+    // Show the notification once. Subsequent hotkeys still reopen Settings.
     void show_no_server_notice();
 
     // ── When dictation could not happen (docs/speech-service-down.md) ───────────────────────
@@ -726,6 +751,7 @@ private:
     kd::proto::ErrorCode last_transport_code_ = kd::proto::ErrorCode::internal_error;
     bool sidecar_respawn_ = false;  // this spawn is §10.3's recovery, not the first launch
     bool settings_open_ = false;
+    bool checking_microphone_ = false;
     bool finalizing_ = false;       // `stop` is out; the target is held until `stopped`
     uint64_t finalize_deadline_ms_ = 0;
 
@@ -749,14 +775,15 @@ private:
     // text arrives as one flush and this stays empty; under Immediate it is the only way to get
     // back a session rather than its last word.
     std::string session_delivered_;
+    // A failed paste must never replace a user's clipboard without a Copy command.
+    std::string undelivered_;
+    bool delivery_failed_ = false;
+    void offer_copy(std::string text);
+    void clear_saved_text(bool pending, bool delivered);
 
     // ── The post-submission review (overlay.h, "Post-submission actions") ───────────────────
     //
-    // What the last session put into the document, kept alive past the session so the pill can
-    // offer to recover it. The clipboard flag is the interesting one: after the clipboard method
-    // runs, our text is normally *gone* from the clipboard — inject_via_clipboard restores the
-    // previous contents once the paste has settled — so "it is already pasteable" is true only
-    // when ClipboardGuardState says the restore was skipped.
+    // Keep the text in memory while Copy and retry are available.
     enum class ReviewAction : uint8_t {
         Copy,          // put it on the clipboard and leave it there
         TypeAgain,     // SendInput, because the clipboard path is what just failed
@@ -765,7 +792,6 @@ private:
     struct Review {
         std::string text;
         kd::InjectMethod method = kd::InjectMethod::SendInput;
-        bool text_on_clipboard = false;
         kd::TargetIdentity target{};
         std::string process_name;
     };
@@ -879,30 +905,8 @@ void App::on_audio(const kd::audio::AudioChunk& chunk) {
 // to reach full height on the first syllable and fall smoothly enough that ordinary speech keeps
 // it alive between words rather than strobing at the syllable rate.
 void App::note_input_level(const kd::audio::AudioChunk& chunk) {
-    if (chunk.samples == nullptr || chunk.count == 0) return;
-
-    int32_t peak = 0;
-    for (size_t i = 0; i < chunk.count; ++i) {
-        const int32_t v = chunk.samples[i] < 0 ? -static_cast<int32_t>(chunk.samples[i])
-                                               : static_cast<int32_t>(chunk.samples[i]);
-        if (v > peak) peak = v;
-    }
-
-    // Decibels, not amplitude. A voice at a comfortable dictating distance peaks around -30 dBFS
-    // and a shout around -6, and on a linear scale that whole range lives in the bottom eighth of
-    // the bar — which is a meter that only moves when you are too loud. kFloorDb is where the bar
-    // reaches zero; a room's noise floor sits below it.
-    constexpr float kFloorDb = -52.0f;
-    const float amp = static_cast<float>(peak) / 32768.0f;
-    const float db = amp > 1e-6f ? 20.0f * std::log10(amp) : kFloorDb;
-    const float target = std::clamp((db - kFloorDb) / -kFloorDb, 0.0f, 1.0f);
-
-    // The atomic is the whole synchronisation: the capture thread writes, the UI thread reads on
-    // the tick it already runs, and neither waits for the other. Smoothed here rather than there
-    // so the decay is in units of audio rather than of however often the UI happens to paint.
     const float previous = input_level_.load(std::memory_order_relaxed);
-    const float smoothed = target > previous ? target : previous + (target - previous) * 0.25f;
-    input_level_.store(smoothed, std::memory_order_relaxed);
+    input_level_.store(kd::audio::input_level(chunk, previous), std::memory_order_relaxed);
 }
 
 void App::on_discontinuity(uint32_t gap_ms, const char* reason) {
@@ -957,6 +961,7 @@ bool App::startup() {
         KD_LOG_WARN("settings: %s — using defaults", loaded.status().message().c_str());
     }
     settings_.normalise();
+    settings_.start_with_windows = starts_with_windows();
     if (const kd::Status st = settings_.validate(); !st.ok()) {
         MessageBoxW(nullptr, widen(st.message()).c_str(), L"kvit-dictate — settings",
                     MB_OK | MB_ICONERROR);
@@ -1151,16 +1156,15 @@ bool App::startup() {
 // neither the capability nor the file (release-plan.md §1.2, §2.2), so a shipped build with no
 // URL lands in the no-server state, which is exactly where a fresh install belongs.
 bool App::start_engine() {
-    if (settings_.server.configured()) return connect_server();
+    if (settings_.server.configured() && has_local_sidecar_option()) return connect_server();
 #ifdef KD_ENABLE_SIDECAR_SPAWN
     if (!manifest_.models.empty()) return spawn_sidecar();
 #endif
 
     no_server_ = true;
-    tray_reason_ = L"kvit-dictate — no server configured. Open Settings and give it an address.";
+    tray_reason_ = L"Open Settings to download the English model or choose a speech service.";
     set_tray_state(kd::OverlayState::Error);
-    KD_LOG_INFO("no server is configured and there is no models.json; dictation is off until "
-                "a server URL is set (docs/protocol.md §10.6)");
+    KD_LOG_INFO("speech setup is incomplete");
     return false;
 }
 
@@ -1191,13 +1195,8 @@ kd::Result<std::wstring> App::resolve_server_url() {
     // where every preview sends the audio again (ServerSettings::live_preview_in_effect).
     spec.live_preview = settings_.server.live_preview_in_effect();
     spec.endpoint_silence_ms = settings_.session.endpoint_silence_ms;
-    // Revision capture rides with the corpus: it is the same collection, and the same consent.
-    // Its own subdirectory, so a `revisions/` full of one-utterance clips never gets mistaken
-    // for a session and walked by the pruner as if it were one.
-    if (settings_.corpus.enabled && !settings_.corpus.dir.empty()) {
-        spec.revision_dir = settings_.corpus.dir / "revisions";
-    }
-
+    // Only the desktop app knows when a user skips a recording. Do not ask the
+    // speech process to save independent clips outside this session's directory.
     const kd::Result<std::string> url = translator_.start(spec);
     if (!url) return url.status();
     // A translator that dies on its own is the same event as a lost engine: committed text
@@ -1520,8 +1519,7 @@ LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp) {
                 if (activation_pending_ && clock_.now_ms() >= activation_deadline_ms_) {
                     // Held long enough. Said out loud with the state it is stuck in, because "I
                     // pressed the hotkey and nothing happened" has to be answerable from the log.
-                    activation_pending_ = false;
-                    activation_deadline_ms_ = 0;
+                    cancel_pending_activation();
                     KD_LOG_WARN("the model did not become ready within %llu ms of the hotkey "
                                 "press (connection is %s); the activation was dropped",
                                 static_cast<unsigned long long>(kActivationWaitMs),
@@ -1639,6 +1637,12 @@ LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp) {
 
         case WM_COMMAND:
             switch (LOWORD(wp)) {
+                case kd::kCommandMicrophoneCheck:
+                    if (!settings_open_ || (lp && (target_ || activation_pending_ || quitting_)))
+                        return FALSE;
+                    checking_microphone_ = lp != 0;
+                    update_tray();
+                    return TRUE;
                 case kMenuToggle:
                     if (session_ != nullptr) {
                         if (target_.has_value()) {
@@ -1652,21 +1656,17 @@ LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp) {
                     corpus_skip_ = !corpus_skip_;
                     // Takes effect now, not at the next session: the reason someone reaches for
                     // this is that the thing they did not want recorded is being said.
-                    if (corpus_skip_ && corpus_.active()) {
-                        const std::filesystem::path dir = corpus_.session_dir();
-                        corpus_.discard_video();
-                        corpus_.close("skipped by the user", kd::json::Value::object());
-                        std::error_code ec;
-                        std::filesystem::remove_all(dir, ec);
-                        if (ec) {
-                            KD_LOG_WARN("could not remove skipped recording (%d)", ec.value());
-                            MessageBoxW(hwnd_, L"Some files from this dictation could not be deleted. "
-                                        L"Check the corpus folder from the tray menu.",
-                                        L"kvit-dictate", MB_OK | MB_ICONWARNING);
-                        } else {
-                            KD_LOG_INFO("corpus: this session was skipped and removed");
+                    if (corpus_skip_) {
+                        if (target_) {
+                            recovery_dirty_ = false;
+                            clear_saved_text(true, false);
                         }
-                    } else if (!corpus_skip_ && target_.has_value() && !corpus_.active()) {
+                        if (!corpus_.discard()) {
+                            MessageBoxW(hwnd_, L"Windows could not delete all files for this recording. "
+                                        L"Choose Open the recordings folder in the tray menu.",
+                                        L"Kvit Dictate", MB_OK | MB_ICONWARNING);
+                        }
+                    } else if (target_.has_value() && !corpus_.active()) {
                         corpus_open();
                     }
                     return 0;
@@ -1688,6 +1688,18 @@ LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp) {
                 case kMenuSpeechHabits:
                     open_corpus_page(corpus_root(settings_), &kd::write_speech_habits_page,
                                      "speech habits page");
+                    return 0;
+                case kMenuCopyPending:
+                    if (!undelivered_.empty() && kd::set_clipboard_text(undelivered_)) {
+                        undelivered_.clear();
+                        if (!target_) clear_recovery("copied by the user");
+                    } else {
+                        show_notice("Could not copy the text. Try again from the tray menu.");
+                    }
+                    return 0;
+                case kMenuClearText:
+                    undelivered_.clear();
+                    clear_saved_text(true, true);
                     return 0;
                 case kMenuCopyLast: {
                     std::string text;
@@ -2278,15 +2290,6 @@ void App::perform_commit(const kd::CommitEngine::Result& r) {
     if (!r.op.has_value() || r.op->text.empty()) return;
     if (!target_.has_value()) return;
 
-    // Revalidate immediately before injecting, never once at session start. Focus can move
-    // between the hypothesis arriving and this line executing, and injecting into whatever the
-    // user has since focused is the failure this check exists to prevent (plan.md §1.7).
-    if (!kd::validate_target(*target_)) {
-        KD_LOG_WARN("target changed before injection; ending the session with nothing injected");
-        end_dictation(kd::LocalEvent::TargetChanged);
-        return;
-    }
-
     // plan.md §1.6: "resuming starts a new utterance appended after a space". The engine decides
     // when — it holds back each utterance's trailing whitespace precisely so this space is added
     // exactly once, by the side that knows an utterance boundary happened — and this is the only
@@ -2295,6 +2298,21 @@ void App::perform_commit(const kd::CommitEngine::Result& r) {
     std::string text;
     if (r.op->leading_space) text.push_back(' ');
     text += r.op->text;
+
+    // Keep the final words even if the user has already moved to another window.
+    // Never type into a new target or replace the user's clipboard.
+    if (!kd::validate_target(*target_)) {
+        if (settings_.stability.cadence == kd::Cadence::EndOfSession) {
+            edit_.append(text);
+            recovery_dirty_ = true;
+        } else {
+            if (!delivery_failed_) undelivered_.clear();
+            undelivered_ += text;
+        }
+        delivery_failed_ = true;
+        if (!finalizing_) end_dictation(kd::LocalEvent::TargetChanged);
+        return;
+    }
 
     // Cadence::EndOfSession (plan.md §1.4): accumulate, do not type. The engine has already
     // decided this text is eligible and the invariant is untouched — deferring can only commit
@@ -2384,6 +2402,9 @@ void App::perform_commit(const kd::CommitEngine::Result& r) {
     if (res.status != kd::InjectStatus::Ok) {
         // Injection success is decided here, by the mechanism that performed it — never inferred
         // from pixels (plan.md §1.5).
+        if (!delivery_failed_) undelivered_.clear();
+        undelivered_ += text;
+        delivery_failed_ = true;
         KD_LOG_ERROR("injection failed: %s", kd::to_string(res.status));
         set_tray_state(res.status == kd::InjectStatus::ElevatedUnsupported
                            ? kd::OverlayState::Unsupported
@@ -2752,12 +2773,28 @@ void App::show_foreign_key_hint(uint32_t vk, uint32_t mods) {
 // ─── Session lifecycle ──────────────────────────────────────────────────────────────────────
 
 void App::begin_dictation() {
-    if (session_ == nullptr) return;
+    // The keyboard filter already tracks the shortcut so that releasing a
+    // push-to-talk key can cancel a slow start. Resolve every early return
+    // here, including failures before a target or microphone exists.
+    try_begin_dictation();
+    if (!activation_pending_ && (!target_ || finalizing_) && hotkey_) {
+        hotkey_->note_session_ended();
+    }
+}
+
+void App::cancel_pending_activation() {
+    activation_pending_ = false;
+    activation_deadline_ms_ = 0;
+    if (hotkey_) hotkey_->note_session_ended();
+}
+
+void App::try_begin_dictation() {
+    if (session_ == nullptr || checking_microphone_) return;
 
     // Defensive. A buffer that survived into a new session belongs to the *previous* session's
     // target and must never be typed into this one's window. `finish_dictation` is the one path a
     // session ends through and it flushes, so this should never fire — but if it ever does, the
-    // text is rescued (document if that target still has focus, clipboard otherwise) rather than
+    // text is rescued (document if that target still has focus, tray copy otherwise) rather than
     // silently carried into a stranger's window. Runs before target_ is replaced, deliberately.
     flush_deferred_commits("a new session started while text was still buffered");
 
@@ -2776,12 +2813,9 @@ void App::begin_dictation() {
         if (overlay_ != nullptr) overlay_->clear_hint();
     }
 
-    // A second press while one is already waiting means "never mind" — the same toggle the hotkey
-    // has everywhere else. The filter never learned a session started, so this press arrives as
-    // another Activate rather than as a Finalize, and without this it would silently re-arm.
+    // The tray can also cancel a queued start.
     if (activation_pending_) {
-        activation_pending_ = false;
-        activation_deadline_ms_ = 0;
+        cancel_pending_activation();
         KD_LOG_INFO("queued activation cancelled by a second press");
         set_tray_state(kd::OverlayState::Idle);
         if (overlay_ != nullptr) {
@@ -2795,10 +2829,10 @@ void App::begin_dictation() {
     // tray, no pill, never silent. This is the first of them, and it comes before every other
     // check because it is the one a fresh install hits.
     if (no_server_ || !has_local_sidecar_option()) {
-        KD_LOG_WARN("hotkey pressed with no server configured; the microphone was not opened");
+        KD_LOG_WARN("speech setup incomplete; the microphone was not opened");
         no_server_ = true;
         tray_reason_ =
-            L"kvit-dictate — no server configured. Open Settings and give it an address.";
+            L"Open Settings to download the English model or choose a speech service.";
         set_tray_state(kd::OverlayState::Error);
         update_tray();
         // Not the pill: it would claim a session that does not exist. The tray says it instead,
@@ -2861,7 +2895,7 @@ void App::begin_dictation() {
     auto captured = kd::capture_foreground_target();
     if (!captured) {
         KD_LOG_WARN("no usable foreground target: %s", captured.status().message().c_str());
-        set_tray_state(kd::OverlayState::Unsupported);
+        show_notice("Click where you want to type, then start dictation again.");
         return;
     }
     target_ = captured.value();
@@ -2922,16 +2956,20 @@ void App::begin_dictation() {
     cfg.device_id = settings_.audio_device_id;
     if (const kd::Status st = capture_->start(cfg, this); !st.ok()) {
         KD_LOG_ERROR("microphone unavailable: %s", st.message().c_str());
-        set_tray_state(kd::OverlayState::Error);
         target_.reset();
+        std::string mic = cfg.device_id.empty() ? "the default microphone" : "the selected microphone";
+        if (const auto devices = kd::audio::enumerate_capture_devices(); devices) {
+            for (const auto& device : *devices) {
+                if (cfg.device_id.empty() ? device.is_default : device.id == cfg.device_id) {
+                    mic = device.friendly_name;
+                    break;
+                }
+            }
+        }
+        show_notice("Cannot open " + mic + ". Check the microphone and Windows permissions in Settings.");
         return;
     }
     audio_running_ = true;
-
-    // The filter has to know a session is running before the first key-up of the chord that
-    // started it arrives — plan.md §1.8's "ignore key-up events for keys already down at
-    // activation", and the switch that turns typing into stop-on-input for the duration.
-    hotkey_->note_session_started();
 
     // The verdict was being computed and dropped — `apply()` returns void, so a `Refused` press
     // fell straight through to "Listening" and "dictation started" with no `start` on the wire.
@@ -2940,12 +2978,12 @@ void App::begin_dictation() {
     // side decides, the other never asks.
     const kd::SessionMachine::Outcome o = session_->on_local(kd::LocalEvent::FinalisePressed);
     apply(o);
-    if (o.verdict == kd::Verdict::Refused) {
+    if (o.verdict != kd::Verdict::Sent || session_->state() != kd::proto::ConnState::Running ||
+        !target_) {
         KD_LOG_WARN("the session machine refused the activation (%s); closing the microphone",
                     kd::to_string(session_->refusal()));
         capture_->stop();
         audio_running_ = false;
-        hotkey_->note_session_ended();
         target_.reset();
         // The tray and the overlay were already set by SurfaceWarning in apply(); leaving them is
         // the point — the refusal is what the user needs to see.
@@ -3014,6 +3052,8 @@ void App::begin_dictation() {
         overlay_->set_state(kd::OverlayState::Listening);
         overlay_->show();
     }
+    // Only an accepted session with a ready preview may take editing keys.
+    hotkey_->note_session_started();
     // After the target is settled and the session id exists, so the header describes the session
     // that is actually about to run rather than the one that was requested.
     corpus_open();
@@ -3038,7 +3078,7 @@ void App::begin_dictation() {
 // user is talking instead of typing, so to the power manager a long utterance is indistinguishable
 // from a machine nobody is sitting at. The display blanks mid-sentence, and waking it moves the
 // foreground — which plan.md §1.7 reads, correctly, as the target changing, so the next commit
-// ends the session and the text goes to the clipboard. The session was lost to the *screen
+// ends the session and offers a copy in the tray. The session was lost to the *screen
 // blanking*, not to anything the user did, and the log said `target_changed` with no hint that
 // the power manager was involved.
 //
@@ -3070,8 +3110,7 @@ void App::end_dictation(kd::LocalEvent why) {
     // checks for exist yet: no target was captured and no microphone was opened. Without this the
     // flag would survive Esc and the session would start on its own once the model loaded.
     if (activation_pending_) {
-        activation_pending_ = false;
-        activation_deadline_ms_ = 0;
+        cancel_pending_activation();
         KD_LOG_INFO("queued activation cancelled: %s", kd::to_string(why));
         set_tray_state(kd::OverlayState::Idle);
         if (overlay_ != nullptr) {
@@ -3090,13 +3129,15 @@ void App::end_dictation(kd::LocalEvent why) {
     // finalises, so the undecoded tail is dropped too). Under Cadence::EndOfSession that has to
     // discard the accumulated buffer as well, or Esc would type in everything the user just asked
     // to abandon — the exact opposite of what they pressed.
-    if (why == kd::LocalEvent::EscPressed && !edit_.empty()) {
+    if (why == kd::LocalEvent::EscPressed) {
         KD_LOG_INFO("discarding %zu deferred bytes: Esc cancels the session", edit_.size());
         edit_.clear();
         cancel_normalize();
         // The user asked for this text to go away. Leaving a copy on disk would be the one thing
         // they explicitly said not to do.
-        clear_recovery("Esc discarded the session");
+        // The user may have cancelled just after deleting the last word.
+        if (settings_.crash_recovery && !corpus_skip_) clear_saved_text(true, false);
+        recovery_dirty_ = false;
     }
 
     apply(session_->on_local(why));
@@ -3559,7 +3600,8 @@ std::filesystem::path App::recovery_path() {
 
 void App::save_recovery() {
     recovery_dirty_ = false;
-    if (!settings_.crash_recovery) return;
+    recovery_saved_ms_ = clock_.now_ms();
+    if (!settings_.crash_recovery || corpus_skip_) return;
 
     if (edit_.empty()) {
         clear_recovery("the buffer is empty");
@@ -3598,7 +3640,6 @@ void App::save_recovery() {
         std::filesystem::remove(tmp, ec);
         return;
     }
-    recovery_saved_ms_ = clock_.now_ms();
     KD_LOG_DEBUG("recovery copy written: %zu bytes", edit_.size());
 }
 
@@ -3610,22 +3651,9 @@ void App::begin_review(const std::string& text, const kd::InjectResult& res) {
 
     Review r;
     r.text = text;
-    r.method = injector_->config().method;
+    r.method = res.typed_instead ? kd::InjectMethod::SendInput : injector_->config().method;
     r.target = *target_;
     r.process_name = target_->process_name;
-    // Our text survives on the clipboard only when the restore did not happen: either the user
-    // copied something mid-paste (sequence number moved) or the clipboard could not be reopened.
-    // injector.cpp reports both, and in both cases what is sitting there now is ours.
-    //
-    // `restore_pending` is the third answer and it is the usual one, because the restore now
-    // waits for the target to read the text (injector.h) and this pill goes up first. Our text
-    // is on the clipboard at this instant and will not be in a moment, so the honest answer for
-    // a button the user reads and then decides about is "no" — and "Copy" is offered, which is
-    // what a user whose paste went astray wanted from it anyway.
-    const kd::ClipboardGuardState& guard = injector_->last_clipboard_state();
-    r.text_on_clipboard = r.method == kd::InjectMethod::Clipboard && !guard.restore_pending &&
-                          (guard.skipped_because_changed || !guard.restored);
-
     // One label for both retries, deliberately. "Type it again" and "Copy and paste" named the
     // *mechanism*, which is ours to worry about and not the user's — and they named it wrongly
     // often enough to be confusing, since which one appears depends on what already ran. The
@@ -3634,11 +3662,7 @@ void App::begin_review(const std::string& text, const kd::InjectResult& res) {
     static constexpr const char* kSendAnotherWay = "Send another way";
     review_actions_.clear();
     std::vector<std::string> labels;
-    if (r.text_on_clipboard) {
-        // Nothing to offer but the retry: the text is already where "Copy" would put it.
-        review_actions_.push_back(ReviewAction::TypeAgain);
-        labels.emplace_back(kSendAnotherWay);
-    } else if (r.method == kd::InjectMethod::Clipboard) {
+    if (r.method == kd::InjectMethod::Clipboard) {
         review_actions_.push_back(ReviewAction::Copy);
         labels.emplace_back("Copy");
         review_actions_.push_back(ReviewAction::TypeAgain);
@@ -3699,9 +3723,9 @@ void App::apply_review_action(size_t index) {
             if (kd::set_clipboard_text(r.text)) {
                 KD_LOG_INFO("the last dictation (%zu bytes) is on the clipboard", r.text.size());
             } else {
-                KD_LOG_ERROR("could not reach the clipboard; %s holds the only copy",
-                             last_submission_path().string().c_str());
-                set_tray_state(kd::OverlayState::Error);
+                end_review("clipboard busy");
+                offer_copy(r.text);
+                return;
             }
             end_review("copied");
             return;
@@ -3712,23 +3736,11 @@ void App::apply_review_action(size_t index) {
             const kd::InjectMethod other =
                 retype ? kd::InjectMethod::SendInput : kd::InjectMethod::Clipboard;
 
-            if (!kd::validate_target(r.target)) {
-                // The button is only drawn while the target is still foreground, but a window can
-                // move between the paint and the click. Falling back to the clipboard rather than
-                // refusing: the user asked for their text back, and this still gives it to them.
-                KD_LOG_WARN("the target moved before the retry; copying instead of typing");
-                kd::set_clipboard_text(r.text);
+            if ((retype && r.text.find_first_of("\r\n\t") != std::string::npos) ||
+                !kd::validate_target(r.target)) {
                 end_review("the target moved");
+                offer_copy(r.text);
                 return;
-            }
-
-            if (!retype) {
-                // Put it on the clipboard *first*, deliberately. inject() will snapshot the
-                // clipboard, set our text, paste and restore — and because the snapshot it
-                // restores is now our own text, a paste that silently does nothing still leaves
-                // the text sitting there to be pasted by hand. A recovery that can fail closed
-                // is not a recovery.
-                kd::set_clipboard_text(r.text);
             }
 
             kd::InjectConfig cfg = injector_->config();
@@ -3740,9 +3752,8 @@ void App::apply_review_action(size_t index) {
             if (res.status != kd::InjectStatus::Ok) {
                 KD_LOG_ERROR("the retry with %s failed: %s", kd::to_string(other),
                              kd::to_string(res.status));
-                kd::set_clipboard_text(r.text);
-                set_tray_state(kd::OverlayState::Error);
                 end_review("the retry failed");
+                offer_copy(r.text);
                 return;
             }
 
@@ -3751,8 +3762,10 @@ void App::apply_review_action(size_t index) {
             // the default did not work here. Whether this retry worked is not observable either
             // — Ok means the same thing it meant the first time — so the policy is written from
             // what was reported, and its note says so.
-            remember_app_policy(other, retype ? "paced SendInput was reported not to arrive"
-                                              : "the paste chord was reported not to arrive");
+            if (!res.typed_instead) {
+                remember_app_policy(other, retype ? "the paste chord was reported not to arrive"
+                                                  : "paced SendInput was reported not to arrive");
+            }
             end_review("retried");
             return;
         }
@@ -3826,7 +3839,7 @@ std::filesystem::path App::last_submission_path() {
 }
 
 void App::save_last_submission(std::string_view text) {
-    if (!settings_.keep_last_submission || text.empty()) return;
+    if (corpus_skip_ || !settings_.keep_last_submission || text.empty()) return;
 
     // Same write-to-temporary-and-move as save_recovery, for a weaker reason: nothing is racing
     // to read this one. It is here because a truncated last-dictation.txt would be worse than no
@@ -3877,6 +3890,7 @@ void App::clear_recovery(const char* why) {
 }
 
 void App::recover_previous_session() {
+    if (!settings_.crash_recovery) return;
     const std::filesystem::path path = recovery_path();
     std::error_code ec;
     if (!std::filesystem::exists(path, ec)) return;
@@ -3899,26 +3913,26 @@ void App::recover_previous_session() {
     // is what the document would have received had the session ended normally.
     text = settings_.affix.wrap(text);
 
-    // The clipboard, and the tray, because that is already this program's idiom for "there is
-    // text and nowhere to put it" — flush_deferred_commits does exactly this when injection
-    // fails, and a second mechanism for the same situation would be one more thing to learn.
-    // Deliberately not injected: the window that had focus when the session died is not
-    // necessarily the one in front now, and typing a paragraph into the wrong document is worse
-    // than making the user press Ctrl+V.
-    if (kd::set_clipboard_text(text)) {
-        KD_LOG_WARN("a previous session ended without delivering %zu bytes; they are on the "
-                    "clipboard (Ctrl+V) and in %s",
-                    text.size(), path.string().c_str());
-        set_tray_state(kd::OverlayState::Warning);
-    } else {
-        KD_LOG_ERROR("a previous session left %zu bytes in %s and the clipboard could not be "
-                     "reached; the file is the only copy",
-                     text.size(), path.string().c_str());
-        set_tray_state(kd::OverlayState::Error);
-    }
-    // The file stays. It is the durable half of the recovery — a clipboard survives neither the
-    // next copy nor a reboot — and the next session's first save replaces it, so at most one
-    // exists and it is always the newest undelivered text.
+    // A crash must not silently replace whatever the user copied since then.
+    undelivered_ = std::move(text);
+    show_notice("Recovered text. Choose Copy unsent text from the tray menu.");
+}
+
+void App::clear_saved_text(bool pending, bool delivered) {
+    bool failed = false;
+    const auto erase = [&](std::filesystem::path path) {
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+        if (ec) failed = true;
+        path += L".tmp";
+        std::filesystem::remove(path, ec);
+        if (ec) failed = true;
+    };
+    if (pending) erase(recovery_path());
+    if (delivered) erase(last_submission_path());
+    if (failed)
+        MessageBoxW(hwnd_, L"Windows could not remove all saved text from the Kvit Dictate folder.",
+                    L"Kvit Dictate", MB_OK | MB_ICONWARNING);
 }
 
 void App::flush_deferred_commits(const char* why) {
@@ -3932,7 +3946,7 @@ void App::flush_deferred_commits(const char* why) {
     // rewriter was handed; a marker living in it would be editable by Backspace and would be
     // sent to the rewriter as if it were something somebody had said. This line is the single
     // step between that buffer and the document, so the buffer stays the user's words and the
-    // marker is added on the way out — including on the clipboard fallback below, so a failed
+    // marker is added on the way out — including in the tray copy below, so a failed
     // injection offers exactly the text the document would have received.
     const std::string text = settings_.affix.wrap(edit_.take());
 
@@ -3940,7 +3954,7 @@ void App::flush_deferred_commits(const char* why) {
     // SendInput types into whatever is focused *now*, not into the window we were aiming at.
     // `validate_target` requires that window to still be the foreground one, so once focus has
     // moved there is no way to put the text where it was meant to go.
-    if (target_.has_value() && kd::validate_target(*target_)) {
+    if (!delivery_failed_ && target_.has_value() && kd::validate_target(*target_)) {
         const kd::InjectResult res = injector_->inject(*target_, text);
         if (res.status == kd::InjectStatus::Ok) {
             // The elapsed time is logged, and it is the whole reason this line carries a number
@@ -3972,19 +3986,13 @@ void App::flush_deferred_commits(const char* why) {
                     why);
     }
 
-    // Whatever went wrong, a whole session of dictation is in hand and there is nowhere to type
-    // it. Dropping it silently is the one unacceptable outcome — the longer the buffer, the more
-    // it costs — so it goes to the clipboard and the tray says so. Deliberately NOT restored
-    // afterwards, unlike the clipboard *injection* path: the point is for the user to be able to
-    // paste it, which means it has to stay.
-    if (kd::set_clipboard_text(text)) {
-        KD_LOG_WARN("%zu bytes placed on the clipboard instead; press Ctrl+V to recover them",
-                    text.size());
-        set_tray_state(kd::OverlayState::Warning);
-    } else {
-        KD_LOG_ERROR("could not reach the clipboard either; %zu bytes are lost", text.size());
-        set_tray_state(kd::OverlayState::Error);
-    }
+    offer_copy(text);
+}
+
+void App::offer_copy(std::string text) {
+    undelivered_ = std::move(text);
+    if (target_) delivery_failed_ = true;
+    else show_notice("Text not inserted. Choose Copy unsent text from the tray menu.");
 }
 
 void App::close_affix(const char* why) {
@@ -4030,11 +4038,6 @@ void App::finish_dictation(const char* why) {
         tail.set("delivered_bytes", kd::json::Value::number(static_cast<int64_t>(edit_.size())));
         corpus_.close(why, tail);
     }
-    // Cleared here rather than at the start of the next session: the tray shows it, and a
-    // "skip this one" that quietly outlived its session would be indistinguishable from the
-    // corpus having switched itself off.
-    corpus_skip_ = false;
-
     flush_deferred_commits(why);
     // The streaming cadences never reach flush_deferred_commits with anything in hand, so their
     // copy is saved here from what perform_commit accumulated. Ordered after the flush so that
@@ -4043,6 +4046,8 @@ void App::finish_dictation(const char* why) {
         save_last_submission(session_delivered_);
         session_delivered_.clear();
     }
+    // The skip applies to both text files through the last delivery attempt.
+    corpus_skip_ = false;
     // The marker's closing half, before target_ is cleared below and on the same one path.
     // Deliberately reached by the abort paths too: an unclosed "[dictated: " sitting in
     // somebody's document is worse than a marker around a session that ended early.
@@ -4057,7 +4062,7 @@ void App::finish_dictation(const char* why) {
     // end_dictation is skipped entirely. The filter was then left believing a session was still
     // running, permanently, with two visible consequences: every subsequent keystroke posted a
     // stop-on-input for a session that did not exist, and **the hotkey stopped working** —
-    // `chord_matches` reads `session_active_` and sends `toggle_finalize` instead of `activate`,
+    // `chord_matches` reads `session_active()` and sends `toggle_finalize` instead of `activate`,
     // so Win+Y silently finalised nothing rather than starting a session. The only way out was to
     // restart the process. Reported as "Win+Y no longer works" after the first abort.
     //
@@ -4117,7 +4122,11 @@ void App::finish_dictation(const char* why) {
     // and says so, instead of vanishing in the same millisecond it named the failure — which
     // is what it did on 2026-11-03. What was already transcribed has been delivered above; the
     // utterance in flight is in the recording, if the corpus is on.
-    if (notice_after_session_) {
+    if (delivery_failed_) {
+        delivery_failed_ = false;
+        notice_after_session_ = false;
+        show_notice("Text not inserted. Choose Copy unsent text from the tray menu.");
+    } else if (notice_after_session_) {
         notice_after_session_ = false;
         show_notice(notice_line(false));
     }
@@ -4184,8 +4193,7 @@ void App::on_sidecar_lost() {
         // A respawn reaches IDLE again and would honour the held press seconds after a crash the
         // user was never told about. A lost sidecar is something to report, not to quietly wait
         // out; pressing the hotkey again once the tray recovers is one keystroke.
-        activation_pending_ = false;
-        activation_deadline_ms_ = 0;
+        cancel_pending_activation();
         KD_LOG_WARN("queued activation dropped: the sidecar was lost before the model was ready");
         // Said on the pill, which was showing "Loading model…" for this press and used to be
         // left showing it. Most often this is a retry the press asked for, failing because the
@@ -4224,7 +4232,7 @@ void App::show_notice(const std::string& line) {
     if (overlay_ == nullptr) return;
     // The post-submission buttons ask "Text didn't arrive?" on this same line. Which session
     // they belong to is the one the service has just cut short, and the line that matters now is
-    // why it stopped; the delivered text is still in last-dictation.txt.
+    // why it stopped.
     if (review_.has_value()) end_review("a notice took the pill");
     hint_expires_ms_ = 0;  // that timer must not clear this line after 2.5 s
     overlay_->set_state(kd::OverlayState::Error);
@@ -4250,7 +4258,11 @@ void App::expire_notice() {
 }
 
 void App::show_no_server_notice() {
-    if (no_server_notice_shown_ || quitting_) return;
+    if (quitting_) return;
+    if (no_server_notice_shown_) {
+        PostMessageW(hwnd_, WM_COMMAND, kMenuSettings, 0);
+        return;
+    }
     no_server_notice_shown_ = true;
     update_balloon_ = false;  // this balloon replaces any update one; a click on it is not "install"
 
@@ -4260,9 +4272,9 @@ void App::show_no_server_notice() {
     nid.uID = kTrayId;
     nid.uFlags = NIF_INFO;
     nid.dwInfoFlags = NIIF_WARNING;
-    lstrcpynW(nid.szInfoTitle, L"kvit-dictate has no server", ARRAYSIZE(nid.szInfoTitle));
+    lstrcpynW(nid.szInfoTitle, L"Finish setting up Kvit Dictate", ARRAYSIZE(nid.szInfoTitle));
     lstrcpynW(nid.szInfo,
-              L"Dictation is off until you point it at an ASR server. Opening Settings now.",
+              L"Download the English model or choose a speech service in Settings.",
               ARRAYSIZE(nid.szInfo));
     Shell_NotifyIconW(NIM_MODIFY, &nid);
 
@@ -4295,6 +4307,7 @@ void App::show_settings() {
     }
 
     settings_open_ = true;
+    settings_.start_with_windows = starts_with_windows();
     kd::Settings edited = settings_;
     const bool accepted = kd::show_settings_dialog(reinterpret_cast<uintptr_t>(instance_),
                                                    reinterpret_cast<uintptr_t>(hwnd_), edited,
@@ -4335,6 +4348,15 @@ void App::apply_settings(kd::Settings next) {
         // Never restart a previously selected camera on resume after consent changes.
         corpus_.close("recording settings changed", kd::json::Value::object());
     }
+    if (next.start_with_windows != settings_.start_with_windows &&
+        !change_startup(next.start_with_windows)) {
+        next.start_with_windows = starts_with_windows();
+        MessageBoxW(hwnd_, L"Windows could not change whether Kvit Dictate starts at sign-in.",
+                    L"Kvit Dictate", MB_OK | MB_ICONWARNING);
+    }
+    if (settings_.normalizer.enabled && !next.normalizer.enabled) cancel_normalize();
+    clear_saved_text(settings_.crash_recovery && !next.crash_recovery,
+                     settings_.keep_last_submission && !next.keep_last_submission);
     settings_ = std::move(next);
 
     if (const kd::Status st = kd::save_settings(settings_, kd::default_settings_path()); !st.ok()) {
@@ -4418,7 +4440,7 @@ void App::apply_settings(kd::Settings next) {
         settings_.server.api_key != previous_api_key ||
         settings_.session.endpoint_silence_ms != previous_endpoint_silence_ms;
 
-    if (settings_.server.url != previous_url || translator_spec_changed) {
+    if (no_server_ || settings_.server.url != previous_url || translator_spec_changed) {
         KD_LOG_INFO("server settings changed (%s -> %s, live preview %s): reconnecting",
                     previous_url.empty() ? "(none)" : previous_url.c_str(),
                     settings_.server.url.empty() ? "(none)" : settings_.server.url.c_str(),
@@ -4440,7 +4462,7 @@ void App::apply_settings(kd::Settings next) {
             // no-server state rather than like a crash.
             no_server_ = true;
             tray_reason_ =
-                L"kvit-dictate — no server configured. Open Settings and give it an address.";
+                L"Open Settings to download the English model or choose a speech service.";
             set_tray_state(kd::OverlayState::Error);
             update_tray();
         }
@@ -4486,7 +4508,7 @@ void App::update_tray() {
         // tray is where the user checks that.
         case kd::OverlayState::Editing:      text = L"kvit-dictate — editing (mic CLOSED)"; break;
         case kd::OverlayState::Unsupported:  text = L"kvit-dictate — this window cannot be dictated into"; break;
-        case kd::OverlayState::Error:        text = L"kvit-dictate — ERROR (see log)"; break;
+        case kd::OverlayState::Error:        text = L"Kvit Dictate could not continue. Open Settings and choose Test."; break;
     }
 
     // A specific sentence beats the state's stock one. "no server configured" and "the server
@@ -4502,12 +4524,14 @@ void App::update_tray() {
     }
     if (!loaded_model_.empty()) tip += L"\n" + widen(loaded_model_);
 
+    if (checking_microphone_) tip = L"Kvit Dictate is checking the microphone in Settings";
     NOTIFYICONDATAW nid{};
     nid.cbSize = sizeof(nid);
     nid.hWnd = hwnd_;
     nid.uID = kTrayId;
     nid.uFlags = NIF_TIP | NIF_ICON;
-    HICON drawn = reinterpret_cast<HICON>(kd::make_tray_icon(tray_state_, tray_icon_dark_));
+    const auto display_state = checking_microphone_ ? kd::OverlayState::Listening : tray_state_;
+    HICON drawn = reinterpret_cast<HICON>(kd::make_tray_icon(display_state, tray_icon_dark_));
     nid.hIcon = drawn != nullptr
                     ? drawn
                     : LoadIcon(nullptr, tray_state_ == kd::OverlayState::Error ||
@@ -4567,30 +4591,38 @@ void App::show_tray_menu() {
                 ? L"● Saving audio and webcam video"
                 : camera == kd::webcam::State::Failed ? L"Webcam unavailable — saving audio only"
                 : camera == kd::webcam::State::Starting ? L"● Saving audio — starting webcam"
-                : audio_running_ ? L"● Recording to the corpus" : L"Recording paused";
+                : audio_running_ ? L"● Saving audio and transcripts" : L"Recording paused";
             AppendMenuW(menu, MF_STRING | MF_DISABLED, 0, label);
         } else if (corpus_skip_) {
-            AppendMenuW(menu, MF_STRING | MF_DISABLED, 0, L"Corpus: skipping this session");
+            AppendMenuW(menu, MF_STRING | MF_DISABLED, 0, L"Skipping this recording");
         } else {
-            AppendMenuW(menu, MF_STRING | MF_DISABLED, 0, L"Corpus: on, idle");
+            AppendMenuW(menu, MF_STRING | MF_DISABLED, 0, L"Recording enabled");
         }
         AppendMenuW(menu, MF_STRING | (corpus_skip_ ? MF_CHECKED : MF_UNCHECKED), kMenuCorpusSkip,
                     L"Do not record this session");
         AppendMenuW(menu, MF_STRING, kMenuHistory, L"Dictation history…");
         AppendMenuW(menu, MF_STRING, kMenuRecordings, L"Recording summary…");
         AppendMenuW(menu, MF_STRING, kMenuSpeechHabits, L"Speech habits…");
-        AppendMenuW(menu, MF_STRING, kMenuCorpusOpen, L"Open the corpus folder");
+        AppendMenuW(menu, MF_STRING, kMenuCorpusOpen, L"Open the recordings folder");
     }
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     // Present whenever there is something to hand back, absent otherwise — rather than always
     // present and greyed. A permanently disabled item invites the question "why can I never click
     // this"; an item that appears the first time it can do something answers it by existing.
+    if (!undelivered_.empty() && !target_)
+        AppendMenuW(menu, MF_STRING, kMenuCopyPending, L"Copy unsent text");
     if (settings_.keep_last_submission) {
         std::string ignored;
         if (load_last_submission(ignored)) {
             AppendMenuW(menu, MF_STRING, kMenuCopyLast, L"Copy the last dictation");
             AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         }
+    }
+    if (!target_.has_value()) {
+        std::error_code ec;
+        if (!undelivered_.empty() || std::filesystem::exists(recovery_path(), ec) ||
+            std::filesystem::exists(last_submission_path(), ec))
+            AppendMenuW(menu, MF_STRING, kMenuClearText, L"Clear unsent and last dictation text");
     }
     if (available_update_.has_value()) {
         AppendMenuW(menu, MF_STRING, kMenuCheckUpdates,

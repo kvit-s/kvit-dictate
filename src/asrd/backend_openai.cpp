@@ -160,7 +160,7 @@ Status OpenAiBackend::load() {
     const Status st = HttpClient::probe_tcp(transcribe_url_.host, transcribe_url_.port,
                                             std::min<uint32_t>(cfg_.timeout_ms, 10000));
     if (!st.ok()) return unreachable(st);
-    if (!cfg_.api_key.empty()) {
+    if (cfg_.probe_service || !cfg_.api_key.empty()) {
         // See the header: a form with no file, so the service can refuse the key without any
         // model being asked anything.
         std::string content_type;
@@ -172,15 +172,25 @@ Status OpenAiBackend::load() {
         if (is_gateway_down(r->status)) {
             return unreachable(Status{StatusCode::Unavailable, "HTTP " + std::to_string(r->status)});
         }
+        // Do not echo a service's error body. It can include the key or submitted text.
         if (r->status == 401 || r->status == 403) {
             return Status{StatusCode::Unavailable,
-                          "the speech service at " + cfg_.base_url + " refused the API key (HTTP " +
-                              std::to_string(r->status) + ": " + r->body.substr(0, 200) + ")"};
+                          std::string(cfg_.api_key.empty() ? "The speech service requires an API key"
+                                                          : "The speech service refused the API key") +
+                              " (HTTP " + std::to_string(r->status) + ")."};
+        }
+        // 400 and 422 are common responses to a form without an audio file.
+        // A response cannot prove that the requested model or key works.
+        if (cfg_.probe_service && r->status != 400 && r->status != 422 &&
+            (r->status < 200 || r->status >= 300)) {
+            return Status{StatusCode::Unavailable,
+                          "The transcription address returned HTTP " + std::to_string(r->status) +
+                              ". Check the speech service address and model."};
         }
     }
     KD_LOG_INFO("speech service reachable at %s (model %s, %s, %s)", cfg_.base_url.c_str(),
                 cfg_.model.c_str(), cfg_.finalize_only ? "finalize-only" : "live preview",
-                cfg_.api_key.empty() ? "no API key" : "API key accepted");
+                cfg_.api_key.empty() ? "no API key" : "API key supplied");
     return Status::success();
 }
 
@@ -296,8 +306,7 @@ Status OpenAiBackend::transcribe_batch(const std::vector<int16_t>& pcm, std::str
     }
     if (is_gateway_down(r->status)) {
         return unreachable(Status{StatusCode::Unavailable,
-                                  "HTTP " + std::to_string(r->status) + ": " +
-                                      r->body.substr(0, 200)});
+                                  "HTTP " + std::to_string(r->status)});
     }
     if (r->status == 401 || r->status == 403) {
         // Said in words, because "HTTP 401" is a support question and "the key" is a settings
@@ -307,13 +316,11 @@ Status OpenAiBackend::transcribe_batch(const std::vector<int16_t>& pcm, std::str
                       std::string(cfg_.api_key.empty()
                                       ? "the speech service wants an API key and none is set"
                                       : "the speech service refused the API key") +
-                          " (HTTP " + std::to_string(r->status) + ": " + r->body.substr(0, 400) +
-                          ")"};
+                          " (HTTP " + std::to_string(r->status) + ")"};
     }
     if (r->status != 200) {
         return Status{StatusCode::Unavailable,
-                      "transcription endpoint returned HTTP " + std::to_string(r->status) + ": " +
-                          r->body.substr(0, 400)};
+                      "transcription endpoint returned HTTP " + std::to_string(r->status)};
     }
 
     kd::json::Value doc;

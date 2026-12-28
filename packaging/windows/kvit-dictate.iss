@@ -35,14 +35,18 @@
   #define OutputDir "."
 #endif
 
+#ifndef KvitDisplayVersion
+  #define KvitDisplayVersion KvitVersion
+#endif
+
 [Setup]
 ; A fixed AppId ties every version together as one product, so an upgrade replaces the previous
 ; install rather than sitting beside it, and the uninstaller can find what it installed.
 ; **Never change it.**
 AppId={{4E1C9A67-2D3B-4F81-9A0E-7C6B5D48E210}
 AppName=kvit-dictate
-AppVersion={#KvitVersion}
-AppVerName=kvit-dictate {#KvitVersion}
+AppVersion={#KvitDisplayVersion}
+AppVerName=kvit-dictate {#KvitDisplayVersion}
 AppPublisher=Kvit
 AppPublisherURL=https://github.com/kvit-s/kvit-dictate
 AppSupportURL=https://github.com/kvit-s/kvit-dictate/issues
@@ -50,7 +54,7 @@ AppUpdatesURL=https://github.com/kvit-s/kvit-dictate/releases
 DefaultDirName={autopf}\kvit-dictate
 DefaultGroupName=kvit-dictate
 UninstallDisplayIcon={app}\kvit-dictate.exe
-UninstallDisplayName=kvit-dictate {#KvitVersion}
+UninstallDisplayName=kvit-dictate {#KvitDisplayVersion}
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 ArchitecturesAllowed=x64compatible
@@ -82,12 +86,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
-; Unchecked, like the desktop icon, and for the reason the [Registry] section gives: a dictation
-; tool that added itself to startup uninvited would be making exactly the assumption this project
-; is careful not to make. It was pre-ticked in the first draft, which a silent install then
-; applied by default — verified by installing this and finding the Run key written without anyone
-; having agreed to it.
-Name: "startup"; Description: "Start kvit-dictate when I sign in"; GroupDescription: "Startup:"; Flags: unchecked
+; Manage launch at sign-in in Settings. Upgrades keep the existing Run entry.
 
 [InstallDelete]
 ; The Windows speech helper of releases up to 2026-11: removed, with the Windows speech model it
@@ -99,17 +98,9 @@ Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdir
 
 [Icons]
 Name: "{group}\kvit-dictate"; Filename: "{app}\kvit-dictate.exe"
-Name: "{group}\Setting up a server (docs)"; Filename: "{app}\docs\setup.md"
+Name: "{group}\Speech recognition setup (docs)"; Filename: "{app}\docs\setup.md"
 Name: "{group}\{cm:UninstallProgram,kvit-dictate}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\kvit-dictate"; Filename: "{app}\kvit-dictate.exe"; Tasks: desktopicon
-
-[Registry]
-; HKCU, to match the per-user install. Flagged so the uninstaller removes it, and only written
-; when the task is ticked — a dictation tool that added itself to startup uninvited would be
-; making exactly the assumption this project is careful not to make about the user's machine.
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; \
-    ValueName: "kvit-dictate"; ValueData: """{app}\kvit-dictate.exe"""; \
-    Flags: uninsdeletevalue; Tasks: startup
 
 [Run]
 Filename: "{app}\kvit-dictate.exe"; Description: "{cm:LaunchProgram,kvit-dictate}"; \
@@ -206,6 +197,22 @@ begin
   end;
 end;
 
+// The startup checkbox can be changed after installation. Only remove an
+// entry that still points at this installation, leaving a ZIP copy alone.
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Command: String;
+  RunKey: String;
+begin
+  if CurUninstallStep = usUninstall then
+  begin
+    RunKey := 'Software\Microsoft\Windows\CurrentVersion\Run';
+    if RegQueryStringValue(HKCU, RunKey, 'kvit-dictate', Command) then
+      if CompareText(Command, ExpandConstant('"{app}\kvit-dictate.exe"')) = 0 then
+        RegDeleteValue(HKCU, RunKey, 'kvit-dictate');
+  end;
+end;
+
 function InitializeUninstall(): Boolean;
 begin
   Result := True;
@@ -216,7 +223,7 @@ begin
   if DirExists(ExpandConstant('{localappdata}\kvit-dictate')) then
   begin
     RemoveSettings := SuppressibleMsgBox(
-      'Also remove settings, logs and dictation recordings in the default folder?' + #13#10#13#10 +
+      'Also delete the speech model (728 MB if downloaded), settings, logs, saved text and recordings?' + #13#10#13#10 +
       'This deletes ' + ExpandConstant('{localappdata}\kvit-dictate') + ', including any audio, '
       + 'transcripts and webcam videos saved there. Recordings outside this folder stay in place.',
       mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES;

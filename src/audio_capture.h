@@ -239,6 +239,10 @@ struct AudioChunk {
     uint64_t session_pos_ms = 0;
 };
 
+// Peak level for the dictation preview and Settings, scaled to [0, 1].
+// Pass the previous reading for a smooth fall between syllables.
+float input_level(const AudioChunk& chunk, float previous) noexcept;
+
 class IAudioSink {
 public:
     virtual ~IAudioSink() = default;

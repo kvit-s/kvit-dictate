@@ -214,9 +214,7 @@ struct ServerSettings {
     // §2.3 make "no server configured" a first-class state.
     std::string url;
 
-    // Optional model request (docs §5.1). Empty means "whatever the server serves by default".
-    // Free text rather than a picker, because a server is not obliged to advertise a catalogue;
-    // when it does, the Test button shows what came back.
+    // If blank, the bundled speech process requests Qwen/Qwen3-ASR-1.7B.
     std::string model;
 
     // Optional, Local mode only: sent as `Authorization: Bearer` to the speech service. A LAN box
@@ -282,7 +280,7 @@ std::string validate_speech_service_url(std::string_view url);
 // kvit-asrd's `api_key_problem()`, so a key this accepts is a key the translator accepts, and
 // none of them can end the header line it is sent on. Empty is valid and means "no key".
 // Returns an empty string when the key is usable, and a sentence the user can act on otherwise.
-std::string validate_api_key(std::string_view key);
+std::string validate_api_key(std::string_view key, std::string_view url = {});
 
 // Whether `url` is a WebSocket address (`ws://` or `wss://`, any case): what the removed
 // `protocol` mode connected to, and never a speech service.
@@ -434,46 +432,11 @@ struct Settings {
     bool diagnostics_file_enabled = false;
     log::TranscriptPolicy transcript;
 
-    // Keep the undelivered buffer on disk while a deferred session is running, so that a session
-    // interrupted by anything other than the user survives it.
-    //
-    // **This is the one privacy default that points the other way, and it is deliberate.** §1.9's
-    // rule is about *transcripts* — a durable record of everything ever dictated. This is not
-    // that: it holds exactly the text that has not yet reached the document, it is replaced in
-    // place rather than appended to, and `App::clear_recovery` deletes it the instant that text
-    // is delivered. A file exists only while a session is in flight, or after one ended without
-    // delivering. It never accumulates and never outlives the words it is holding.
-    //
-    // What it buys, measured on 2026-08-31: 1742 bytes — three minutes of speech — destroyed when
-    // the process was killed mid-session. `Cadence::EndOfSession` exists to encourage exactly
-    // that kind of long dictation, and until this the buffer lived only in `EditBuffer` with the
-    // clipboard fallback sitting on the graceful path, so a crash, Task Manager or a power cut
-    // lost all of it. Worse, the overlay carries `WDA_EXCLUDEFROMCAPTURE` (overlay.h) unless
-    // `overlay_hide_from_capture` is off — so the pending text is invisible to screen recorders
-    // too. Nothing outside the process can see it. That is what
-    // makes an on-disk copy the only recovery there can be, and why this defaults to on.
-    bool crash_recovery = true;
+    // These two independent plain-text files are opt-in. A session skipped from
+    // the tray writes neither, even if both are enabled.
+    bool crash_recovery = false;
+    bool keep_last_submission = false;
 
-    // Keep the text of the most recent *delivered* submission, so there is something to hand
-    // back when injection reported success and the document got nothing.
-    //
-    // **This is an amendment to §1.9, and it is written here rather than assumed.** §1.9 says no
-    // transcripts persisted by default, and `crash_recovery` above is allowed past it because it
-    // holds only undelivered text and deletes itself on delivery. This one outlives delivery, so
-    // it is a persisted transcript — of exactly one utterance, overwritten by the next, never
-    // appended to. What buys it the default is that the failure it covers is *silent*: the
-    // clipboard path returns Ok when the paste chord was accepted, which an application that
-    // binds Ctrl+V elsewhere produces identically with nothing inserted (injector.cpp says so at
-    // the return). Before this, `clear_recovery` deleted the only copy at exactly that moment.
-    //
-    // A user who wants §1.9 read strictly turns this off and loses only the recovery, not the
-    // dictation. The corpus below is the setting for keeping *everything*, and it stays off.
-    bool keep_last_submission = true;
-
-    // corpus.h — the dictation corpus: audio plus the hypothesis timeline, kept so a different
-    // model can be asked the same question later. **Off unless the user turned it on**, which is
-    // the opposite of `crash_recovery` above and for a reason: this one is durable, accumulating
-    // and includes the recording, which is precisely what plan.md §1.9 is about.
     CorpusConfig corpus;
 
     bool start_with_windows = false;
@@ -636,5 +599,9 @@ uintptr_t open_settings_dialog_window() noexcept;
 // main.cpp's window and also the id of its tray-menu item. The dialog stays open; the update
 // flow (updater.h) runs on its own thread with its own dialogs.
 inline constexpr unsigned kCommandCheckForUpdates = 108;
+
+// Settings asks the UI thread for exclusive use of the microphone. A nonzero
+// lParam starts the check if dictation is idle. Zero releases it after capture stops.
+inline constexpr unsigned kCommandMicrophoneCheck = 113;
 
 }  // namespace kd

@@ -589,7 +589,10 @@ private:
     uintptr_t injection_mark_ = 0;
     KeyDownProbe key_down_probe_ = nullptr;
     void* key_down_probe_ctx_ = nullptr;
-    bool session_active_ = false;
+    // A request tracks releases and cancellation immediately. Only the UI can
+    // confirm that there is a dictation to edit.
+    enum class Activation : uint8_t { Idle, Requested, Confirmed, Cancelled };
+    Activation activation_ = Activation::Idle;
     uint64_t session_started_ms_ = 0;
     bool hotkey_chord_consumed_ = false;  // one activation per physical chord press
 

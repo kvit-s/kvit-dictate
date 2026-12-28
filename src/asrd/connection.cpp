@@ -253,6 +253,7 @@ int serve_connection(WsConnection& conn, const TranslatorConfig& cfg) {
         backend_cfg.finalize_only = cfg.finalize_only;
         backend_cfg.vad_gate = cfg.vad_gate;
         backend_cfg.api_key = cfg.api_key;
+        backend_cfg.probe_service = cfg.probe_service;
         backend = std::make_unique<OpenAiBackend>(backend_cfg);
     }
     // Only when there is somewhere to write it: the capture keeps a copy of every posted window,

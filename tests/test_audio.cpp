@@ -357,3 +357,18 @@ KD_TEST(audio, silence_in_silence_out) {
     }
     KD_CHECK(peak <= 1);
 }
+
+KD_TEST(audio, the_input_meter_tracks_sound_and_decays_between_words) {
+    using kd::audio::input_level;
+    const int16_t silence[] = {0, 0};
+    const int16_t quiet[] = {1, -16};
+    const int16_t voice[] = {-1024, 480};
+    const int16_t maximum[] = {0, -32768};
+    KD_CHECK_EQ(input_level({silence, 2}, 0), 0.0f);
+    KD_CHECK_EQ(input_level({quiet, 2}, 0), 0.0f);
+    const float spoken = input_level({voice, 2}, 0);
+    KD_CHECK(spoken > 0.4f && spoken < 0.45f);
+    KD_CHECK_EQ(input_level({maximum, 2}, spoken), 1.0f);
+    KD_CHECK_EQ(input_level({silence, 2}, 1.0f), 0.75f);
+    KD_CHECK_EQ(input_level({}, spoken), spoken);
+}

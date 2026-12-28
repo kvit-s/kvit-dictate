@@ -16,7 +16,7 @@ Under **Settings → Advanced settings → Dictation recordings**, enable saving
 audio and transcripts and choose a webcam. The camera defaults to **Off**,
 including for existing audio collections. Each dictation uses the selected
 camera only. If the camera is unavailable, dictation continues with audio.
-The tray shows recording status. Choose **Open the corpus folder** from the
+The tray shows recording status. Choose **Open the recordings folder** from the
 tray menu to find the session folders.
 
 | File | Contents |
@@ -43,7 +43,8 @@ deliver the first frame, so a very short session may have only audio. Editing
 pauses both devices. Resuming continues the WAV file and starts a new video
 part, such as `video-2.mp4` and `video-2.csv`. Esc deletes the session's video
 and timing files while retaining the usual audio history. **Do not record this
-session** in the tray menu deletes the entire current recording.
+session** in the tray menu deletes the current audio, transcript and video and
+skips text recovery for that session.
 
 For alignment, `frame` counts camera images from zero in each part. Encoders
 can repeat pictures to fill the requested frame rate. Match MP4 presentation

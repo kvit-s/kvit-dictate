@@ -1989,7 +1989,7 @@ KD_TEST(asrd_session, a_refused_api_key_fails_before_ready) {
     KD_CHECK(errors[0].code == kd::proto::ErrorCode::connect_refused);
     KD_CHECK(errors[0].fatal);
     KD_CHECK(errors[0].msg.find("refused the API key") != std::string::npos);
-    KD_CHECK(errors[0].msg.find("User not found.") != std::string::npos);
+    KD_CHECK(errors[0].msg.find("User not found.") == std::string::npos);
     {
         std::lock_guard<std::mutex> lock(seen.m);
         KD_CHECK(!seen.ready);

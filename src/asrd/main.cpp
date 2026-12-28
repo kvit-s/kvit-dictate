@@ -90,6 +90,7 @@ void print_usage() {
         "  --language LANG             default en. Empty means the server's default.\n"
         "  --parent-pid PID            exit when that process does.\n"
         "  --max-connections N         default 1. 0 = unlimited. Extras get server_busy.\n"
+        "  --probe-service             Check the transcription URL without sending audio.\n"
         "  --finalize-only on|off      default on. Off is live preview, and is labelled.\n"
         "  --vad-gate on|off           default on. Fails open.\n"
         "  --api-key-stdin             read an API key from the first line of stdin and send it\n"
@@ -306,6 +307,10 @@ bool parse_args(int argc, char** argv, Options& opt, int& exit_code) {
             else if (a == "--stability-n") opt.translator.stability.hypotheses_n = value;
             else if (a == "--stability-m") opt.translator.stability.retract_clusters_m = value;
             else opt.translator.stability.hold_ms_t = value;
+            continue;
+        }
+        if (a == "--probe-service") {
+            opt.translator.probe_service = true;
             continue;
         }
         if (a == "--api-key-stdin") {

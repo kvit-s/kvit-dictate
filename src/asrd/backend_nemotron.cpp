@@ -120,7 +120,7 @@ Result<const Runtime*> load_runtime(const fs::path& dir) {
             return Status{StatusCode::NotFound,
                           "the Nemotron runtime is not installed: " + path_text(dir / name) +
                               " is missing. Reinstall kvit-dictate, or choose another speech "
-                              "engine in Settings > Server."};
+                              "engine in Settings."};
         }
     }
     if (g_runtime != nullptr) {
@@ -358,7 +358,7 @@ Result<std::shared_ptr<NemotronEngine>> shared_nemotron_engine(const NemotronCon
             return Status{StatusCode::NotFound,
                           "the Nemotron speech model is not downloaded yet (" + have.message() +
                               " in " + path_text(model_dir) +
-                              "). Open Settings > Server and press \"Download Nemotron model\": " +
+                              "). Open Settings and press \"Download speech model\": " +
                               std::to_string(catalog.total_bytes() / 1000000) +
                               " MB, once, from Microsoft's model catalog."};
         }

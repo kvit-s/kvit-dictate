@@ -393,6 +393,16 @@ Result<HttpResponse> HttpClient::post(const HttpUrl& url, std::string_view conte
         return Status{StatusCode::Unavailable, "WinHttpOpenRequest failed", e};
     }
 
+    // Never forward a key or an audio upload to a different address on a redirect.
+    DWORD disable = WINHTTP_DISABLE_REDIRECTS;
+    if (!WinHttpSetOption(request, WINHTTP_OPTION_DISABLE_FEATURE, &disable, sizeof(disable))) {
+        const DWORD error = GetLastError();
+        WinHttpCloseHandle(request);
+        WinHttpCloseHandle(connect);
+        WinHttpCloseHandle(session);
+        return Status{StatusCode::Unavailable, "Could not disable HTTP redirects", error};
+    }
+
     // Publish the handle so cancel() — and the watchdog — can close it. Everything below must go
     // through `take_request()` for the close, so the handle is closed exactly once.
     {

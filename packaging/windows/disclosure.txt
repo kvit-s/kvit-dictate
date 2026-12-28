@@ -1,53 +1,27 @@
-﻿What kvit-dictate does to your machine
-======================================
+Kvit Dictate for Windows
 
-Read this before installing. It is shown here rather than buried, because three of the things below look, to an antivirus product, exactly like the things malware does - and you should hear it from the program first.
+Speech recognition
 
-1. It reads every keystroke.
+For English dictation on this PC, choose Download speech model in Settings. The app downloads 728 MB from Microsoft's model catalog and checks the files. After that, it can recognize speech offline on your CPU. You do not need an account, a GPU or a server.
 
-kvit-dictate installs a global low-level keyboard hook so that its hotkey works in whatever application you are typing into. That hook sees every key you press, everywhere. It uses them to recognise one chord and, while you are dictating, to let you edit the text in the pill before it is typed in. Keystrokes are never recorded, never stored, and never sent anywhere.
+If you choose a speech service, the app sends it your audio and any vocabulary you enter. Live preview can send the same audio several times and cost more. Use HTTPS to protect audio in transit. A remote service needs HTTPS to receive an API key. A service may keep data under its own terms.
 
-2. It types into other applications.
+Keyboard, microphone and text
 
-That is the whole product: it synthesises keystrokes into whatever window has focus. It refuses to do so into password fields, into windows running with higher privileges than it has, and into applications you have told it to leave alone.
+The app uses system-wide keyboard and mouse hooks for the shortcut, editing and changes of focus. It does not keep a keystroke log. It starts kvit-asrd.exe in the background for both speech options.
 
-Heuristic antivirus scanners recognise (1) and (2) together as the signature of a keylogger. That is a fair description of the mechanism and an unfair one of the purpose, and the honest answer is that you should decide whether to trust it - the source is public, and this build is not code-signed.
+In Settings, Check microphone opens the selected input for up to 15 seconds and shows its level. This check does not save or send audio. Choose Stop check to end it early.
 
-3. It starts a second program.
+With the defaults, press Win+Y once to start. Enter inserts the text and Esc discards the pending text. Two minutes of silence also ends dictation. If you choose Hold to talk, releasing the shortcut finishes dictation.
 
-Two executables are installed. kvit-dictate.exe is the part you see; kvit-asrd.exe is a translator that turns your speech service's replies into something the first one understands. The client launches it, supervises it, and stops it when you quit - including if it crashes, because the child is held in a Windows job object that closes with it.
+The app normally pastes by temporarily replacing the clipboard. Other clipboard tools may see the text. If it cannot save all clipboard formats, it can type plain text instead. Avoid dictating secrets. The app can detect standard Windows password fields but may miss password prompts in browsers, terminals and other apps.
 
-It launches nothing else. The program it starts is always kvit-asrd.exe in the folder kvit-dictate.exe was installed into, and no setting, file or environment variable can point that anywhere else.
+Files and updates
 
-You will not see a window for it. If you would rather run your own server instead, Settings has a second option and nothing is launched for you.
+New installations leave recordings, text recovery and diagnostic files off. Upgrades keep saved choices. Check Advanced settings before dictating. Optional recordings include audio, transcripts and, if selected, the full webcam view. Video stays on this PC. Esc removes video but can leave audio and transcripts. Choose Do not record this session in the tray menu before you finish to discard the recording.
 
-4. It sends your audio to a service you configure.
+The app stores settings, the model and any recovery files under %LOCALAPPDATA%\kvit-dictate. Recovery files contain plain text. The uninstaller offers to remove the whole folder.
 
-kvit-dictate does not recognise speech itself. You give it the address of a speech service you run, and it streams 16 kHz audio there while you hold the hotkey. There is no cloud service, no telemetry, and no account. Nothing is sent until you press the hotkey, and nothing is sent anywhere except the address you typed.
+By default the app checks GitHub for updates daily. You can turn this off in Settings. The app asks before installing an update.
 
-That audio is sent unencrypted, and the service is not asked who you are. Run it on a network you control. docs/setup.md explains how.
-
-5. It does not work until you give it an address.
-
-There is no bundled recogniser. Until you configure one in Settings, the hotkey will not open your microphone and the tray will say so.
-
-6. It can save dictation recordings if you enable them.
-
-Dictation recordings are off by default. In Advanced settings you can save audio and transcripts, then select a webcam to save its full view during dictation. The camera pauses while you edit. Video stays in the same folder as the audio. The app does not send video to the speech service. To remove the current recording, choose "Do not record this session" in the tray menu.
-
-What it does not do
--------------------
-
-No cloud service. No telemetry. No account. No automatic updates, and nothing downloaded at run time. Recognised text is never written to a log unless you switch that on yourself, and that switch is compiled out of release builds entirely.
-
-Where it puts things
---------------------
-
-The program:  %LOCALAPPDATA%\Programs\kvit-dictate
-Settings:     %LOCALAPPDATA%\kvit-dictate\settings.json
-Logs:         %LOCALAPPDATA%\kvit-dictate\logs
-Recordings:   %LOCALAPPDATA%\kvit-dictate\corpus (if enabled, unless configured elsewhere)
-
-Both executables go in the first of those. Settings and logs survive an uninstall unless you ask for them to be removed, so reinstalling keeps the address you configured.
-
-The installer never asks for administrator rights.
+This build is unsigned. Windows may warn you or block installation. Keep your Windows protections enabled.

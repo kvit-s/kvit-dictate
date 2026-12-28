@@ -818,34 +818,29 @@ size_t clipboard_backup_lost_format_count(const ClipboardBackup* b) noexcept {
     return b == nullptr ? 0 : b->lost;
 }
 
-// ─── What is preserved and what is lost, stated rather than discovered ──────────────────────
-//
-// PRESERVED: every HGLOBAL-backed format, in the priority order the clipboard reports them, up to
-// a 4 MiB total budget. That covers CF_UNICODETEXT, CF_TEXT, CF_HTML, CF_RTF, CF_DIB/CF_DIBV5,
-// CF_HDROP and essentially every registered format any application publishes.
-//
-// LOST: CF_BITMAP, CF_PALETTE, CF_METAFILEPICT, CF_ENHMETAFILE and the GDI/private/owner-display
-// ranges (not HGLOBAL — see format_is_copyable); anything beyond the byte budget; and any format
-// whose owner declined to render it. In practice an application that publishes CF_BITMAP almost
-// always publishes CF_DIB alongside it, so an image copy usually survives in a different format
-// rather than vanishing. The count of lost formats is recorded and logged; it is not hidden.
-//
-// KNOWN HAZARD, unavoidable with this API: GetClipboardData sends WM_RENDERFORMAT to the
-// clipboard owner and waits. A hung owner blocks us with no timeout Windows offers. This is one
-// more reason InjectMethod::SendInput is the default.
+// Decline to paste if even one format cannot be backed up. The caller can type
+// ordinary text instead without clearing the clipboard.
 bool clipboard_save(ClipboardBackup* b, ClipboardGuardState& st, uint32_t* os_error) {
     if (b == nullptr) return false;
     b->formats.clear();
     b->lost = 0;
     b->saved = false;
     st.had_previous = false;
+    st.temporary = false;
 
     if (!open_clipboard_with_retry(os_error)) return false;
     ClipboardCloser closer;
     closer.open = true;
 
     size_t budget = kMaxBackupBytes;
-    for (UINT fmt = EnumClipboardFormats(0); fmt != 0; fmt = EnumClipboardFormats(fmt)) {
+    UINT fmt = 0;
+    for (;;) {
+        SetLastError(ERROR_SUCCESS);
+        fmt = EnumClipboardFormats(fmt);
+        if (!fmt) {
+            if (GetLastError() != ERROR_SUCCESS) ++b->lost;
+            break;
+        }
         if (!format_is_copyable(fmt)) {
             ++b->lost;
             continue;
@@ -874,12 +869,15 @@ bool clipboard_save(ClipboardBackup* b, ClipboardGuardState& st, uint32_t* os_er
         b->formats.push_back(std::move(sf));
     }
 
+    if (b->lost != 0) {
+        if (os_error) *os_error = ERROR_NOT_SUPPORTED;
+        KD_LOG_INFO("leaving clipboard untouched (%zu formats could not be saved)", b->lost);
+        return false;
+    }
     b->saved = true;
     st.had_previous = !b->formats.empty();
-    if (b->lost != 0) {
-        KD_LOG_WARN("clipboard snapshot: %zu format(s) preserved, %zu not preservable",
-                    b->formats.size(), b->lost);
-    }
+    st.temporary = true;
+    st.sequence_at_save = GetClipboardSequenceNumber();
     return true;
 }
 
@@ -912,43 +910,65 @@ bool clipboard_set_utf8(std::string_view utf8, ClipboardGuardState& st, uint32_t
         GlobalUnlock(block.h);
     }
 
+    GlobalBlock exclusion;
+    UINT exclude = 0;
+    if (st.temporary) {
+        exclude = RegisterClipboardFormatW(L"ExcludeClipboardContentFromMonitorProcessing");
+        exclusion.h = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, sizeof(DWORD));
+        if (!exclude || !exclusion.h) return false;
+    }
     {
         if (!open_clipboard_with_retry(os_error)) return false;
         ClipboardCloser closer;
         closer.open = true;
+        if (st.temporary && GetClipboardSequenceNumber() != st.sequence_at_save) {
+            if (os_error) *os_error = ERROR_RETRY;
+            return false;
+        }
         if (EmptyClipboard() == FALSE) {
             if (os_error != nullptr) *os_error = GetLastError();
             return false;
         }
+        if (st.temporary) {
+            if (!SetClipboardData(exclude, exclusion.h)) {
+                st.sequence_at_set = GetClipboardSequenceNumber();
+                return false;
+            }
+            exclusion.release();
+        }
         if (SetClipboardData(CF_UNICODETEXT, block.h) == nullptr) {
+            st.sequence_at_set = GetClipboardSequenceNumber();
             if (os_error != nullptr) *os_error = GetLastError();
             return false;  // ~GlobalBlock frees it: ownership only transfers on success
         }
         block.release();
+        st.sequence_at_set = GetClipboardSequenceNumber();
         // Windows synthesises CF_TEXT / CF_OEMTEXT / CF_LOCALE from CF_UNICODETEXT, so targets
         // that ask for ANSI text still get it. We publish the Unicode form only, on purpose: an
         // explicit CF_TEXT would be a lossy copy of the same string and could disagree with it.
-    }  // CloseClipboard happens here — the sequence number must be read *after* it
-
-    st.sequence_at_set = static_cast<uint32_t>(GetClipboardSequenceNumber());
+    }
+    if (!st.temporary) st.sequence_at_set = GetClipboardSequenceNumber();
     return true;
 }
 
 // ─── The ownership check plan.md §7 gates on ────────────────────────────────────────────────
 //
-// Restore only if the clipboard sequence number is still the one we recorded when we set our
-// text. If it moved, someone — the user pressing Ctrl+C, a clipboard manager, the target app
-// itself — has put something there since, and overwriting it with a snapshot taken before our own
-// injection would destroy work the user did in between. Leaving our dictated text on the
-// clipboard is the lesser harm and is what plan.md §1.7 chooses.
-// Does the clipboard still hold exactly this text? **Called with the clipboard already open**,
-// because its one caller is in the middle of deciding whether to empty it and reopening between
-// the question and the answer would put a window back into the race the question is about.
-//
-// A pointer comparison would be wrong: a clipboard manager that re-publishes our string hands
-// back a different handle holding the same characters, and that is the case this exists to call
-// "still ours".
+// Called with the clipboard open. Synthesized text formats are harmless.
+// New HTML, rich text or an image can represent another copy even if its
+// plain text happens to match ours.
 bool clipboard_text_equals(std::wstring_view ours) {
+    const UINT exclusion = RegisterClipboardFormatW(L"ExcludeClipboardContentFromMonitorProcessing");
+    UINT fmt = 0;
+    for (;;) {
+        SetLastError(ERROR_SUCCESS);
+        fmt = EnumClipboardFormats(fmt);
+        if (!fmt) {
+            if (GetLastError() != ERROR_SUCCESS) return false;
+            break;
+        }
+        if (fmt != CF_UNICODETEXT && fmt != CF_TEXT && fmt != CF_OEMTEXT &&
+            fmt != CF_LOCALE && fmt != exclusion) return false;
+    }
     HANDLE h = GetClipboardData(CF_UNICODETEXT);
     if (h == nullptr) return false;
     const wchar_t* p = static_cast<const wchar_t*>(GlobalLock(h));
@@ -966,10 +986,9 @@ void clipboard_restore(ClipboardBackup* b, ClipboardGuardState& st, std::wstring
     st.skipped_because_changed = false;
     if (b == nullptr || !b->saved) return;
 
-    const uint32_t now = static_cast<uint32_t>(GetClipboardSequenceNumber());
-    const bool moved = now != st.sequence_at_set;
-
     if (!open_clipboard_with_retry(nullptr)) return;
+    const uint32_t now = GetClipboardSequenceNumber();
+    const bool moved = now != st.sequence_at_set;
     ClipboardCloser closer;
     closer.open = true;
 
@@ -988,10 +1007,7 @@ void clipboard_restore(ClipboardBackup* b, ClipboardGuardState& st, std::wstring
     // the user's own clipboard was never once put back. The setting silently became "kvit-dictate
     // takes your clipboard", which is precisely the outcome the guard exists to prevent.
     //
-    // So the sequence number now decides only whether to look. What decides the answer is
-    // whether CF_UNICODETEXT still holds the string we put there: if it does, nothing the user
-    // would miss has arrived, whoever bumped the counter, and restoring destroys only our own
-    // text. If it does not, somebody really did copy something and it stays.
+    // After a sequence change, check both the text and the formats before restoring.
     if (moved && !clipboard_text_equals(ours)) {
         st.skipped_because_changed = true;
         KD_LOG_INFO("clipboard changed under us (seq %u -> %u) and no longer holds our text; "
@@ -1009,6 +1025,7 @@ void clipboard_restore(ClipboardBackup* b, ClipboardGuardState& st, std::wstring
     // so the only thing destroyed here is our own text.
     if (EmptyClipboard() == FALSE) return;
 
+    size_t restored = 0;
     for (const SavedFormat& sf : b->formats) {
         GlobalBlock block;
         block.h = GlobalAlloc(GMEM_MOVEABLE, sf.bytes.size());
@@ -1018,6 +1035,7 @@ void clipboard_restore(ClipboardBackup* b, ClipboardGuardState& st, std::wstring
         std::memcpy(dst, sf.bytes.data(), sf.bytes.size());
         GlobalUnlock(block.h);
         if (SetClipboardData(sf.format, block.h) != nullptr) {
+            ++restored;
             block.release();
         }
         // On failure ~GlobalBlock frees the copy and that format is simply gone. Continuing is
@@ -1026,7 +1044,7 @@ void clipboard_restore(ClipboardBackup* b, ClipboardGuardState& st, std::wstring
 
     // An empty backup means the clipboard was empty before we touched it, and an empty clipboard
     // is what "restored" means in that case.
-    st.restored = true;
+    st.restored = restored == b->formats.size();
 }
 
 // ════════════════════════════════════════════════════════════════════════════════════════════
@@ -1269,6 +1287,20 @@ bool paste_watch_run_now(const char* why, bool may_defer) {
 ClipboardBackup* paste_watch_adopt() {
     PendingPaste& p = pending_paste();
     if (!p.active) return nullptr;
+    if (GetClipboardSequenceNumber() != p.sequence_at_set) {
+        // Windows may have synthesized ANSI formats when we closed the clipboard.
+        // As in clipboard_restore, distinguish that from a new copy.
+        bool ours = false;
+        if (open_clipboard_with_retry(nullptr)) {
+            ClipboardCloser closer;
+            closer.open = true;
+            ours = clipboard_text_equals(p.text);
+        }
+        if (!ours) {
+            paste_watch_run_now("clipboard changed between pastes", false);
+            return nullptr;
+        }
+    }
     cancel_restore_timer();
     ClipboardBackup* b = p.backup;
     if (p.report_to != nullptr) p.report_to->restore_pending = false;
@@ -1821,20 +1853,33 @@ InjectResult Injector::Impl::inject_via_clipboard(const TargetIdentity& target,
     // our own dictation on the clipboard. Snapshotting now would preserve *that* — which is how
     // the second of two injections in one session (main.cpp flushes, then injects the suffix)
     // would end up "restoring" the first one's text and keeping it for good.
+    const uint32_t before_adopt = GetClipboardSequenceNumber();
     injector_detail::ClipboardBackup* adopted = injector_detail::paste_watch_adopt();
     BackupHolder backup(adopted);
 
     uint32_t err = 0;
     if (adopted != nullptr) {
+        last_clipboard.temporary = true;
+        last_clipboard.sequence_at_save = before_adopt;
         last_clipboard.had_previous =
             injector_detail::clipboard_backup_format_count(backup.p) != 0;
     } else if (!injector_detail::clipboard_save(backup.p, last_clipboard, &err)) {
+        // Never turn a newline into an unexpected Enter in a chat or terminal.
+        if (err == ERROR_NOT_SUPPORTED && utf8_text.find_first_of("\r\n\t") == utf8_text.npos) {
+            auto typed = inject_via_sendinput(target, utf8_text, t0);
+            typed.typed_instead = true;
+            return typed;
+        }
         r.os_error = err;
-        r.detail = "could not open the clipboard to snapshot it";
+        r.detail = "could not safely replace the clipboard";
         return finish(InjectStatus::ClipboardUnavailable);
     }
 
     if (!injector_detail::clipboard_set_utf8(utf8_text, last_clipboard, &err)) {
+        if (last_clipboard.sequence_at_set || adopted) {
+            if (!last_clipboard.sequence_at_set) last_clipboard.sequence_at_set = before_adopt;
+            injector_detail::clipboard_restore(backup.p, last_clipboard, L"");
+        }
         r.os_error = err;
         r.detail = "could not place text on the clipboard";
         return finish(InjectStatus::ClipboardUnavailable);

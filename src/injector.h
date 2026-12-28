@@ -112,6 +112,7 @@ struct InjectResult {
     uint32_t os_error = 0;
     uint64_t elapsed_us = 0;     // feeds the UI/commit-delay term of plan.md §3 Phase 2 item 4
     std::string detail;
+    bool typed_instead = false;  // Clipboard contents could not safely be replaced.
 };
 
 // ─── Target identity ────────────────────────────────────────────────────────────────────────
@@ -150,18 +151,8 @@ bool validate_target(const TargetIdentity& t);
 // True when the secure desktop is active (UAC / lock screen). Injection is refused outright.
 bool secure_desktop_active();
 
-// Put text on the clipboard and leave it there. **Not** part of the injection path.
-//
-// The clipboard *injection* method sets, pastes and then restores the previous contents
-// (ClipboardGuardState). This does the opposite deliberately: it is the last resort for text that
-// has nowhere else to go — a whole session accumulated under Cadence::EndOfSession when the
-// target window has since lost focus — so the user can press Ctrl+V and get it back. Restoring
-// would defeat the entire purpose, which is why this is a separate entry point rather than a flag
-// on the other one.
-//
-// Overwrites whatever the user had copied. That is a real cost, and it is the lesser one against
-// silently discarding minutes of dictation; the caller is expected to say so in the log and the
-// tray. UI thread only, like everything else here.
+// Explicit Copy or Cut only. This permanently replaces the clipboard, so an
+// automatic retry or recovery must never use it. Call from the UI thread.
 bool set_clipboard_text(std::string_view utf8);
 
 // Read CF_UNICODETEXT off the clipboard. Returns false when the clipboard holds no text, cannot
@@ -220,6 +211,8 @@ const InjectionMark& injection_mark();
 // must treat pending as "it is, and it is about to be taken back".
 struct ClipboardGuardState {
     uint32_t sequence_at_set = 0;
+    uint32_t sequence_at_save = 0;
+    bool temporary = false;
     bool had_previous = false;
     bool restored = false;
     bool skipped_because_changed = false;  // the honest outcome; surfaced in diagnostics

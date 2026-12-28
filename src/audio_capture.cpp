@@ -42,6 +42,21 @@
 #include "util/utf8.h"
 
 namespace kd::audio {
+
+float input_level(const AudioChunk& chunk, float previous) noexcept {
+    if (!chunk.samples || !chunk.count) return previous;
+    int peak = 0;
+    for (size_t i = 0; i < chunk.count; ++i)
+        peak = std::max(peak, std::abs(static_cast<int>(chunk.samples[i])));
+
+    // Use the same -52 dBFS floor for both displays. Rise immediately and
+    // decay by a quarter of the remaining distance per capture chunk.
+    constexpr float floor_db = -52.0f;
+    const float db = peak ? 20.0f * std::log10(static_cast<float>(peak) / 32768.0f) : floor_db;
+    const float target = std::clamp((db - floor_db) / -floor_db, 0.0f, 1.0f);
+    return target > previous ? target : previous + (target - previous) * 0.25f;
+}
+
 namespace {
 
 // ═══════════════════════════════════════════════════════════════════════════════════════════

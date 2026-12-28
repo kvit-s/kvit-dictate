@@ -208,6 +208,7 @@ std::wstring build_translator_command_line(const std::filesystem::path& image,
     append_quoted_arg(cmd, std::to_wstring(parent_pid));
 
     // A switch, not a value: the key itself goes down the child's stdin (see `launch`).
+    if (spec.probe_service && !spec.on_device) append_quoted_arg(cmd, L"--probe-service");
     if (!spec.api_key.empty() && !spec.on_device) append_quoted_arg(cmd, L"--api-key-stdin");
 
     // There is deliberately no --silero-model and no environment block: openai-translator.md
@@ -351,7 +352,7 @@ Result<std::string> Translator::start(const TranslatorSpec& spec_in) {
     }
     // The child reads one line of stdin, so a key with a line break in it would arrive cut short
     // and fail as "refused" with nothing saying why.
-    if (const std::string why = validate_api_key(spec.api_key); !why.empty()) {
+    if (const std::string why = validate_api_key(spec.api_key, spec.service_url); !why.empty()) {
         return Status{StatusCode::InvalidArgument, why};
     }
 

@@ -9,6 +9,8 @@
 // Input convention throughout: `ages` is oldest-first, matching what `prune_store` hands over.
 
 #include <algorithm>
+#include <chrono>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -164,4 +166,69 @@ KD_TEST(corpus, the_history_page_escapes_text_and_groups_by_day) {
     KD_CHECK(page.find("2 dictations, 7 Nov 2026 &ndash; 8 Nov 2026") != std::string::npos);
     KD_CHECK(page.find("1 session with nothing said not listed") != std::string::npos);
     KD_CHECK(page.find("data-dir=\"20261107-080000-s2\"") == std::string::npos);
+}
+
+KD_TEST(corpus, only_app_recordings_are_pruned_even_in_a_shared_directory) {
+    namespace fs = std::filesystem;
+    kd::CorpusConfig cfg;
+    cfg.enabled = true;
+    cfg.dir = fs::temp_directory_path() /
+              ("kd-prune-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    KD_REQUIRE(fs::create_directory(cfg.dir));
+    const auto old = fs::file_time_type::clock::now() - std::chrono::hours(120);
+    const auto unrelated = cfg.dir / "Drawings";
+    KD_REQUIRE(fs::create_directory(unrelated));
+    std::ofstream(unrelated / "notes.txt") << std::string(2048, 'x');
+    fs::last_write_time(unrelated, old);
+    const auto fake = cfg.dir / "20250604-170001-other";
+    KD_REQUIRE(fs::create_directory(fake));
+    std::ofstream(fake / "events.jsonl") << "{}";
+    std::ofstream(fake / "audio.wav") << "unrelated";
+    fs::last_write_time(fake, old);
+    kd::Corpus c;
+    const auto make = [&](const char* id) {
+        KD_REQUIRE(c.open(cfg, id, kd::json::Value::object()).ok());
+        c.close("test", kd::json::Value::object());
+        return c.session_dir();
+    };
+    const auto mixed = make("mixed");
+    std::ofstream(mixed / "notes.txt") << "keep";
+    fs::last_write_time(mixed, old);
+    const auto nested = make("nested");
+    KD_REQUIRE(fs::create_directory(nested / "other"));
+    fs::last_write_time(nested, old);
+    const auto expired = make("expired");
+    fs::last_write_time(expired, old);
+    make("recent");
+    cfg.max_age_days = 1;
+    cfg.max_bytes = 1024;
+    make("new");
+    KD_CHECK(!fs::exists(expired));
+    KD_CHECK(fs::exists(mixed / "notes.txt"));
+    KD_CHECK(fs::exists(nested / "other"));
+    KD_CHECK(fs::exists(unrelated / "notes.txt"));
+    KD_CHECK(fs::exists(fake / "audio.wav"));
+    KD_CHECK(!c.open(cfg, "../invalid", kd::json::Value::object()).ok());
+    fs::remove_all(cfg.dir);
+}
+
+KD_TEST(corpus, skipping_a_recording_removes_only_its_files_and_stops_writing) {
+    namespace fs = std::filesystem;
+    kd::CorpusConfig cfg;
+    cfg.enabled = true;
+    cfg.dir = fs::temp_directory_path() /
+              ("kd-skip-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    kd::Corpus recording;
+    KD_REQUIRE(recording.open(cfg, "skip", kd::json::Value::object()).ok());
+    const auto dir = recording.session_dir();
+    std::ofstream(dir / "notes.txt") << "keep";
+    KD_REQUIRE(recording.discard());
+    KD_CHECK(!recording.active());
+    recording.event("late", kd::json::Value::object());
+    KD_CHECK(!fs::exists(dir / "audio.wav"));
+    KD_CHECK(!fs::exists(dir / "events.jsonl"));
+    KD_CHECK(fs::exists(dir / "notes.txt"));
+    fs::remove(dir / "notes.txt");
+    fs::remove(dir);
+    fs::remove(cfg.dir);
 }

@@ -107,16 +107,19 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          KD_RELEASE_TAG: ${{ steps.version.outputs.tag }}
         run: |
           $v = '${{ steps.version.outputs.version }}'
-          $tag = '${{ steps.version.outputs.tag }}'
+          $tag = $env:KD_RELEASE_TAG
           $files = @("dist/kvit-dictate-$v-setup.exe", "dist/kvit-dictate-$v-win-x64.zip", 'dist/SHA256SUMS.txt')
           # A re-run of the same tag replaces the files instead of failing on an existing release.
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag @files --clobber
+            if ($LASTEXITCODE -ne 0) { throw 'upload failed' }
+            gh release edit $tag --title "kvit-dictate $tag"
           } else {
-            $flags = @('--title', "kvit-dictate $v", '--notes-file', 'packaging/windows/release-notes.md', '--verify-tag')
+            $flags = @('--title', "kvit-dictate $tag", '--notes-file', 'packaging/windows/release-notes.md', '--verify-tag')
             if ('${{ steps.version.outputs.prerelease }}' -eq 'True') { $flags += '--prerelease' }
             gh release create $tag @files @flags
           }

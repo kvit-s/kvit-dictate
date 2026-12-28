@@ -155,6 +155,8 @@ struct OpenAiBackendConfig {
     // OpenRouter wants one, a LAN box does not. Arrives on stdin, never on the command line
     // (main.cpp, `--api-key-stdin`), and is never logged.
     std::string api_key;
+    // Settings Test sends a request without audio even for a service without a key.
+    bool probe_service = false;
 };
 
 // The utterance buffer, with no network in it. Split out so the hop cadence can be tested

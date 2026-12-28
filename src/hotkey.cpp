@@ -452,7 +452,7 @@ void InputFilter::set_key_down_probe(KeyDownProbe probe, void* ctx) noexcept {
 
 void InputFilter::begin_session_state(uint64_t now_ms) noexcept {
     for (size_t i = 0; i < kVkWords; ++i) down_at_activation_[i] = down_[i];
-    session_active_ = true;
+    activation_ = Activation::Requested;
     session_started_ms_ = now_ms;
     // A session starts dictating, never editing (docs/editing.md §1), and the fail-open latch is
     // per-session by definition — §10.1 says the filter stops swallowing "permanently, for that
@@ -476,15 +476,19 @@ void InputFilter::note_session_started(uint64_t now_ms) {
     //
     // So this entry point is a confirmation, not the trigger. It still does the full job when a
     // session is started by some path other than the hotkey (the tray menu, a test).
-    if (!session_active_) {
+    // Esc can reach the hook before a slow start returns to the UI thread.
+    // Ignore that late confirmation until the UI acknowledges cancellation.
+    if (activation_ == Activation::Cancelled) return;
+    if (activation_ != Activation::Requested) {
         begin_session_state(now_ms);
     } else {
         session_started_ms_ = now_ms;
     }
+    activation_ = Activation::Confirmed;
 }
 
 void InputFilter::note_session_ended() {
-    session_active_ = false;
+    activation_ = Activation::Idle;
     session_started_ms_ = 0;
     // The session is over by some route other than the release — Esc, a stop-on-input click, the
     // silence timer. The binding may well still be held, and its release must then mean nothing:
@@ -730,7 +734,7 @@ FilterOutcome InputFilter::on_event(const InputEvent& e) {
     // Latched, not sampled: §10.1 says the hook stops swallowing "permanently, for that session".
     // A UI thread that recovers mid-session would otherwise re-enter a mode the user has already
     // been thrown out of, halfway through whatever they typed to get out of it.
-    if (session_active_ && editing_.enabled && !ui_fail_open_) {
+    if (session_active() && editing_.enabled && !ui_fail_open_) {
         const int32_t behind = static_cast<int32_t>(static_cast<uint32_t>(e.time_ms) -
                                                     static_cast<uint32_t>(ui_heartbeat_ms_));
         if (behind > static_cast<int32_t>(kUiStaleMs)) {
@@ -850,7 +854,7 @@ FilterOutcome InputFilter::on_key_event(const InputEvent& e, bool down) {
         out.swallow = true;  // including auto-repeats: the target must never see this key
         if (!hotkey_chord_consumed_) {
             hotkey_chord_consumed_ = true;  // one action per physical press, not per repeat
-            if (!session_active_) {
+            if (!session_active()) {
                 out.activate = true;
                 begin_session_state(e.time_ms);
                 ptt_held_ = spec_.push_to_talk;
@@ -910,7 +914,13 @@ FilterOutcome InputFilter::on_key_event(const InputEvent& e, bool down) {
         return out;
     }
 
-    if (!session_active_) return out;
+    // Esc releases capture on the first press. Keep its repeats paired with
+    // that press until key-up, even if the UI has already acknowledged it.
+    if (e.vk == vk::kEscape && was_down && bit_test(swallowed_down_, e.vk)) {
+        out.swallow = true;
+        return out;
+    }
+    if (!session_active()) return out;
 
     // ── Esc cancels, and is consumed ─────────────────────────────────────────────────────────
     //
@@ -935,7 +945,13 @@ FilterOutcome InputFilter::on_key_event(const InputEvent& e, bool down) {
     if (e.vk == vk::kEscape) {
         out.swallow = true;
         bit_set(swallowed_down_, e.vk);
-        if (!was_down) out.cancel = true;
+        if (!was_down) {
+            out.cancel = true;
+            // Release the keyboard here, even if the UI is blocked and cannot
+            // receive the cancellation yet. Keep the matching key-up consumed.
+            note_session_ended();
+            activation_ = Activation::Cancelled;
+        }
         return out;
     }
 
@@ -1102,7 +1118,7 @@ FilterOutcome InputFilter::on_mouse_event(const InputEvent& e) {
             // middle-click pastes on X11, so neither indicates where the insertion point is.
             if (e.left_button) out.click_captured = true;
             // Every other button stops the session — plan.md §1.8's "any real click".
-            if (session_active_) {
+            if (session_active()) {
                 out.stop_on_input = true;
                 out.stop_reason = StopInputReason::MouseClick;
             }
@@ -1151,7 +1167,9 @@ bool InputFilter::failed_open() const noexcept { return ui_fail_open_; }
 uint32_t InputFilter::failed_open_behind_ms() const noexcept { return ui_behind_ms_; }
 
 bool InputFilter::composing() const noexcept {
-    return session_active_ && editing_.enabled && !ui_fail_open_;
+    // A responsive UI can still refuse a request (for example, no foreground
+    // window). A hotkey press alone must never redirect typing to the preview.
+    return activation_ == Activation::Confirmed && editing_.enabled && !ui_fail_open_;
 }
 
 bool InputFilter::editing_active() const noexcept { return editing_active_; }
@@ -1172,7 +1190,9 @@ bool InputFilter::point_in_pill(int32_t x, int32_t y) const noexcept {
     return x >= pill_left_ && x < pill_right_ && y >= pill_top_ && y < pill_bottom_;
 }
 
-bool InputFilter::session_active() const noexcept { return session_active_; }
+bool InputFilter::session_active() const noexcept {
+    return activation_ == Activation::Requested || activation_ == Activation::Confirmed;
+}
 
 bool InputFilter::is_key_down(uint32_t v) const noexcept { return bit_test(down_, v); }
 
@@ -1240,8 +1260,6 @@ namespace {
 // Private messages, posted by the hook callback to its OWN thread queue. Everything here is work
 // that must not happen inside the callback.
 constexpr UINT kHookMsgSetSpec = WM_USER + 1;        // lParam: new HotkeySpec*, owned by the loop
-constexpr UINT kHookMsgSessionStarted = WM_USER + 2;
-constexpr UINT kHookMsgSessionEnded = WM_USER + 3;
 constexpr UINT kHookMsgSuppressStart = WM_USER + 4;
 constexpr UINT kHookMsgSetMark = WM_USER + 5;        // wParam: dwExtraInfo mark
 constexpr UINT kHookMsgSetEditing = WM_USER + 6;     // lParam: new EditingConfig*, owned by the loop
@@ -1281,6 +1299,8 @@ private:
     HHOOK h_ = nullptr;
 };
 
+enum class SessionChange : uint8_t { None, Started, Ended };
+
 struct HookRuntime {
     // ── Owner-thread state ───────────────────────────────────────────────────────────────────
     std::thread thread;
@@ -1298,6 +1318,21 @@ struct HookRuntime {
     ScopedHook kbd;
     ScopedHook mouse;
     InputFilter filter;
+
+    // Apply the latest UI decision before the next input, even if the hook
+    // thread's message queue is full. An end must never be lost or wait behind
+    // more keystrokes. Only the hook thread touches the filter while running.
+    std::atomic<SessionChange> session_change{SessionChange::None};
+
+    void sync_session(uint64_t now_ms) noexcept {
+        if (session_change.load(std::memory_order_acquire) == SessionChange::None) return;
+        const auto change = session_change.exchange(SessionChange::None, std::memory_order_acq_rel);
+        if (change == SessionChange::Ended) {
+            filter.note_session_ended();
+        } else if (change == SessionChange::Started) {
+            filter.note_session_started(now_ms);
+        }
+    }
     DWORD last_event_tick = 0;
 
     // ── Statistics, read from any thread ─────────────────────────────────────────────────────
@@ -1510,6 +1545,7 @@ LRESULT CALLBACK keyboard_proc(int code, WPARAM wparam, LPARAM lparam) {
     rt->last_event_tick = k->time;
     rt->key_events.fetch_add(1, std::memory_order_relaxed);
 
+    rt->sync_session(e.time_ms);
     // docs/editing.md §10.1. A relaxed load of one atomic, handed to the pure filter that owns
     // the decision — the filter is where the comparison lives so that a stale stamp can be
     // injected in a unit test without a hung thread.
@@ -1574,6 +1610,7 @@ LRESULT CALLBACK mouse_proc(int code, WPARAM wparam, LPARAM lparam) {
 
     // The same two reads the keyboard callback makes: the UI thread's heartbeat, and the pill's
     // rectangle. Both are relaxed loads of atomics the UI thread wrote, and neither can block.
+    rt->sync_session(e.time_ms);
     rt->filter.note_ui_heartbeat(rt->ui_heartbeat.load(std::memory_order_relaxed));
     rt->filter.set_pill_rect(rt->pill_left.load(std::memory_order_relaxed),
                              rt->pill_top.load(std::memory_order_relaxed),
@@ -1691,8 +1728,6 @@ void hook_thread_main(HookRuntime* rt, std::promise<Status> ready) {
                 rt->injection_mark = static_cast<uintptr_t>(msg.wParam);
                 rt->filter.set_injection_mark(rt->injection_mark);
                 break;
-            case kHookMsgSessionStarted: rt->filter.note_session_started(GetTickCount64()); break;
-            case kHookMsgSessionEnded: rt->filter.note_session_ended(); break;
             case kHookMsgSuppressStart: suppress_start_menu(rt->injection_mark); break;
             case WM_TIMER: watchdog(rt); break;
             default: break;
@@ -1831,7 +1866,7 @@ void HotkeyManager::note_session_started() {
         rt->filter.note_session_started(GetTickCount64());
         return;
     }
-    PostThreadMessageW(rt->thread_id.load(std::memory_order_acquire), kHookMsgSessionStarted, 0, 0);
+    rt->session_change.store(SessionChange::Started, std::memory_order_release);
 }
 
 void HotkeyManager::set_review_open(bool open) noexcept {
@@ -1861,7 +1896,7 @@ void HotkeyManager::note_session_ended() {
         rt->filter.note_session_ended();
         return;
     }
-    PostThreadMessageW(rt->thread_id.load(std::memory_order_acquire), kHookMsgSessionEnded, 0, 0);
+    rt->session_change.store(SessionChange::Ended, std::memory_order_release);
 }
 
 bool HotkeyManager::is_running() const noexcept {

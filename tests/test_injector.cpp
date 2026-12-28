@@ -26,15 +26,8 @@
 //     exist and be ours to poke at. integrity_from_rid() is where the banding logic lives, and it
 //     is tested exhaustively instead.
 //
-// ─── This suite touches the real system clipboard ───────────────────────────────────────────
-//
-// There is no clipboard seam to mock: the functions under test call OpenClipboard directly, which
-// is the whole point of testing them (the bug class being guarded against is a Win32 sequencing
-// bug, not a logic bug). Each clipboard test therefore snapshots the developer's clipboard through
-// the module's own save path and puts it back afterwards — see ClipboardScope. Formats that
-// clipboard_save() cannot preserve (CF_BITMAP, CF_ENHMETAFILE, the GDI/private ranges — see
-// format_is_copyable in injector.cpp) are NOT restored: if you had a bitmap on the clipboard when
-// you ran this suite, it is gone. That is stated rather than hidden.
+// These tests require a disposable Windows clipboard. Refuse to start if saving
+// the previous contents would lose any format.
 
 #include <windows.h>
 
@@ -966,6 +959,28 @@ KD_TEST(injector, a_sequence_bump_that_left_our_text_alone_still_restores) {
     KD_CHECK(now == L"the user's own copy");
 }
 
+KD_TEST(injector, a_rich_copy_with_the_same_words_is_not_overwritten) {
+    ClipboardScope scope;
+    KD_REQUIRE(scope.ok());
+    KD_REQUIRE(set_raw_text(L"previous item"));
+    Backup backup;
+    ClipboardGuardState st;
+    KD_REQUIRE(save_with_retry(backup.get(), st));
+    KD_REQUIRE(set_with_retry("meeting", st));
+    const UINT exclusion = RegisterClipboardFormatW(L"ExcludeClipboardContentFromMonitorProcessing");
+    KD_CHECK(IsClipboardFormatAvailable(exclusion) != FALSE);
+    KD_REQUIRE(set_raw_text(L"meeting"));
+    const UINT html = RegisterClipboardFormatW(L"HTML Format");
+    KD_REQUIRE(open_for_test());
+    HGLOBAL data = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, 64);
+    const bool added = data && SetClipboardData(html, data);
+    CloseClipboard();
+    KD_REQUIRE(added);
+    kd::injector_detail::clipboard_restore(backup.get(), st, L"meeting");
+    KD_CHECK(st.skipped_because_changed);
+    KD_CHECK(IsClipboardFormatAvailable(html) != FALSE);
+}
+
 KD_TEST(injector, clipboard_set_records_the_sequence_after_closing) {
     // The sequence number has to be read after CloseClipboard: read it while still open and it is
     // the value from before our own change, which would make the ownership check compare our text
@@ -1047,6 +1062,47 @@ KD_TEST(injector, clipboard_restore_without_a_save_does_nothing) {
     KD_CHECK(!st2.restored);
 }
 
+KD_TEST(injector, oversized_bitmap_remains_on_the_clipboard) {
+    ClipboardScope scope;
+    KD_REQUIRE(scope.ok());
+    HGLOBAL image = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT,
+                                sizeof(BITMAPINFOHEADER) + 1920 * 1080 * 4);
+    KD_REQUIRE(image != nullptr);
+    auto* header = static_cast<BITMAPINFOHEADER*>(GlobalLock(image));
+    KD_REQUIRE(header != nullptr);
+    header->biSize = sizeof(BITMAPINFOHEADER);
+    header->biWidth = 1920;
+    header->biHeight = 1080;
+    header->biPlanes = 1;
+    header->biBitCount = 32;
+    GlobalUnlock(image);
+    KD_REQUIRE(open_for_test());
+    const bool posted = EmptyClipboard() && SetClipboardData(CF_DIB, image) != nullptr;
+    CloseClipboard();
+    KD_REQUIRE(posted);
+    Backup backup;
+    ClipboardGuardState st;
+    uint32_t err = 0;
+    KD_CHECK(!kd::injector_detail::clipboard_save(backup.get(), st, &err));
+    KD_CHECK_EQ(err, uint32_t{ERROR_NOT_SUPPORTED});
+    KD_CHECK(IsClipboardFormatAvailable(CF_DIB) != FALSE);
+}
+
+KD_TEST(injector, a_new_copy_between_snapshot_and_paste_wins) {
+    ClipboardScope scope;
+    KD_REQUIRE(scope.ok());
+    KD_REQUIRE(set_raw_text(L"one"));
+    Backup backup;
+    ClipboardGuardState st;
+    KD_REQUIRE(save_with_retry(backup.get(), st));
+    KD_REQUIRE(set_raw_text(L"two"));
+    KD_CHECK(!kd::injector_detail::clipboard_set_utf8("ours", st, nullptr));
+    std::wstring now;
+    bool present = false;
+    KD_REQUIRE(get_raw_text(now, present));
+    KD_CHECK(now == L"two");
+}
+
 KD_TEST(injector, clipboard_save_preserves_multiple_formats) {
     // The save path snapshots every HGLOBAL-backed format, not just CF_UNICODETEXT. Windows
     // synthesises CF_TEXT, CF_OEMTEXT and CF_LOCALE from CF_UNICODETEXT, so a clipboard holding
@@ -1066,6 +1122,8 @@ KD_TEST(injector, clipboard_save_preserves_multiple_formats) {
             std::to_string(kd::injector_detail::clipboard_backup_lost_format_count(backup.get())));
 
     KD_REQUIRE(set_with_retry("ours", st));
+    KD_CHECK(IsClipboardFormatAvailable(
+        RegisterClipboardFormatW(L"ExcludeClipboardContentFromMonitorProcessing")) != FALSE);
     kd::injector_detail::clipboard_restore(backup.get(), st, L"ours");
     KD_REQUIRE(st.restored);
 

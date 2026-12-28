@@ -78,6 +78,7 @@
 
 #include "audio_capture.h"
 #include "ipc_client.h"
+#include <shellapi.h>
 #include "model_download.h"
 #include "translator.h"
 #include "updater.h"
@@ -865,8 +866,8 @@ Status check_model_launchable(const ModelManifest& m, std::string_view model_id)
 //                    "color_pending": "#FF3C3C3C", ... },   // read only under theme "custom"
 //     "audio_device_id": "",
 //     "privacy":   { "log_level": "info", "diagnostics_file_enabled": false,
-//                    "crash_recovery": true,
-//                    "keep_last_submission": true,
+//                    "crash_recovery": false,
+//                    "keep_last_submission": false,
 //                    "corpus": { "enabled": false, "dir": "", "max_bytes": 8589934592,
 //                                "max_age_days": 0, "video_device_id": "", "video_1080p": false },
 //                    "transcript": { "enabled": false, "file": "", "max_bytes": 1048576,
@@ -967,7 +968,9 @@ void Settings::normalise() {
     // so the app, the settings dialog and validate() cannot hold different opinions — and forced
     // rather than merely rejected, because a user who switches cadence back to `immediate`
     // should get a working program, not a settings file that refuses to load.
-    if (stability.cadence != Cadence::EndOfSession) normalizer.enabled = false;
+    // On this PC also excludes sending the recognized text to a saved cleanup URL.
+    if (server.mode == ServerMode::ThisPc || stability.cadence != Cadence::EndOfSession)
+        normalizer.enabled = false;
 
     // Derived, exactly as `session.context` is: the terms the user maintains for the recogniser
     // are the terms the rewriter may not lose. One list to edit, two things protected.
@@ -1044,7 +1047,13 @@ std::string validate_speech_service_url(std::string_view url) {
     return {};
 }
 
-std::string validate_api_key(std::string_view key) {
+std::string validate_api_key(std::string_view key, std::string_view url) {
+    if (!key.empty() && !url.empty()) {
+        const auto parsed = parse_server_url(utf8::to_utf16_or_empty(std::string(url)));
+        if (!parsed || (!parsed->secure && parsed->host != L"localhost" &&
+                        parsed->host != L"127.0.0.1" && parsed->host != L"::1"))
+            return "Use HTTPS before sending an API key to another computer.";
+    }
     if (key.size() > 1024) return "the API key is longer than 1024 characters";
     for (const char c : key) {
         const auto u = static_cast<unsigned char>(c);
@@ -2032,6 +2041,13 @@ enum : int {
     kIdSaveRecordings,
     kIdWebcam,
     kIdVideo1080,
+    kIdCrashRecovery,
+    kIdKeepLast,
+    kIdLocalGuide,
+    kIdMicrophonePrivacy,
+    kIdMicCheck,
+    kIdMicMeter,
+    kIdMicStatus,
 };
 
 constexpr int kPageMain = 0;
@@ -2048,12 +2064,37 @@ constexpr UINT kMsgProbeDone = WM_APP + 41;
 constexpr UINT kMsgModelProgress = WM_APP + 43;
 constexpr UINT kMsgModelDone = WM_APP + 44;
 
+constexpr UINT_PTR kMicTimer = 1;
+constexpr ULONGLONG kMicDurationMs = 15000;
+constexpr wchar_t kMicIdle[] = L"This 15-second check doesn't save or send audio.";
+
+// This sink has no connection to the recognizer, recording files or webcam.
+// Only a level and a flag cross from the capture thread to the window.
+struct MicrophoneCheck final : audio::IAudioSink {
+    std::atomic<float> level{0};
+    std::atomic<bool> heard_sound{false};
+    ULONGLONG deadline = 0;
+    unsigned seconds_shown = 0;
+    audio::AudioCapture capture;  // destroyed first, so callbacks stop before the atomics go away
+
+    void on_audio(const audio::AudioChunk& chunk) override {
+        const float next = audio::input_level(chunk, level.load(std::memory_order_relaxed));
+        level.store(next, std::memory_order_relaxed);
+        if (next > 0.08f) heard_sound.store(true, std::memory_order_relaxed);
+    }
+    void on_device_change(const audio::DeviceInfo&, bool) override {}
+    void on_discontinuity(uint32_t, const char*) override {}
+};
+
 struct DialogState {
     Settings settings;                       // the working copy; only copied out on OK
     const ModelManifest* manifest = nullptr;
     std::vector<audio::DeviceInfo> devices;  // parallel to the audio combo's items, minus item 0
     std::vector<webcam::Device> cameras;
+    std::unique_ptr<MicrophoneCheck> mic;
     std::vector<HWND> page_controls[kPageCount];
+    std::vector<HWND> service_controls;
+    std::vector<HWND> local_controls;
     HFONT font = nullptr;
     int dpi = 96;
     // main.cpp's window, which runs the update flow. Kept here rather than asked of Windows:
@@ -2375,6 +2416,70 @@ std::vector<std::string> terms_from_text(const std::wstring& text) {
     return out;
 }
 
+std::string selected_microphone(HWND dlg, const DialogState& st) {
+    const auto i = SendDlgItemMessageW(dlg, kIdAudioDevice, CB_GETCURSEL, 0, 0);
+    if (i <= 0 || static_cast<size_t>(i) > st.devices.size()) return {};
+    return st.devices[static_cast<size_t>(i - 1)].id;
+}
+
+void stop_mic_check(HWND dlg, DialogState& st, const wchar_t* message = nullptr) {
+    if (!st.mic) return;
+    KillTimer(dlg, kMicTimer);
+    st.mic->capture.stop();
+    const bool sound = st.mic->heard_sound.load(std::memory_order_relaxed);
+    st.mic.reset();
+    if (st.owner) SendMessageW(st.owner, WM_COMMAND, kCommandMicrophoneCheck, 0);
+    SetDlgItemTextW(dlg, kIdMicCheck, L"Check microphone");
+    SendDlgItemMessageW(dlg, kIdMicMeter, PBM_SETPOS, 0, 0);
+    if (!message) message = sound ? L"Check stopped. Sound detected."
+                                  : L"No sound detected. Check mute and device.";
+    SetDlgItemTextW(dlg, kIdMicStatus, message);
+}
+
+void update_mic_check(HWND dlg, DialogState& st) {
+    if (!st.mic) return;
+    auto& mic = *st.mic;
+    const auto now = GetTickCount64();
+    if (!mic.capture.is_running()) {
+        stop_mic_check(dlg, st, L"Input stopped. Select a microphone and try again.");
+        return;
+    }
+    if (now >= mic.deadline) {
+        stop_mic_check(dlg, st);
+        return;
+    }
+    const auto position = static_cast<WPARAM>(100 * mic.level.load(std::memory_order_relaxed));
+    SendDlgItemMessageW(dlg, kIdMicMeter, PBM_SETPOS, position, 0);
+    const auto left = static_cast<unsigned>((mic.deadline - now + 999) / 1000);
+    if (left == mic.seconds_shown) return;
+    mic.seconds_shown = left;
+    const wchar_t* prompt = left > 12 ? L"Speak to check the level." : L"No input yet. Check mute.";
+    if (mic.heard_sound.load(std::memory_order_relaxed)) prompt = L"Sound detected.";
+    SetDlgItemTextW(dlg, kIdMicStatus, (std::wstring(prompt) + L" Stops in " + std::to_wstring(left) + L" s.").c_str());
+}
+
+void start_mic_check(HWND dlg, DialogState& st) {
+    if (st.page != kPageMain || st.mic) return;
+    if (st.owner && !SendMessageW(st.owner, WM_COMMAND, kCommandMicrophoneCheck, 1)) {
+        SetDlgItemTextW(dlg, kIdMicStatus, L"Finish dictating before checking the microphone.");
+        return;
+    }
+    st.mic = std::make_unique<MicrophoneCheck>();
+    audio::CaptureConfig cfg;
+    cfg.device_id = selected_microphone(dlg, st);
+    if (!st.mic->capture.start(cfg, st.mic.get()).ok()) {
+        stop_mic_check(dlg, st, L"Can't open mic. Check device and Windows permissions.");
+        return;
+    }
+    if (!SetTimer(dlg, kMicTimer, 50, nullptr)) {
+        stop_mic_check(dlg, st, L"Could not start the level meter. Try again.");
+        return;
+    }
+    st.mic->deadline = GetTickCount64() + kMicDurationMs;
+    SetDlgItemTextW(dlg, kIdMicCheck, L"Stop check");
+    update_mic_check(dlg, st);
+}
+
 // ─── The Server page (release-plan.md §2.2) ─────────────────────────────────────────────────
 
 // docs/protocol.md §2.8: a sentence, never a block. The user's network is not this program's to
@@ -2388,40 +2493,27 @@ ServerMode mode_of(HWND dlg) {
                                                                       : ServerMode::Local;
 }
 
-// Everything under the speech-service radio belongs to it, and is greyed while This PC is chosen:
-// there is no address, no model to name and no key to send. Disabled rather than cleared, so
-// switching back finds what was typed.
+// Both groups occupy the same space. Keep the values when switching and hide
+// the inactive group, including its labels and tab stops.
+void show_speech_controls(HWND dlg, const DialogState& st) {
+    const bool local = mode_of(dlg) == ServerMode::ThisPc;
+    for (HWND h : st.service_controls)
+        ShowWindow(h, st.page == kPageMain && !local ? SW_SHOW : SW_HIDE);
+    for (HWND h : st.local_controls)
+        ShowWindow(h, st.page == kPageMain && local ? SW_SHOW : SW_HIDE);
+}
+
 void update_server_mode_ui(HWND dlg) {
-    const bool this_pc = mode_of(dlg) == ServerMode::ThisPc;
-    set_cue(GetDlgItem(dlg, kIdServerUrl),
-            this_pc ? L"not needed: the model runs on this PC" : L"http://your-gpu-box.lan:10301");
-    EnableWindow(GetDlgItem(dlg, kIdServerUrl), this_pc ? FALSE : TRUE);
-    EnableWindow(GetDlgItem(dlg, kIdServerModel), this_pc ? FALSE : TRUE);
-    EnableWindow(GetDlgItem(dlg, kIdServerApiKey), this_pc ? FALSE : TRUE);
-
-    // Live preview is a question only a speech service asks (docs/settings-review.md §4): there
-    // every preview sends the audio again, which a paid service charges for. On this PC it costs
-    // nothing and is always on (ServerSettings::live_preview_in_effect), so the box is greyed and
-    // ticked — which, unlike the greyed tick Windows speech once had here, is the truth. What the
-    // user chose for a service is kept in DialogState and comes back with the radio.
-    EnableWindow(GetDlgItem(dlg, kIdServerLivePreview), this_pc ? FALSE : TRUE);
-    if (const auto* st = reinterpret_cast<const DialogState*>(GetWindowLongPtrW(dlg, GWLP_USERDATA));
-        st != nullptr) {
-        CheckDlgButton(dlg, kIdServerLivePreview,
-                       this_pc || st->live_preview_choice ? BST_CHECKED : BST_UNCHECKED);
-    }
-    SetWindowTextW(GetDlgItem(dlg, kIdServerLivePreviewNote),
-                   this_pc ? L"Always on with the model on this PC."
-                           : L"A paid service charges more for it: the audio is sent again "
-                             L"every second.");
-
-    // The vocabulary goes to a speech service; the model on this PC takes none
-    // (NemotronBackend::set_context). Greyed, with the reason above it, rather than hidden: the
-    // words are still there for the day the user points it at a service.
-    EnableWindow(GetDlgItem(dlg, kIdContextTerms), this_pc ? FALSE : TRUE);
-    SetWindowTextW(GetDlgItem(dlg, kIdContextNote),
-                   this_pc ? L"Used by a speech service only; the model on this PC ignores them."
-                           : L"Names and terms to spell your way, one per line.");
+    auto& st = *reinterpret_cast<DialogState*>(GetWindowLongPtrW(dlg, GWLP_USERDATA));
+    const bool local = mode_of(dlg) == ServerMode::ThisPc;
+    show_speech_controls(dlg, st);
+    CheckDlgButton(dlg, kIdServerLivePreview, st.live_preview_choice ? BST_CHECKED : BST_UNCHECKED);
+    EnableWindow(GetDlgItem(dlg, kIdOk), !st.model_download_running || !local);
+    ++st.probe_generation;
+    SetDlgItemTextW(dlg, kIdServerStatus,
+                    local ? L"Test loads the model without opening your microphone. Cancel lets you finish setup later."
+                          : L"Test checks the transcription address without sending audio.");
+    RedrawWindow(dlg, nullptr, nullptr, RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN);
 }
 
 std::wstring server_warning_for(HWND dlg, const std::wstring& url) {
@@ -2434,9 +2526,8 @@ std::wstring server_warning_for(HWND dlg, const std::wstring& url) {
     }
     const Result<ParsedServerUrl> u = parse_server_url(url);
     if (!u) return L"⚠  " + wide(u.status().message());
-    if (!u->secure && !host_is_private(u->host)) {
-        return L"⚠  Not a private address, and unencrypted: your audio crosses the network "
-               L"in the clear. Use a network you control.";
+    if (!u->secure && u->host != L"localhost" && u->host != L"127.0.0.1" && u->host != L"::1") {
+        return L"HTTP sends audio without encryption. Remote API keys require HTTPS.";
     }
     return {};
 }
@@ -2455,34 +2546,6 @@ std::string trimmed_api_key(HWND dlg) {
     while (!key.empty() && blank(key.front())) key.erase(0, 1);
     while (!key.empty() && blank(key.back())) key.pop_back();
     return narrow(key);
-}
-
-// One line per fact, because this text is what a user will paste into a support conversation.
-std::wstring describe_probe(const ServerProbe& p) {
-    std::wstring out = L"Connected.\r\n";
-    out += L"Server: ";
-    out += p.server_build.empty() ? L"(build id not reported)" : wide(p.server_build);
-    out += L"\r\nModel: " + wide(p.model) + L"  (" + wide(proto::to_string(p.mode)) + L")";
-    if (p.chunk_ms != 0) out += L", " + std::to_wstring(p.chunk_ms) + L" ms chunks";
-    out += p.context_supported ? L"\r\nVocabulary hints: supported"
-                               : L"\r\nVocabulary hints: not supported by this model";
-    out += L"\r\nConnected in " + std::to_wstring(p.connect_ms) + L" ms, ready in " +
-           std::to_wstring(p.ready_ms) + L" ms.";
-    if (p.models.empty()) {
-        out += L"\r\nThis server does not advertise a model list, so the model box is free "
-               L"text. Leave it empty to take whatever it serves.";
-    } else {
-        out += L"\r\nModels offered:";
-        for (const proto::ModelInfo& mi : p.models) {
-            out += L"\r\n    " + wide(mi.id);
-            if (mi.mode.has_value()) {
-                out += L"  (";
-                out += wide(proto::to_string(*mi.mode));
-                out += L")";
-            }
-        }
-    }
-    return out;
 }
 
 // ─── The Nemotron model, for "This PC" ──────────────────────────────────────────────────────
@@ -2506,9 +2569,8 @@ void refresh_model_ui(HWND dlg, const DialogState& st) {
                                 : (L"Download speech model (" + size + L")").c_str());
     EnableWindow(button, have ? FALSE : TRUE);
     SetWindowTextW(GetDlgItem(dlg, kIdModelStatus),
-                   have ? L"The model is here. Nothing you say leaves this computer."
-                        : L"Once, from Microsoft's model catalog. After that, nothing you say "
-                          L"leaves this computer.");
+                   have ? L"English only. With this option, the app processes speech and text on this PC."
+                        : L"English only. Runs on your CPU. Allow 1 GB of space for setup. Downloads from Microsoft.");
 }
 
 // The hotkey as the combo shows it, for a sentence that tells the user what to press.
@@ -2522,14 +2584,6 @@ std::wstring hotkey_shown(HWND dlg) {
     SendMessageW(hk, CB_GETLBTEXT, static_cast<WPARAM>(i), reinterpret_cast<LPARAM>(text.data()));
     text.resize(static_cast<size_t>(n));
     return text;
-}
-
-// docs/settings-review.md §5: what a first run is told once the model is here. "OK" first,
-// because nothing in this window takes effect until it is pressed.
-std::wstring ready_sentence(HWND dlg) {
-    const bool hold = IsDlgButtonChecked(dlg, kIdPushToTalk) == BST_CHECKED;
-    return L"Ready. Press OK, then " + std::wstring(hold ? L"hold " : L"press ") +
-           hotkey_shown(dlg) + L" anywhere and talk.";
 }
 
 // Which of the two is up in the status line's place: the progress bar while a download runs, the
@@ -2550,7 +2604,13 @@ void sync_model_progress(HWND dlg, const DialogState& st) {
 // stays in `<dir>.partial` and the next press carries on from the first file not yet complete.
 void start_model_download(HWND dlg, DialogState& st) {
     if (st.model_download_running) return;
+    ++st.probe_generation;
     st.model_download_running = true;
+    if (mode_of(dlg) == ServerMode::ThisPc) {
+        EnableWindow(GetDlgItem(dlg, kIdOk), FALSE);
+        SetDlgItemTextW(dlg, kIdServerStatus, L"Keep Settings open while downloading. "
+                        L"Cancel stops the download. Try again later to reuse completed files.");
+    }
     st.model_download_cancel = std::make_shared<std::atomic<bool>>(false);
     EnableWindow(GetDlgItem(dlg, kIdModelDownload), FALSE);
     SetWindowTextW(GetDlgItem(dlg, kIdModelDownload), L"Downloading…");
@@ -2620,7 +2680,7 @@ void start_server_test(HWND dlg, DialogState& st) {
             SetWindowTextW(GetDlgItem(dlg, kIdServerStatus), wide(why).c_str());
             return;
         }
-        if (const std::string why = validate_api_key(api_key); !why.empty()) {
+        if (const std::string why = validate_api_key(api_key, narrow(url)); !why.empty()) {
             SetWindowTextW(GetDlgItem(dlg, kIdServerStatus), wide("API key: " + why).c_str());
             return;
         }
@@ -2638,18 +2698,7 @@ void start_server_test(HWND dlg, DialogState& st) {
                          L"while; this waits up to a minute)");
     EnableWindow(GetDlgItem(dlg, kIdServerTest), FALSE);
 
-    // ── What Test actually does, which is the point of it ───────────────────────────────────
-    //
-    // **It always speaks the protocol to whatever this process will really connect to.** In
-    // Local mode that means launching a *private* `kvit-asrd.exe` on its own port, completing
-    // the handshake with it, and waiting for `ready` — not POSTing to
-    // /v1/audio/transcriptions directly, which would pass while the translator was broken.
-    //
-    // And because asrd does not emit `ready` unless its own TCP connect to the speech host
-    // succeeded (openai-translator.md §4.2), a green Test means the whole path answered: this
-    // client, the translator, and the speech service. That is the property the button is worth
-    // having for.
-    //
+    // Use a separate speech process. Service tests submit a form without audio.
     // The worker owns everything it touches and hands back one heap-allocated string. It must
     // not read DialogState: by the time it finishes, the dialog may be gone. PostMessage to a
     // destroyed window fails harmlessly, and the string is freed by whoever wins.
@@ -2675,23 +2724,22 @@ void start_server_test(HWND dlg, DialogState& st) {
             spec.live_preview = live_preview;
             if (const Result<std::string> started = probe_child.start(spec); started) {
                 ep.url = wide(*started);
-                text = L"Started the translator on " + ep.url + L"\r\n";
             } else {
                 launched = false;
-                text = L"Could not start the translator.\r\n" + wide(started.status().message());
+                text = L"Could not start the speech engine.\r\n" + wide(started.status().message());
             }
         } else if (mode == ServerMode::Local) {
             TranslatorSpec spec;
             spec.service_url = narrow(url);
             spec.model = model;
             spec.api_key = api_key;
+            spec.probe_service = true;
             spec.live_preview = live_preview;
             if (const Result<std::string> started = probe_child.start(spec); started) {
                 ep.url = wide(*started);
-                text = L"Started the translator on " + ep.url + L"\r\n";
             } else {
                 launched = false;
-                text = L"Could not start the translator.\r\n" + wide(started.status().message());
+                text = L"Could not start the speech engine.\r\n" + wide(started.status().message());
             }
         } else {
             ep.url = url;
@@ -2699,28 +2747,14 @@ void start_server_test(HWND dlg, DialogState& st) {
 
         if (launched) {
             if (const Result<ServerProbe> r = probe_server(ep, probe_ms); r) {
-                text += describe_probe(*r);
-                if (mode == ServerMode::ThisPc) {
-                    text += L"\r\nThe speech model on this PC answered. Nothing you say "
-                            L"leaves this computer.";
-                } else if (mode == ServerMode::Local) {
-                    text += L"\r\nThe translator and your speech service both answered. "
-                            L"kvit-dictate starts this for you when you dictate; there is "
-                            L"nothing else to run.";
-                }
+                text = mode == ServerMode::ThisPc
+                    ? L"The English model loaded on this PC. To try the microphone, "
+                      L"choose OK and dictate in an empty document."
+                    : L"The transcription address answered a request without audio. "
+                      L"This test cannot verify the key, model or transcription. "
+                      L"Dictation requests English.";
             } else {
-                text += L"Could not use this endpoint.\r\n" + wide(r.status().message());
-                if (mode == ServerMode::ThisPc) {
-                    // The translator's own refusal, above, names what is wrong: a missing DLL,
-                    // a model that does not load. This only says where to look for more.
-                    text += L"\r\nThe speech model on this PC did not answer. Its diagnostics are in "
-                            L"this app's log, prefixed \"asrd:\".";
-                } else if (mode == ServerMode::Local) {
-                    text += L"\r\nThe translator started but did not become ready, which "
-                            L"usually means it could not reach the speech service at that "
-                            L"address. Its own diagnostics are in this app's log, prefixed "
-                            L"\"asrd:\".";
-                }
+                text = L"Test failed.\r\n" + wide(r.status().message());
             }
         }
 
@@ -2749,16 +2783,32 @@ SpeakChoice speak_choice_shown(HWND dlg) {
         GetDlgItem(dlg, kIdSpeak), static_cast<LPARAM>(SpeakChoice::InPillThenType)));
 }
 
+void refresh_guide(HWND dlg) {
+    const bool hold = IsDlgButtonChecked(dlg, kIdPushToTalk) == BST_CHECKED;
+    const auto key = hotkey_shown(dlg);
+    std::wstring guide = L"1. Download the model if needed, then choose OK and click in an empty document.\r\n\r\n";
+    guide += hold ? L"2. Hold " + key + L" while you speak. Release to finish."
+                  : L"2. Press " + key + L" once and speak.";
+    if (speak_choice_shown(dlg) == SpeakChoice::InPillThenType) {
+        if (!hold && IsDlgButtonChecked(dlg, kIdEditingMouse) == BST_CHECKED)
+            guide += L" Click the preview to pause and edit. Press " + key + L" to resume.";
+        if (!hold) guide += L"\r\n\r\n3. Press Enter to insert the text or Esc to discard it.";
+    } else if (!hold) {
+        guide += L"\r\n\r\n3. Press " + key + L" again to finish. Esc cannot undo text already typed.";
+    }
+    SetDlgItemTextW(dlg, kIdLocalGuide, guide.c_str());
+}
+
 void refresh_editing_controls(HWND dlg) {
+    refresh_guide(dlg);
     // "As set in settings.json" is never an editable pill: end-of-session with editing on is
     // InPillThenType, so that entry is only ever `periodic` or editing turned off.
     const bool pill = speak_choice_shown(dlg) == SpeakChoice::InPillThenType;
     EnableWindow(GetDlgItem(dlg, kIdEditingMouse), pill ? TRUE : FALSE);
     EnableWindow(GetDlgItem(dlg, kIdEditingForeign), pill ? TRUE : FALSE);
     SetWindowTextW(GetDlgItem(dlg, kIdEditingNote),
-                   pill ? L"While the pill is open, Enter types it in and Esc throws it away."
-                        : L"Only when \"When I speak\", on the first page, is \"show it in the "
-                          L"pill, type it when I finish\".");
+                   pill ? L"Press Enter to insert the preview text or Esc to discard it."
+                        : L"Choose the editable preview under When I speak to use these controls.");
 }
 
 // ─── The two silence lists (settings.h, kSentencePausePresetsMs) ────────────────────────────
@@ -3019,7 +3069,7 @@ void restyle_push_buttons(HWND dlg, DialogState& st) {
     const int push_buttons[] = {kIdOk,           kIdCancel,          kIdDefaults,
                                 kIdSaveSnapshot, kIdRestoreSnapshot, kIdAdvanced,
                                 kIdBack,         kIdServerTest,      kIdModelDownload,
-                                kIdUpdateNow};
+                                kIdUpdateNow, kIdMicrophonePrivacy, kIdMicCheck};
     for (const int id : push_buttons) {
         HWND h = GetDlgItem(dlg, id);
         if (h == nullptr) continue;
@@ -3166,7 +3216,7 @@ void load_controls(HWND dlg, DialogState& st) {
     {
         HWND sp = GetDlgItem(dlg, kIdSpeak);
         SendMessageW(sp, CB_RESETCONTENT, 0, 0);
-        combo_add_value(sp, L"show it in the pill, type it when I finish",
+        combo_add_value(sp, L"show an editable preview, insert when I finish",
                         static_cast<LPARAM>(SpeakChoice::InPillThenType));
         combo_add_value(sp, L"type it as I speak", static_cast<LPARAM>(SpeakChoice::TypeAsISpeak));
         const SpeakChoice now = speak_choice_of(s);
@@ -3184,7 +3234,7 @@ void load_controls(HWND dlg, DialogState& st) {
     CheckDlgButton(dlg, kIdEditingMouse, s.editing.mouse ? BST_CHECKED : BST_UNCHECKED);
     HWND fk = GetDlgItem(dlg, kIdEditingForeign);
     SendMessageW(fk, CB_RESETCONTENT, 0, 0);
-    combo_add(fk, L"are ignored \x2014 the pill names the key and nothing happens");
+    combo_add(fk, L"are ignored \x2014 show the key in the preview");
     combo_add(fk, L"finish the session \x2014 the key reaches your document");
     SendMessageW(fk, CB_SETCURSEL,
                  s.editing.on_foreign_key == ForeignKeyAction::EndSession ? 1u : 0u, 0);
@@ -3216,15 +3266,6 @@ void load_controls(HWND dlg, DialogState& st) {
     SetWindowTextW(GetDlgItem(dlg, kIdContextTerms), terms_to_text(s.context_terms).c_str());
     update_server_mode_ui(dlg);
     refresh_model_ui(dlg, st);
-    SetWindowTextW(GetDlgItem(dlg, kIdServerStatus),
-                   shown_mode == ServerMode::ThisPc
-                       ? (nemotron_model_present()
-                              ? L"Press OK to use the speech model on this PC, or Test to try "
-                                L"it first."
-                              : L"Press \"Download speech model\". It takes a few minutes, once.")
-                       // A speech service is only ever shown when the file chose one, with an
-                       // address; with none, the window opened on This PC.
-                       : L"Press Test to check that this address answers.");
     update_server_warning(dlg);
 
     // Audio.
@@ -3239,6 +3280,7 @@ void load_controls(HWND dlg, DialogState& st) {
         if (st.devices[i].id == s.audio_device_id) dev_sel = static_cast<int>(i) + 1;
     }
     SendMessageW(dev, CB_SETCURSEL, static_cast<WPARAM>(dev_sel), 0);
+    SetDlgItemTextW(dlg, kIdMicStatus, kMicIdle);
 
     // Overlay.
     HWND om = GetDlgItem(dlg, kIdOverlayMode);
@@ -3248,7 +3290,7 @@ void load_controls(HWND dlg, DialogState& st) {
     static const wchar_t* const kOverlayModeLabels[] = {
         L"nothing",
         L"in the text, at the cursor (its place is guessed)",
-        L"a pill beside the cursor",
+        L"a preview beside the cursor",
         L"only a small listening sign",
     };
     static_assert(std::size(kOverlayModeLabels) == std::size(kOverlayModes));
@@ -3280,6 +3322,8 @@ void load_controls(HWND dlg, DialogState& st) {
 
     // The log-level list went to the settings file; the one switch is the log file
     // (settings.h, set_diagnostic_log).
+    CheckDlgButton(dlg, kIdCrashRecovery, s.crash_recovery ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(dlg, kIdKeepLast, s.keep_last_submission ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(dlg, kIdDiagFile, s.diagnostics_file_enabled ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(dlg, kIdSaveRecordings, s.corpus.enabled ? BST_CHECKED : BST_UNCHECKED);
     HWND camera = GetDlgItem(dlg, kIdWebcam);
@@ -3314,9 +3358,7 @@ bool read_controls(HWND dlg, DialogState& st, Settings& out) {
     // came out of it.
     Settings s = st.settings;
 
-    // The server, first, because it is the field most likely to be wrong and the one whose
-    // rejection has to name the mistake rather than the field. An empty box is accepted: it is
-    // how a user switches dictation off, and it is the first-run state (docs/protocol.md §10.6).
+    // Snapshot export can include an unfinished configuration. OK checks readiness first.
     {
         std::wstring url = get_text(GetDlgItem(dlg, kIdServerUrl));
         while (!url.empty() && (url.front() == L' ' || url.front() == L'	')) url.erase(0, 1);
@@ -3343,7 +3385,7 @@ bool read_controls(HWND dlg, DialogState& st, Settings& out) {
             }
         }
         const std::string api_key = trimmed_api_key(dlg);
-        if (const std::string why = validate_api_key(api_key); !why.empty()) {
+        if (const std::string why = validate_api_key(api_key, mode == ServerMode::ThisPc ? std::string() : narrow(url)); !why.empty()) {
             MessageBoxW(dlg, (L"API key: " + wide(why)).c_str(), L"kvit-dictate settings",
                         MB_OK | MB_ICONWARNING);
             SetFocus(GetDlgItem(dlg, kIdServerApiKey));
@@ -3392,12 +3434,7 @@ bool read_controls(HWND dlg, DialogState& st, Settings& out) {
         combo_selected_value(GetDlgItem(dlg, kIdInjectMethod), static_cast<LPARAM>(s.inject.method)));
     s.paste_ctrl_shift_v_default = IsDlgButtonChecked(dlg, kIdPasteChord) == BST_CHECKED;
 
-    const int dev_sel =
-        static_cast<int>(SendMessageW(GetDlgItem(dlg, kIdAudioDevice), CB_GETCURSEL, 0, 0));
-    s.audio_device_id.clear();
-    if (dev_sel > 0 && static_cast<size_t>(dev_sel - 1) < st.devices.size()) {
-        s.audio_device_id = st.devices[static_cast<size_t>(dev_sel - 1)].id;
-    }
+    s.audio_device_id = selected_microphone(dlg, st);
 
     {
         const int sel =
@@ -3410,6 +3447,8 @@ bool read_controls(HWND dlg, DialogState& st, Settings& out) {
     s.overlay_style.theme = static_cast<ThemeMode>(
         combo_selected_value(GetDlgItem(dlg, kIdTheme), static_cast<LPARAM>(s.overlay_style.theme)));
 
+    s.crash_recovery = IsDlgButtonChecked(dlg, kIdCrashRecovery) == BST_CHECKED;
+    s.keep_last_submission = IsDlgButtonChecked(dlg, kIdKeepLast) == BST_CHECKED;
     set_diagnostic_log(s, IsDlgButtonChecked(dlg, kIdDiagFile) == BST_CHECKED);
     s.corpus.enabled = IsDlgButtonChecked(dlg, kIdSaveRecordings) == BST_CHECKED;
     s.corpus.video_1080p = IsDlgButtonChecked(dlg, kIdVideo1080) == BST_CHECKED;
@@ -3639,28 +3678,41 @@ void build_controls(HWND dlg, DialogState& st) {
         // end up both ticked whatever the grouping does.
         c.radio(L"A speech service (OpenAI-compatible)", kIdServerModeLocal, false);
         c.indent(kUnderRadio);
-        set_cue(c.label_edit(L"Address", kIdServerUrl), L"http://your-gpu-box.lan:10301");
+        auto& controls = st.page_controls[kPageMain];
+        const auto first = controls.size();
+        Cursor guide = c;
+        guide.indent(-kUnderRadio);
+        set_cue(c.label_edit(L"Address", kIdServerUrl), L"https://api.example.org");
         // Masked, and stored encrypted (ServerSettings::api_key). Beside the model because the
         // two are what a hosted service asks for and a LAN box does not; the model is needed
         // for OpenRouter.
         set_cue(c.label_edit(L"API key (optional)", kIdServerApiKey, ES_PASSWORD),
                 L"only if the service asks for one");
         set_cue(c.label_edit(L"Model (optional)", kIdServerModel),
-                L"whatever the service offers");
+                L"Qwen/Qwen3-ASR-1.7B");
         // Under the service only: on a paid one every preview sends the audio again, which
         // needs saying, and on this PC it is free and always on (update_server_mode_ui).
         c.check(L"Show words as they are recognised", kIdServerLivePreview);
-        c.add(L"STATIC", L"", 0, st.line_h * 2, kIdServerLivePreviewNote);
+        c.add(L"STATIC", L"Preview resends audio and can cost more. Dictation requests English.",
+              0, st.line_h * 2, kIdServerLivePreviewNote);
         c.gap(2);
         // No heading and no prose: empty unless the address is one worth warning about.
         c.add(L"STATIC", L"", 0, st.line_h * 3, kIdServerWarning);
         c.indent(-kUnderRadio);
 
+        st.service_controls.assign(controls.begin() + first, controls.end());
+        const auto local_first = controls.size();
+        guide.section(L"Your first dictation");
+        guide.add(L"STATIC", L"", SS_NOPREFIX, st.line_h * 8, kIdLocalGuide);
+        guide.note(L"To change settings later, open Kvit Dictate again or right-click its icon near the clock.", 2);
+        st.local_controls.assign(controls.begin() + local_first, controls.end());
+        c.y = std::max(c.y, guide.y);
+
         // For whichever radio is chosen, so it is under both. WS_GROUP closes the radios' group.
         c.add(L"BUTTON", L"Test", WS_TABSTOP | WS_GROUP | BS_PUSHBUTTON, 26, kIdServerTest);
         c.gap(4);
-        // Six lines: `describe_probe` writes six on a good answer.
-        c.add(L"STATIC", L"", 0, st.line_h * 6, kIdServerStatus);
+        c.add(L"EDIT", L"", WS_TABSTOP | ES_MULTILINE | ES_READONLY | WS_VSCROLL,
+              st.line_h * 6, kIdServerStatus);
     }
     {
         Cursor c{dlg, inst, &st, kPageMain, col2_x, top, top, col_w};
@@ -3675,14 +3727,33 @@ void build_controls(HWND dlg, DialogState& st) {
 
         c.section(L"Microphone");
         c.combo(kIdAudioDevice);
-
-        // The list is the switch (settings.h, set_vocabulary). Its note says what it does under
-        // the speech choice on the left, and the list is greyed under This PC, whose model takes
-        // no vocabulary.
+        Cursor button = c;
+        button.w = (c.w - px(st, 6)) / 2;
+        button.add(L"BUTTON", L"Check microphone", WS_TABSTOP | BS_PUSHBUTTON, 24, kIdMicCheck);
+        button.x = c.x + c.w - button.w;
+        button.y = c.y;
+        button.add(L"BUTTON", L"Windows permissions", WS_TABSTOP | BS_PUSHBUTTON, 24, kIdMicrophonePrivacy);
+        c.y = button.y;
+        c.gap(5);
+        c.add(PROGRESS_CLASSW, L"Microphone input level", PBS_SMOOTH, 10, kIdMicMeter);
+        c.gap(3);
+        c.add(L"STATIC", kMicIdle, SS_LEFTNOWORDWRAP, st.line_h, kIdMicStatus);
+        auto& controls = st.page_controls[kPageMain];
+        const auto first = controls.size();
+        Cursor privacy = c;
         c.section(L"Your words");
-        c.add(L"STATIC", L"", 0, st.line_h * 2, kIdContextNote);
+        c.add(L"STATIC", L"The service receives these names and terms with your audio. "
+              L"Enter one per line.", 0, st.line_h * 2, kIdContextNote);
         c.gap(2);
-        c.multiline(kIdContextTerms, 64);
+        c.multiline(kIdContextTerms, 50);
+        st.service_controls.insert(st.service_controls.end(), controls.begin() + first, controls.end());
+        const auto local_first = controls.size();
+        privacy.section(L"On this PC");
+        privacy.note(L"After the download, dictation works offline. The English model does not use a custom vocabulary.", 2);
+        privacy.gap(4);
+        privacy.note(L"Choose Advanced settings to manage recordings and text recovery.", 2);
+        st.local_controls.insert(st.local_controls.end(), controls.begin() + local_first, controls.end());
+        c.y = std::max(c.y, privacy.y);
 
         c.section(L"General");
         c.check(L"Start kvit-dictate with Windows", kIdStartup);
@@ -3692,7 +3763,7 @@ void build_controls(HWND dlg, DialogState& st) {
         // rest of the window never states.
         const std::wstring version = L"This is version " + wide(update::running_version()) + L".";
         c.note_and_button(version.c_str(), L"Check now", kIdUpdateNow, 110);
-        c.label_combo(L"Colours (the pill and this window)", kIdTheme);
+        c.label_combo(L"Colours (the preview and this window)", kIdTheme);
     }
 
     // ── The Advanced page ───────────────────────────────────────────────────────────────────
@@ -3701,13 +3772,13 @@ void build_controls(HWND dlg, DialogState& st) {
     // because the defaults are right for nearly everyone.
     {
         Cursor c{dlg, inst, &st, kPageAdvanced, col1_x, top, top, col_w};
-        c.section(L"Editing in the pill");
+        c.section(L"Editing in the preview");
         // Says why the two below are greyed, or, when they are not, the two keys that matter.
         c.add(L"STATIC", L"", 0, st.line_h * 2, kIdEditingNote);
         c.gap(4);
-        c.label_combo(L"Other keys while the pill is open (Ctrl+S, F5, Alt+Tab)",
+        c.label_combo(L"Other keys in the preview (Ctrl+S, F5, Alt+Tab)",
                       kIdEditingForeign);
-        c.check(L"Let me click and scroll inside the pill", kIdEditingMouse);
+        c.check(L"Let me click and scroll inside the preview", kIdEditingMouse);
 
         c.section(L"Dictation");
         c.label_combo(L"A pause this long ends a sentence", kIdEndpointMs);
@@ -3717,14 +3788,15 @@ void build_controls(HWND dlg, DialogState& st) {
         // (KD_ENABLE_TRANSCRIPT_LOG, util/log.h).
         c.section(L"Diagnostics");
         c.check(L"Keep a diagnostic log for bug reports", kIdDiagFile);
-        c.note(L"Timings and the names of apps and windows, never what you said.", 2);
+        c.note(L"Includes timings, window titles and service addresses. Review before sharing.", 2);
 
         c.section(L"Dictation recordings");
         c.check(L"Save audio and transcripts for each dictation", kIdSaveRecordings);
         c.label_combo(L"Also save webcam video while the microphone is on", kIdWebcam);
         c.check(L"Prefer 1080p video when available", kIdVideo1080);
-        c.note(L"Full camera view. About 1.35 GB per hour at 720p or 2.7 GB at 1080p. "
-               L"Video shares the audio folder and size limit. Older dictations may be deleted sooner.", 4);
+        c.note(L"Full camera view. About 1.35 GB/hour at 720p or 2.7 at 1080p. "
+               L"Esc removes only video. To delete this recording, choose Do not record "
+               L"this session in the tray before you finish.", 4);
     }
     {
         Cursor c{dlg, inst, &st, kPageAdvanced, col2_x, top, top, col_w};
@@ -3738,11 +3810,16 @@ void build_controls(HWND dlg, DialogState& st) {
         set_cue(c.label_edit(L"Before", kIdAffixPrefix), L"[dictated: ");
         set_cue(c.label_edit(L"After", kIdAffixSuffix), L"]");
 
-        c.section(L"The pill");
+        c.section(L"The preview");
         c.label_combo(L"Show", kIdOverlayMode);
-        c.check(L"Hide the pill from screenshots and screen sharing", kIdHideFromCapture);
-        c.note(L"Turn this off if you see this PC through Citrix, a remote-desktop app or a "
-               L"USB display dock: they copy the screen, so a hidden pill never reaches you.", 3);
+        c.check(L"Hide the preview from screen sharing and screenshots", kIdHideFromCapture);
+        c.note(L"Turn this off if the preview disappears when you use a remote desktop or a USB display dock.", 2);
+
+        c.section(L"Text recovery");
+        c.check(L"Save pending text in case the app closes", kIdCrashRecovery);
+        c.check(L"Keep the last dictation for copying", kIdKeepLast);
+        c.note(L"Both files contain plain text. Turning an option off deletes its file. "
+               L"You can also clear both from the tray menu.", 3);
     }
 
     // ── The button row ──────────────────────────────────────────────────────────────────────
@@ -3809,6 +3886,7 @@ void show_page(HWND dlg, DialogState& st, int page) {
     }
     for (HWND h : st.page_controls[page]) ShowWindow(h, SW_SHOW);
     st.page = page;
+    show_speech_controls(dlg, st);
     sync_model_progress(dlg, st);
 
     // ShowWindow only marks a control for painting; the erase still pending from the hides above
@@ -3838,7 +3916,7 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 // docs/settings-review.md §5. A first run has opened on This PC (load_controls);
                 // with no model yet, the download is the next press — focused, and the button
                 // Enter presses.
-                if (!st->settings.server.configured() &&
+                if (mode_of(hwnd) == ServerMode::ThisPc &&
                     IsWindowEnabled(GetDlgItem(hwnd, kIdModelDownload))) {
                     set_default_button(hwnd, *st, kIdModelDownload);
                     st->initial_focus_id = kIdModelDownload;
@@ -3846,6 +3924,18 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
 
+        case WM_TIMER:
+            if (st && wp == kMicTimer) {
+                update_mic_check(hwnd, *st);
+                return 0;
+            }
+            break;
+        case WM_ACTIVATE:
+            if (st && LOWORD(wp) == WA_INACTIVE) stop_mic_check(hwnd, *st);
+            break;
+        case WM_SIZE:
+            if (st && wp == SIZE_MINIMIZED) stop_mic_check(hwnd, *st);
+            break;
         case kMsgProbeDone: {
             auto* text = reinterpret_cast<std::wstring*>(lp);
             if (st) {
@@ -3872,6 +3962,7 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             auto* text = reinterpret_cast<std::wstring*>(lp);
             if (st) {
                 st->model_download_running = false;
+                EnableWindow(GetDlgItem(hwnd, kIdOk), TRUE);
                 st->model_download_cancel.reset();
                 sync_model_progress(hwnd, *st);
                 refresh_model_ui(hwnd, *st);
@@ -3885,27 +3976,14 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     update_server_mode_ui(hwnd);
                     update_server_warning(hwnd);
                 }
-                // After the refresh, which wrote the at-rest line: this one says what just
-                // happened. On success under This PC it is the end of docs/settings-review.md
-                // §5's first run — what to press next, with the user's own hotkey in it — and
-                // OK becomes the button Enter presses again. On failure, what to do about it.
                 if (wp == 1 && mode_of(hwnd) == ServerMode::ThisPc) {
-                    SetWindowTextW(GetDlgItem(hwnd, kIdModelStatus), ready_sentence(hwnd).c_str());
+                    SetDlgItemTextW(hwnd, kIdServerStatus, L"Downloaded and verified. Choose OK to start dictating.");
                     set_default_button(hwnd, *st, kIdOk);
                     if (st->page == kPageMain) SetFocus(GetDlgItem(hwnd, kIdOk));
-                } else if (text != nullptr) {
-                    SetWindowTextW(GetDlgItem(hwnd, kIdModelStatus), text->c_str());
-                }
-                // A download that stopped is carried on by the same button, so under This PC
-                // it is the next press again.
-                if (wp == 0 && mode_of(hwnd) == ServerMode::ThisPc) {
-                    set_default_button(hwnd, *st, kIdModelDownload);
-                }
-                // The Test hint under the radios was written before there was a model.
-                if (wp == 1 && mode_of(hwnd) == ServerMode::ThisPc && !st->probe_running) {
-                    SetWindowTextW(GetDlgItem(hwnd, kIdServerStatus),
-                                   L"Press OK to use the speech model on this PC, or Test to try "
-                                   L"it first.");
+                } else if (wp == 0 && text) {
+                    SetDlgItemTextW(hwnd, kIdServerStatus, text->c_str());
+                    if (mode_of(hwnd) == ServerMode::ThisPc)
+                        set_default_button(hwnd, *st, kIdModelDownload);
                 }
             }
             delete text;
@@ -3918,6 +3996,27 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             const int code = HIWORD(wp);
             switch (id) {
                 case kIdOk: {
+                    stop_mic_check(hwnd, *st);
+                    if (mode_of(hwnd) == ServerMode::ThisPc &&
+                        (st->model_download_running || !nemotron_model_present())) {
+                        show_page(hwnd, *st, kPageMain);
+                        if (!st->model_download_running) {
+                            refresh_model_ui(hwnd, *st);
+                            SetDlgItemTextW(hwnd, kIdServerStatus,
+                                L"Download the English speech model first, choose a speech service "
+                                L"or select Cancel to finish later.");
+                            set_default_button(hwnd, *st, kIdModelDownload);
+                            SetFocus(GetDlgItem(hwnd, kIdModelDownload));
+                        }
+                        return 0;
+                    }
+                    if (mode_of(hwnd) == ServerMode::Local &&
+                        get_text(GetDlgItem(hwnd, kIdServerUrl)).find_first_not_of(L" \t") == std::wstring::npos) {
+                        show_page(hwnd, *st, kPageMain);
+                        SetDlgItemTextW(hwnd, kIdServerStatus, L"Enter a speech service address or choose On this PC.");
+                        SetFocus(GetDlgItem(hwnd, kIdServerUrl));
+                        return 0;
+                    }
                     Settings updated;
                     if (read_controls(hwnd, *st, updated)) {
                         st->settings = std::move(updated);
@@ -3952,6 +4051,7 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     restore_snapshot(hwnd, *st);
                     return 0;
                 case kIdAdvanced:
+                    stop_mic_check(hwnd, *st);
                     show_page(hwnd, *st, kPageAdvanced);
                     // The button that had the focus is hidden now; the one that goes back is
                     // where it lands, in the same corner.
@@ -3969,6 +4069,27 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     show_page(hwnd, *st, kPageMain);
                     SetFocus(GetDlgItem(hwnd, kIdAdvanced));
                     return 0;
+                case kIdAudioDevice:
+                    if (code == CBN_SELCHANGE) {
+                        stop_mic_check(hwnd, *st);
+                        SetDlgItemTextW(hwnd, kIdMicStatus, kMicIdle);
+                    }
+                    return 0;
+                case kIdMicCheck:
+                    if (code == BN_CLICKED) {
+                        if (st->mic) stop_mic_check(hwnd, *st);
+                        else start_mic_check(hwnd, *st);
+                    }
+                    return 0;
+                case kIdMicrophonePrivacy:
+                    stop_mic_check(hwnd, *st);
+                    ShellExecuteW(hwnd, L"open", L"ms-settings:privacy-microphone", nullptr, nullptr, SW_SHOWNORMAL);
+                    return 0;
+                case kIdHotkey:
+                case kIdPushToTalk:
+                case kIdEditingMouse:
+                    if (code == CBN_SELCHANGE || code == BN_CLICKED) refresh_guide(hwnd);
+                    return 0;
                 case kIdSpeak:
                     // The two pill-editing controls on the Advanced page follow it: greyed, with
                     // the reason over them, when there is no pill to edit.
@@ -3982,6 +4103,7 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                         IsDlgButtonChecked(hwnd, kIdServerLivePreview) == BST_CHECKED;
                     return 0;
                 case kIdServerTest:
+                    stop_mic_check(hwnd, *st);
                     start_server_test(hwnd, *st);
                     return 0;
                 case kIdModelDownload:
@@ -3997,10 +4119,19 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     }
                     return 0;
                 case kIdServerUrl:
+                case kIdServerApiKey:
+                case kIdServerModel:
                     if (code == EN_CHANGE) {
-                        // Live, because the warning is about the address being typed and a
-                        // warning that only appears after OK is a warning nobody reads.
-                        update_server_warning(hwnd);
+                        ++st->probe_generation;
+                        SetDlgItemTextW(hwnd, kIdServerStatus, L"Test checks the address without sending audio.");
+                        if (id == kIdServerUrl) {
+                            // load_controls sets the key after setting the address.
+                            if (GetWindowTextLengthW(GetDlgItem(hwnd, kIdServerApiKey)) > 0) {
+                                SetDlgItemTextW(hwnd, kIdServerApiKey, L"");
+                                SetDlgItemTextW(hwnd, kIdServerStatus, L"Address changed. Enter a key for the new service if required.");
+                            }
+                            update_server_warning(hwnd);
+                        }
                     }
                     return 0;
                 case kIdServerModeLocal:
@@ -4018,7 +4149,9 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     update_server_mode_ui(hwnd);
                     update_server_warning(hwnd);
                     // A first run's Download stays the default only while This PC is chosen.
-                    if (id == kIdServerModeLocal) set_default_button(hwnd, *st, kIdOk);
+                    set_default_button(hwnd, *st,
+                        id == kIdServerModeThisPc && IsWindowEnabled(GetDlgItem(hwnd, kIdModelDownload))
+                            ? kIdModelDownload : kIdOk);
                     return 0;
                 case kIdTheme:
                     if (code == CBN_SELCHANGE) refresh_dialog_theme(hwnd, *st);
@@ -4103,6 +4236,7 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
         case WM_DESTROY:
             if (st) {
+                stop_mic_check(hwnd, *st);
                 st->running = false;
                 // A download nobody can see any more stops after the read it is in; what it
                 // fetched is kept, and the next press carries on from there.

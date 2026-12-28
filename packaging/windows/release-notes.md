@@ -1,29 +1,25 @@
-Press **Win+Y**, talk, and the text appears in whichever window has focus. Windows 10 (1809+) and
-11, x64.
+Kvit Dictate runs on x64 Windows 10 version 1809 or later and Windows 11.
+The local English model runs on the CPU. You need a microphone and internet access
+for the initial 728 MB download.
 
-| File | What it is |
-|---|---|
-| `kvit-dictate-…-setup.exe` | Installer. Per-user, into `%LOCALAPPDATA%\Programs\kvit-dictate`, no administrator prompt. |
-| `kvit-dictate-…-win-x64.zip` | Portable copy. Unpack anywhere and run `kvit-dictate.exe`. |
-| `SHA256SUMS.txt` | Checksums of both. |
+1. Download the **setup.exe** file under Assets. For the ZIP, extract the whole
+   folder and open `kvit-dictate.exe`. This build is unsigned. Windows may warn
+   you or block it. Keep Windows protections enabled.
+2. On first launch, leave **On this PC** selected and choose **Download speech model**.
+   Keep Settings open. You can use **Check microphone** to see the input
+   level without saving or sending audio. Once the download finishes, choose **OK**.
+3. Click in an empty document, press **Win+Y** once and speak. Press **Enter** to
+   insert the text or **Esc** to discard it. In chat, check the text before pressing
+   Enter again.
 
-**Updating.** Run the new installer over the old one; it closes the running copy itself. From
-1.0.0-rc2 on, the app also finds new versions by itself: the tray's **Check for updates…** (or the
-notification it shows) downloads the installer, checks its checksum, and installs it when you
-press **Install now**. The portable ZIP is not updated in place; it offers the download page.
+If Windows has no active window or the microphone cannot open, Kvit Dictate
+leaves typing in your application. Press **Esc** to cancel an active dictation
+and release the keyboard immediately.
 
-After installing, **Settings** opens by itself, and at the top you choose where the speech is
-recognised:
+To change options, open the app again. Upgrades keep your previous settings,
+including the shortcut, typing mode, recordings and text recovery. Finish dictating
+before upgrading. Run the installer over the existing installation, or replace the
+extracted ZIP folder. Both use the same Windows profile data.
 
-* **On this PC**, already chosen: NVIDIA's Nemotron speech model on your CPU, so nothing you say
-  leaves the computer. Press **Download speech model** once (728 MB, from Microsoft's model
-  catalog), then OK.
-  It replaces Microsoft's Windows speech model, which earlier releases used and which is gone.
-* **A speech service** you run or rent: anything that serves `/v1/audio/transcriptions`. See
-  [`docs/setup.md`](https://github.com/kvit-s/kvit-dictate/blob/main/docs/setup.md).
-
-**These builds are not code-signed, so SmartScreen will warn you.** The program hooks the keyboard
-and types into other windows, which is what SmartScreen warns about. The
-[README](https://github.com/kvit-s/kvit-dictate#what-it-does-to-your-machine) explains exactly
-what it does to your machine. These files were built by this repository's `Release` workflow,
-from the tagged commit.
+See the bundled `README.md` for privacy and removal details. For speech services,
+read `docs/setup.md`. The release includes `SHA256SUMS.txt` for both downloads.

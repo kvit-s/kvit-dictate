@@ -188,7 +188,7 @@ KD_TEST(asrd_nemotron, a_missing_runtime_names_the_dll_and_what_to_do) {
     const Status st = backend.load();
     KD_CHECK(!st.ok());
     KD_CHECK(st.message().find("onnxruntime-genai.dll is missing") != std::string::npos);
-    KD_CHECK(st.message().find("Settings > Server") != std::string::npos);
+    KD_CHECK(st.message().find("Settings") != std::string::npos);
 }
 
 KD_TEST(asrd_nemotron, a_missing_model_points_at_the_download_button_and_downloads_nothing) {
@@ -198,7 +198,7 @@ KD_TEST(asrd_nemotron, a_missing_model_points_at_the_download_button_and_downloa
     NemotronBackend backend(cfg);
     const Status st = backend.load();
     KD_CHECK(!st.ok());
-    KD_CHECK(st.message().find("Download Nemotron model") != std::string::npos);
+    KD_CHECK(st.message().find("Download speech model") != std::string::npos);
     KD_CHECK(st.message().find("728 MB") != std::string::npos);
     // install_model was off: nothing may have been fetched or even started.
     std::error_code ec;

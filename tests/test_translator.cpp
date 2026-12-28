@@ -253,6 +253,35 @@ KD_TEST(translator, the_api_key_reaches_the_child_through_its_stdin) {
              std::string::npos);
 }
 
+KD_TEST(translator, test_checks_the_http_address_without_a_key) {
+    if (!kd::Translator::image_path()) {
+        KD_INFO("skipped: kvit-asrd.exe is not beside kd_tests.exe");
+        KD_CHECK(true);
+        return;
+    }
+    for (int code : {404, 422}) {
+        RecordingService service(code, "{}");
+        KD_REQUIRE(service.start());
+        kd::Translator translator;
+        kd::TranslatorSpec spec;
+        spec.service_url = service.url();
+        spec.probe_service = true;
+        const auto started = translator.start(spec);
+        KD_REQUIRE(started.is_ok());
+        kd::ServerEndpoint ep;
+        ep.url = kd::utf8::to_utf16_or_empty(*started);
+        const auto probe = kd::probe_server(ep, 15000);
+        KD_CHECK(service.heads().find("POST /v1/audio/transcriptions") != std::string::npos);
+        KD_CHECK(service.heads().find("Authorization:") == std::string::npos);
+        if (code == 404) {
+            KD_REQUIRE(!probe);
+            KD_CHECK(probe.status().message().find("404") != std::string::npos);
+        } else {
+            KD_CHECK(probe.is_ok());
+        }
+    }
+}
+
 KD_TEST(translator, a_refused_key_is_what_the_test_button_reports) {
     if (!kd::Translator::image_path()) {
         KD_INFO("skipped: kvit-asrd.exe is not beside kd_tests.exe");

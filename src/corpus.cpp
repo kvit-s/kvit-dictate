@@ -22,6 +22,7 @@
 #include <windows.h>
 
 #include "util/log.h"
+#include "protocol.h"
 #include "util/wav.h"
 
 namespace kd {
@@ -50,14 +51,54 @@ std::string iso_now() {
     return buf;
 }
 
-uint64_t dir_size(const std::filesystem::path& p) {
-    uint64_t total = 0;
+// The recording directory may also contain unrelated files. Never follow a junction or
+// prune a folder we cannot identify. Sessions contain only files, never subdirectories.
+bool ordinary_path(const std::filesystem::path& path) {
+    const DWORD flags = GetFileAttributesW(path.c_str());
+    return flags != INVALID_FILE_ATTRIBUTES && !(flags & FILE_ATTRIBUTE_REPARSE_POINT);
+}
+
+bool recording_file(std::wstring_view name) {
+    if (name == L"audio.wav" || name == L"events.jsonl" || name == L"labels.json") return true;
+    if (!name.ends_with(L".csv") && !name.ends_with(L".mp4")) return false;
+    name.remove_suffix(4);
+    if (name == L"video") return true;
+    return name.starts_with(L"video-") && name.size() > 6 &&
+           name.find_first_not_of(L"0123456789", 6) == name.npos;
+}
+
+bool session_files(const std::filesystem::path& dir, uint64_t& size,
+                   std::vector<std::filesystem::path>* files = nullptr) {
+    namespace fs = std::filesystem;
+    const auto name = dir.filename().wstring();
+    if (name.size() <= 16 || name[8] != L'-' || name[15] != L'-' ||
+        name.find_first_not_of(L"0123456789") != 8 ||
+        name.find_first_not_of(L"0123456789", 9) != 15 || !ordinary_path(dir)) return false;
+    bool audio = false;
+    bool events = false;
+    size = 0;
     std::error_code ec;
-    for (std::filesystem::recursive_directory_iterator it(p, ec), end; it != end; it.increment(ec)) {
-        if (ec) break;
-        if (it->is_regular_file(ec)) total += it->file_size(ec);
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        const auto& path = it->path();
+        const auto leaf = path.filename().wstring();
+        if (!recording_file(leaf) || !ordinary_path(path) || !it->is_regular_file(ec) || ec)
+            return false;
+        size += it->file_size(ec);
+        if (ec) return false;
+        audio |= leaf == L"audio.wav";
+        events |= leaf == L"events.jsonl";
+        if (files) files->push_back(path);
     }
-    return total;
+    if (ec || !audio || !events) return false;
+    std::ifstream input(dir / "events.jsonl");
+    std::array<char, 8192> line{};
+    json::Value first;
+    json::Error error;
+    if (!input.getline(line.data(), static_cast<std::streamsize>(line.size())) ||
+        !json::parse_object(line.data(), first, error)) return false;
+    const auto* type = first.find("t");
+    return type && type->as_string() == "start" && first.find("sample_rate") &&
+           first.find("channels");
 }
 
 }  // namespace
@@ -153,7 +194,7 @@ namespace {
 // could not be tidied must not stop the session it was about to record.
 void prune_store(const std::filesystem::path& root, const CorpusConfig& cfg) {
     std::error_code ec;
-    if (!std::filesystem::exists(root, ec)) return;
+    if (!ordinary_path(root)) return;
 
     struct Entry {
         std::filesystem::path path;
@@ -163,19 +204,16 @@ void prune_store(const std::filesystem::path& root, const CorpusConfig& cfg) {
     };
     std::vector<Entry> entries;
     const auto now = std::filesystem::file_time_type::clock::now();
-    for (const auto& e : std::filesystem::directory_iterator(root, ec)) {
-        if (ec) break;
-        if (!e.is_directory(ec)) continue;
-        // Session directories only. `revisions/` sits alongside them and holds one-utterance
-        // clips from the translator; walking it as if it were a session would let the pruner
-        // delete the whole of it in one step the first time the store crossed its bound.
-        if (e.path().filename() == "revisions") continue;
+    for (std::filesystem::directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
+        const auto& e = *it;
+        uint64_t bytes = 0;
+        if (!e.is_directory(ec) || !session_files(e.path(), bytes)) continue;
         const auto wt = std::filesystem::last_write_time(e.path(), ec);
         if (ec) continue;
         const auto age = std::chrono::duration_cast<std::chrono::hours>(now - wt).count() / 24;
-        entries.push_back({e.path(), dir_size(e.path()),
-                           static_cast<uint32_t>(age < 0 ? 0 : age), wt});
+        entries.push_back({e.path(), bytes, static_cast<uint32_t>(age < 0 ? 0 : age), wt});
     }
+    if (ec) return;
     if (entries.empty()) return;
 
     // By the real timestamp, not by `age_days`: the bound is in days but the *ordering* has to be
@@ -194,16 +232,16 @@ void prune_store(const std::filesystem::path& root, const CorpusConfig& cfg) {
     }
 
     for (size_t idx : corpus_prune_set(sizes, ages, cfg.max_bytes, cfg.max_age_days)) {
-        const uintmax_t removed = std::filesystem::remove_all(entries[idx].path, ec);
-        if (ec) {
-            KD_LOG_WARN("could not prune %s: %s", entries[idx].path.string().c_str(),
-                        ec.message().c_str());
-            continue;
+        // Recheck before deleting. Never recurse, even if other files appeared since the scan.
+        std::vector<std::filesystem::path> files;
+        uint64_t bytes = 0;
+        const auto& dir = entries[idx].path;
+        if (!session_files(dir, bytes, &files) || bytes != entries[idx].size) continue;
+        for (const auto& file : files) {
+            if (!ordinary_path(dir) || !std::filesystem::remove(file, ec)) break;
         }
-        KD_LOG_INFO("pruned %s (%llu bytes, %u days old, %llu files)",
-                    entries[idx].path.filename().string().c_str(),
-                    static_cast<unsigned long long>(entries[idx].size), entries[idx].age_days,
-                    static_cast<unsigned long long>(removed));
+        if (!ec && ordinary_path(dir)) std::filesystem::remove(dir, ec);
+        if (ec) KD_LOG_WARN("could not prune a recording (%d)", ec.value());
     }
 }
 
@@ -216,6 +254,8 @@ Status Corpus::open(const CorpusConfig& cfg, std::string_view session_id,
     impl_->samples = 0;
 
     if (!cfg.enabled) return Status::success();
+    if (!proto::is_valid_session_id(session_id))
+        return Status{StatusCode::InvalidArgument, "invalid recording session ID"};
 
     std::filesystem::path root = cfg.dir;
     if (root.empty()) return Status{StatusCode::InvalidArgument, "corpus directory is not set"};
@@ -352,6 +392,34 @@ void write_sizes(std::FILE* file, uint64_t samples) {
 void Corpus::flush_sizes() {
     std::lock_guard lock(impl_->wav_mutex);
     if (active()) write_sizes(impl_->wav, impl_->samples.load());
+}
+
+bool Corpus::discard() {
+    if (!active()) return true;
+    stop_video();
+    impl_->camera.wait();
+    close("skipped by the user", json::Value::object());
+    bool ok = true;
+    const auto erase = [&](const std::filesystem::path& file) {
+        std::error_code ec;
+        if (!ordinary_path(impl_->dir)) {
+            ok = false;
+            return;
+        }
+        std::filesystem::remove(file, ec);
+        if (ec) ok = false;
+    };
+    for (unsigned i = 1; i <= impl_->video_part; ++i) {
+        auto file = video_path(impl_->dir, i);
+        erase(file);
+        erase(file.replace_extension(L".csv"));
+    }
+    erase(impl_->dir / "audio.wav");
+    erase(impl_->dir / "events.jsonl");
+    // Never recurse into this folder. Someone else may have added files.
+    std::error_code ec;
+    if (ok && ordinary_path(impl_->dir)) std::filesystem::remove(impl_->dir, ec);
+    return ok;
 }
 
 void Corpus::close(std::string_view reason, const json::Value& tail) {

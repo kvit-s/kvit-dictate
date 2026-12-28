@@ -62,6 +62,8 @@ struct TranslatorConfig {
     // argument: main.cpp reads it from stdin under `--api-key-stdin`, because a command line is
     // readable by every other process running as the same user.
     std::string api_key;
+    // Settings Test sends a request without audio even for a service without a key.
+    bool probe_service = false;
 
     // `--backend nemotron` only. `finalize_only` above wins over the copy in here.
     NemotronConfig nemotron;

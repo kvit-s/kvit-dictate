@@ -148,7 +148,7 @@ Copy-Item $asrd $stageDir
 
 # ─── The on-device speech engine (src/asrd/backend_nemotron.h) ──────────────────────────────
 #
-# What lets "This PC" in Settings > Server dictate with no server at all: kvit-asrd loads
+# What lets "On this PC" in Settings dictate with no server at all: kvit-asrd loads
 # nemotron\onnxruntime-genai.dll at run time and runs NVIDIA's Nemotron model on the CPU. The
 # model itself (728 MB) is not shipped; the Settings page downloads it when the user asks.
 #
@@ -247,6 +247,16 @@ foreach ($f in @('setup.md', 'protocol.md', 'supported-targets.md', 'webcam-dict
     $src = Join-Path $repo "docs\$f"
     if (Test-Path $src) { Copy-Item $src (Join-Path $stageDir 'docs') }
 }
+# Keep local links to bundled guides. For source files that aren't in the package,
+# link to the same version online. Do this only on the staged copies.
+foreach ($guide in @('README.md', 'docs\webcam-dictation.md')) {
+    $path = Join-Path $stageDir $guide
+    $content = [IO.File]::ReadAllText($path)
+    $online = "https://github.com/kvit-s/kvit-dictate/blob/v$fullVersion/"
+    $content = $content -replace '\]\(\.\./(tools|src|bench)/', ("](" + $online + '$1/')
+    $content = $content -replace '\]\((CONTRIBUTING\.md|docs/cla\.md)\)', ("](" + $online + '$1)')
+    [IO.File]::WriteAllText($path, $content, [Text.UTF8Encoding]::new($false))
+}
 Copy-Item (Join-Path $PSScriptRoot 'disclosure.txt') (Join-Path $stageDir 'docs\what-this-does.txt')
 
 # A sanity check with teeth: the static CRT is what removes the redistributable step from the
@@ -315,7 +325,7 @@ $iscc = Find-Tool 'iscc.exe' @(
 )
 if ($iscc) {
     Write-Host "`n[release] === installer ==="
-    & $iscc "/DKvitVersion=$version" "/DStageDir=$stageDir" "/DOutputDir=$distDir" `
+    & $iscc "/DKvitVersion=$version" "/DKvitDisplayVersion=$fullVersion" "/DStageDir=$stageDir" "/DOutputDir=$distDir" `
         (Join-Path $PSScriptRoot 'kvit-dictate.iss')
     if ($LASTEXITCODE -ne 0) { throw 'iscc failed' }
     Write-Host "[release] wrote $distDir\kvit-dictate-$version-setup.exe"
@@ -328,14 +338,6 @@ Install it from https://jrsoftware.org/isdl.php and run this again for the insta
 
 Write-Host @"
 
-[release] Done. Two things this script did NOT do, both of them deliberately:
-
-  * Nothing is signed. release-plan.md §4: an unsigned binary that hooks the keyboard and
-    synthesises input earns a SmartScreen warning at best and a silent quarantine at worst.
-    That risk is carried, not solved, and no certificate exists yet.
-
-  * Nothing was tested on a clean machine. release-plan.md §3's gate is a clean-VM install,
-    with Defender and SmartScreen at their defaults, downloading through a browser so that the
-    Mark of the Web is intact. The development machine has exclusions that hide exactly the
-    failure that test exists to find.
+[release] The build is unsigned. Windows may warn about it or block installation.
+[release] Packaging does not test a browser download and installation on a clean Windows PC.
 "@

@@ -708,9 +708,89 @@ void activate_composing(kd::InputFilter& f, uint64_t t = 100) {
     f.set_editing(cfg);
     activate_win_y(f, t);
     release_win_y(f, t + 20);
+    f.note_session_started(t + 30);
 }
 
 }  // namespace
+
+KD_TEST(hotkey, a_request_alone_never_diverts_typing_even_when_the_ui_responds) {
+    kd::InputFilter f;
+    kd::EditingConfig cfg;
+    cfg.enabled = true;
+    f.set_editing(cfg);
+    activate_win_y(f);
+    release_win_y(f);
+    // Windows can report no foreground window while focus changes. The UI still
+    // responds to clicks, so its heartbeat alone cannot protect the keyboard.
+    for (uint64_t t : {150u, 5000u, 600000u}) {
+        f.note_ui_heartbeat(t);
+        KD_CHECK(!f.composing());
+        for (uint32_t key : {0x41u, uint32_t(kd::vk::kReturn), uint32_t(kd::vk::kBack),
+                             uint32_t(kd::vk::kLeft), 0x74u /* F5 */}) {
+            const auto o = f.on_event(kdown(key, t));
+            KD_CHECK(!o.swallow);
+            KD_CHECK(!o.commit);
+            KD_CHECK(!o.editing_began);
+            KD_CHECK(!o.foreign_key);
+            KD_CHECK(o.stop_on_input);
+            KD_CHECK(!f.on_event(kup(key, t + 1)).swallow);
+        }
+    }
+    f.note_session_ended();
+    KD_CHECK(!f.on_event(mdown(true, 0, 0, 600010)).stop_on_input);
+    KD_CHECK(!f.on_event(kdown(kd::vk::kEscape, 600020)).swallow);
+    f.on_event(kup(kd::vk::kEscape, 600021));
+    activate_composing(f, 600100);
+    KD_CHECK(f.on_event(kdown(0x41, 600200)).editing_began);
+}
+
+KD_TEST(hotkey, cancelling_a_wait_preserves_the_chord_release_and_the_next_press) {
+    kd::InputFilter f;
+    kd::EditingConfig cfg;
+    cfg.enabled = true;
+    f.set_editing(cfg);
+    activate_win_y(f);
+    f.note_session_ended();  // refused before the user released the keys
+    KD_CHECK(f.on_event(kup(kd::vk::kY, 120)).swallow);
+    KD_CHECK(!f.on_event(kup(kd::vk::kLWin, 130)).swallow);
+    activate_win_y(f, 200);
+    release_win_y(f, 220);
+    KD_CHECK(f.on_event(kdown(kd::vk::kEscape, 300)).cancel);
+    f.note_session_ended();
+    KD_CHECK(f.on_event(kup(kd::vk::kEscape, 310)).swallow);
+    KD_CHECK(!f.on_event(kdown(kd::vk::kReturn, 320)).swallow);
+    activate_win_y(f, 400);
+    release_win_y(f, 420);
+    f.on_event(kdown(kd::vk::kLWin, 500));
+    KD_CHECK(f.on_event(kdown(kd::vk::kY, 510)).toggle_finalize);
+}
+
+KD_TEST(hotkey, escape_releases_typing_without_waiting_for_the_ui) {
+    for (bool confirmed : {false, true}) {
+        kd::InputFilter f;
+        kd::EditingConfig cfg;
+        cfg.enabled = true;
+        f.set_editing(cfg);
+        activate_win_y(f);
+        release_win_y(f);
+        if (confirmed) f.note_session_started(140);
+        const auto cancel = f.on_event(kdown(kd::vk::kEscape, 150));
+        KD_CHECK(cancel.swallow && cancel.cancel);
+        KD_CHECK(!f.session_active());
+        if (!confirmed) f.note_session_started(155);  // startup completed after Esc
+        KD_CHECK(!f.composing());
+        const auto repeat = f.on_event(kdown(kd::vk::kEscape, 160));
+        KD_CHECK(repeat.swallow && !repeat.cancel);
+        KD_CHECK(f.on_event(kup(kd::vk::kEscape, 170)).swallow);
+        KD_CHECK(!f.on_event(kdown(0x41, 180)).swallow);
+        KD_CHECK(!f.on_event(kup(0x41, 190)).swallow);
+        KD_CHECK(!f.on_event(kdown(kd::vk::kEscape, 200)).swallow);
+        f.on_event(kup(kd::vk::kEscape, 210));
+        f.note_session_ended();
+        activate_composing(f, 300);
+        KD_CHECK(f.on_event(kdown(0x41, 400)).swallow);
+    }
+}
 
 KD_TEST(hotkey, enter_commits_and_is_swallowed) {
     kd::InputFilter f;
@@ -796,6 +876,7 @@ KD_TEST(hotkey, with_editing_disabled_enter_keeps_todays_behaviour) {
     f.set_editing(cfg);
     activate_win_y(f, 100);
     release_win_y(f, 120);
+    f.note_session_started(140);
 
     const kd::FilterOutcome o = f.on_event(kdown(kd::vk::kReturn, 400));
     KD_CHECK(!o.commit);
@@ -813,6 +894,7 @@ KD_TEST(hotkey, the_commit_key_comes_from_configuration) {
     f.set_editing(cfg);
     activate_win_y(f, 100);
     release_win_y(f, 120);
+    f.note_session_started(140);
 
     KD_CHECK(f.on_event(kdown(kd::vk::kF13, 400)).commit);
     KD_CHECK(!f.on_event(kdown(kd::vk::kReturn, 500)).commit);
@@ -990,6 +1072,7 @@ KD_TEST(hotkey, end_session_restores_todays_behaviour_for_a_foreign_key) {
     f.set_editing(cfg);
     activate_win_y(f, 100);
     release_win_y(f, 120);
+    f.note_session_started(140);
 
     const kd::FilterOutcome o = press(f, 0x53 /* S */, {kd::vk::kLControl});
     KD_CHECK(!o.foreign_key);
@@ -1130,6 +1213,7 @@ KD_TEST(hotkey, failing_open_is_latched_for_the_session_and_cleared_by_the_next_
     // which is only meaningful if the next one gets to try again.
     f.note_session_ended();
     activate_win_y(f, 500 + 4000);
+    f.note_session_started(500 + 4020);
     KD_CHECK(!f.failed_open());
     KD_CHECK(f.composing());
 }
@@ -1313,6 +1397,7 @@ KD_TEST(hotkey, the_mouse_setting_turns_the_clickable_pill_off) {
     f.set_editing(cfg);
     activate_win_y(f, 100);
     release_win_y(f, 120);
+    f.note_session_started(140);
     f.set_pill_rect(100, 200, 400, 300);
 
     const kd::FilterOutcome o = f.on_event(mdown(true, 150, 250, 400));
@@ -1656,6 +1741,7 @@ KD_TEST(hotkey, an_edit_key_closes_the_microphone_and_the_release_still_finalise
     f.set_hotkey(ptt_f13());
     KD_REQUIRE(f.on_event(kdown(kd::vk::kF13, 100)).activate);
 
+    f.note_session_started(110);
     const kd::FilterOutcome edit = f.on_event(kdown(kd::vk::kBack, 200));
     KD_CHECK(edit.editing_began);
     KD_CHECK(edit.swallow);
