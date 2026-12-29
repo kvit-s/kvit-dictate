@@ -13,7 +13,7 @@ cmake_minimum_required(VERSION 3.24)
 # RC is a language here because the executable now carries an icon, a version block and an
 # application manifest (release-plan.md §3.2). It is enabled at the top rather than added later
 # so that a generator which caches the language set does not need a fresh configure.
-project(kvit-dictate VERSION 1.0.0 LANGUAGES CXX RC)
+project(kvit-dictate VERSION 1.0.1 LANGUAGES CXX RC)
 
 # ─── Toolchain preconditions ─────────────────────────────────────────────────────────────────
 #
