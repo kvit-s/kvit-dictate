@@ -33,11 +33,12 @@ RNG = np.random.default_rng(7)
 PICTURE = RNG.integers(0, 255, (360, 480), dtype=np.uint8)
 
 
-def marks(t, open_by=0.0):
+def marks(t, open_by=0.0, inner_only=False):
     """A face that sways a little, with the lower lip `open_by` of a mouth width down."""
     m = REF[:68] * 0.8 + (120 + 3 * np.sin(t), 60 + 2 * np.cos(1.3 * t))
     width = np.linalg.norm(m[54] - m[48])
-    m[55:60, 1] += open_by * width
+    if not inner_only:
+        m[55:60, 1] += open_by * width
     m[65:68, 1] += open_by * width
     return m
 
@@ -46,12 +47,18 @@ def talk(t):
     return 0.25 * abs(np.sin(2 * np.pi * 2.5 * t))
 
 
-class Clip:
-    """Plays speech and silence to a Splitter at 30 pictures a second, and keeps what it said."""
+def quiet(i):
+    """A six-pixel opening at 30 frames per second."""
+    return 6 * abs(np.sin(2 * np.pi * 2.5 * i / 30))
 
-    def __init__(self, pause=1.0):
+
+class Clip:
+    """Plays speech and silence to a Splitter and keeps what it said."""
+
+    def __init__(self, pause=1.0, fps=30):
         self.said, self.sentences = [], []
         self.splitter = takes.Splitter(pause, self.heard)
+        self.fps = fps
         self.n = 0
 
     def heard(self, kind, sentence, reason):
@@ -61,22 +68,22 @@ class Clip:
             self.sentences.append(sentence)
 
     def play(self, seconds, speaking=False, face=True):
-        for _ in range(round(seconds * 30)):
-            t = self.n / 30
+        for _ in range(round(seconds * self.fps)):
+            t = self.n / self.fps
             picture = np.roll(PICTURE, self.n % 40, 1)
             self.splitter.frame(t, picture, marks(0, talk(t) if speaking else 0) if face else None)
             self.n += 1
         return self
 
-    def mouth(self, seconds, opening, noise=0):
+    def mouth(self, seconds, opening, noise=0, inner_only=False):
         """A mouth 100 pixels wide. Opening and tracking noise are in pixels."""
         rng = np.random.default_rng(13)
-        for _ in range(round(seconds * 30)):
-            m = marks(0, opening(self.n) / 100)
+        for _ in range(round(seconds * self.fps)):
+            m = marks(0, opening(self.n) / 100, inner_only)
             m = (m - m[51]) * (100 / np.linalg.norm(m[54] - m[48])) + (240, 180)
             if noise:
                 m[48:68] += rng.normal(0, noise, (20, 2))
-            self.splitter.frame(self.n / 30, PICTURE, m)
+            self.splitter.frame(self.n / self.fps, PICTURE, m)
             self.n += 1
         return self
 
@@ -120,6 +127,68 @@ class SplitterTest(unittest.TestCase):
         c.mouth(1.4, lambda i: 0, noise=.37)
         self.assertEqual(c.said, ["started", "ended"])
 
+    def assert_pause_after_motion(self, c, opening=lambda i: 0, noise=0):
+        """Time the end event from the first still frame, including the detector's smoothing."""
+        self.assertEqual(c.said, ["started"])
+        rest = c.n / c.fps
+        c.mouth(3, opening, noise)
+        self.assertEqual(c.said, ["started", "ended"])
+        sentence, = c.sentences
+        self.assertEqual(sentence.end_reason, "pause")
+        # The last camera timestamp is the end event. The model gets a shorter clip.
+        ended = sentence.crops.times[-1]
+        last_motion = sentence.snapshot[0] - takes.AFTER
+        self.assertGreaterEqual(ended - rest, 1.5)
+        self.assertLessEqual(ended - rest, 1.8)
+        self.assertGreaterEqual(ended - last_motion, 1.5)
+        self.assertLessEqual(ended - last_motion, 1.5 + 1 / c.fps + 1e-6)
+        self.assertGreaterEqual(sentence.snapshot[0], rest)
+
+    def test_rest_does_not_keep_resetting_a_1500_ms_pause(self):
+        for name, opening, noise in (("still", lambda i: 0, 0),
+                                     ("independent errors", lambda i: 0, .6),
+                                     ("alternating lower lip", lambda i: 2 * (i % 2) - 1, 0),
+                                     ("both", lambda i: 2 * (i % 2) - 1, .8)):
+            with self.subTest(name=name):
+                c = Clip(1.5).mouth(2, lambda i: 100 * talk(i / 30))
+                self.assert_pause_after_motion(c, opening, noise)
+
+    def test_brief_quiet_speech_after_noisy_rest(self):
+        c = Clip(1.5).mouth(4, lambda i: 0, noise=.6)
+        self.assertEqual(c.said, [])
+        c.mouth(.7, quiet, noise=.6)
+        self.assert_pause_after_motion(c, noise=.6)
+
+    def test_inner_lip_can_move_without_the_outer_edge(self):
+        for fps in (30, 60):
+            with self.subTest(fps=fps):
+                c = Clip(1.5, fps).mouth(1, lambda i: 0)
+                c.mouth(1, lambda i: 7 * abs(np.sin(2 * np.pi * 2 * i / fps)), inner_only=True)
+                self.assert_pause_after_motion(c)
+
+    def test_noisy_pause_separates_two_sentences(self):
+        c = Clip(1.5).mouth(1, lambda i: 0, noise=.7)
+        c.mouth(2, lambda i: 100 * talk(i / 30), noise=.7)
+        c.mouth(2, lambda i: 0, noise=.7)
+        self.assertEqual(c.said, ["started", "ended"])
+        c.mouth(.7, quiet, noise=.7)
+        c.mouth(3, lambda i: 0, noise=.7)
+        self.assertEqual(c.said, ["started", "ended"] * 2)
+
+    def test_small_movements_continue_or_resume_the_sentence(self):
+        for fps in (30, 60):
+            for gap, duration in ((0, 3), (1.3, .2)):
+                with self.subTest(fps=fps, gap=gap):
+                    c = Clip(1.5, fps).mouth(2, lambda i: 100 * talk(i / fps))
+                    c.mouth(gap, lambda i: 0)
+                    c.mouth(duration, lambda i: 3 * abs(np.sin(2 * np.pi * 2 * i / fps)))
+                    self.assert_pause_after_motion(c)
+
+    def test_fast_camera_keeps_every_frame_for_cropping(self):
+        c = Clip(1.5, fps=60).mouth(2, lambda i: 100 * talk(i / 60))
+        self.assertEqual(c.splitter.current.crops.times, [i / 60 for i in range(120)])
+        self.assert_pause_after_motion(c, noise=.7)
+
     def test_small_repeated_movements_still_make_one_sentence(self):
         c = Clip(.5).mouth(1, lambda i: 0)
         c.mouth(3, lambda i: 6 * abs(np.sin(2 * np.pi * 2 * i / 30)))
@@ -129,8 +198,10 @@ class SplitterTest(unittest.TestCase):
 
     def test_face_gone(self):
         # What was said before is read, and the face coming back is not a word.
-        c = Clip().play(1).play(1, True).play(3, face=False).play(2)
-        self.assertEqual(c.said, ["started", "ended"])
+        for fps in (30, 60):
+            with self.subTest(fps=fps):
+                c = Clip(fps=fps).play(1).play(1, True).play(3, face=False).play(2)
+                self.assertEqual(c.said, ["started", "ended"])
 
     def test_long_speech_is_cut_not_lost(self):
         c = Clip().play(1).play(24, True).play(1.5)

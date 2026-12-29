@@ -29,8 +29,13 @@ LONGEST = 15.0          # the model learned from clips up to about this long
 CUT_FROM = 12.0         # a sentence that reaches LONGEST is cut at the stillest moment after this
 SHORTEST = 0.5
 FACE_SHARE = 0.70       # below this share of pictures with a face, a sentence is not read
-MOTION_FRAMES = 3       # smooth positions before measuring how far the lips moved
-START_MIN = 0.008       # fraction of mouth width per frame, after smoothing
+# Hush measures distance per sample. Allow timing variation at 30 fps and
+# combine adjacent frames at 60 fps so the same movement covers the same distance.
+MIN_SAMPLE_S = 1 / 36
+# Even and odd samples have equal total weight, so alternating errors cancel.
+# Give the middle samples more weight to keep brief movements detectable.
+MOTION_WEIGHTS = (1, 3, 3, 1)
+START_MIN = 0.008       # fraction of mouth width per sample, after smoothing
 
 
 def quality(gray, marks):
@@ -129,14 +134,61 @@ class Sentence:
         self.ended_at = None    # monotonic time, including any wait in the reader's queue
 
 
+class WebcamActivity(MouthActivity):
+    """Filter tracking errors only for sentence detection. Crops use the original points."""
+
+    def __init__(self, pause):
+        # Four positions and four successive differences span eight samples.
+        # A longer average of the differences can hide a brief, quiet movement.
+        super().__init__(start_min=START_MIN, stop_after_s=pause, min_len_s=SHORTEST, smooth=4)
+        self.positions = deque(maxlen=len(MOTION_WEIGHTS))
+        self.pending = []
+        self.last_sample = None
+
+    def update(self, marks, t):
+        if marks is None:
+            self.pending.clear()
+            self.last_sample = None
+            self.positions.clear()
+            self.prev = None  # don't count a jump when the face comes back
+        else:
+            # Still check the pause on the first camera frame past the deadline.
+            due = self.active and t - self.t_last_active > self.stop_after_s
+            if not due and self.last_sample is not None and 0 < t - self.last_sample < MIN_SAMPLE_S:
+                self.pending.append(marks)
+                return None
+            if self.pending:
+                marks = np.mean([*self.pending, marks], axis=0)
+                self.pending.clear()
+            self.last_sample = t
+            self.positions.append(marks)
+            marks = np.average(self.positions, axis=0, weights=MOTION_WEIGHTS[-len(self.positions):])
+        return super().update(marks, t)
+
+    @staticmethod
+    def features(marks):
+        """Mouth opening and shape, in mouth widths, for Hush's movement detector."""
+        # Average points that move together before Hush takes absolute differences.
+        # Otherwise one noisy point at the centre can change the measured opening
+        # every frame, and independent errors around the lips add up as movement.
+        left, right = (marks[48] + marks[60]) / 2, (marks[54] + marks[64]) / 2
+        inner_top, inner_bottom = marks[61:64].mean(0), marks[65:68].mean(0)
+        outer_top, outer_bottom = marks[49:54].mean(0), marks[55:60].mean(0)
+        width = np.linalg.norm(right - left) + 1e-6
+        # The inner edges can part while the outer edges barely move.
+        gap = (3 * (inner_bottom - inner_top) + (outer_bottom - outer_top)) / 4
+        opening = np.linalg.norm(gap) / width
+        regions = np.stack([left, right, inner_top, inner_bottom, outer_top, outer_bottom])
+        return opening, (regions - regions.mean(0)) / width
+
+
 class Splitter:
     """Watches the lips and hands out sentences. `say(kind, sentence, reason)` is told about each:
     started, cropped (there is more to read), ended, dropped."""
 
     def __init__(self, pause, say):
         self.say = say
-        self.positions = deque(maxlen=MOTION_FRAMES)
-        self.watch = MouthActivity(start_min=START_MIN, stop_after_s=pause, min_len_s=SHORTEST)
+        self.watch = WebcamActivity(pause)
         self.recent = deque()
         self.first_frame = None
         self.current, self.count = None, 0
@@ -172,16 +224,7 @@ class Splitter:
     def frame(self, t, gray, marks):
         if self.first_frame is None:
             self.first_frame = t
-        # A one-pixel wobble can keep resetting the pause because the detector adds
-        # distances even when the lips go straight back. Average positions first.
-        # The lower start threshold keeps small deliberate movements detectable.
-        # Only the detector uses this average. The model gets the original landmarks.
-        if marks is None:
-            self.positions.clear()
-            self.watch.prev = None      # or a face that comes back elsewhere would count as a movement
-        else:
-            self.positions.append(marks)
-        event = self.watch.update(np.mean(self.positions, axis=0) if self.positions else None, t)
+        event = self.watch.update(marks, t)
         self.moves.append((float(np.mean(self.watch.hist)), t))
         self.recent.append((t, gray, marks))
         while self.recent[0][0] < t - BEFORE:

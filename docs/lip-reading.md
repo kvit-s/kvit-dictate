@@ -188,10 +188,17 @@ the terms yourself.
 
 The app opens the camera and sends the pictures through a pipe to `lips\worker.py`, which runs in the
 private Python. The worker opens no camera, no microphone and no network connection. For each
-picture it finds 68 points on the face and cuts out the mouth and the face. To measure lip movement,
-it averages the positions of the points over three pictures. This reduces the effect of small
-tracking errors. When the lips start moving, a sentence begins. When the lips have been still for
-the selected pause, the sentence ends. The model starts on the pictures while you are still speaking, so
+picture it finds 68 points on the face and cuts out the mouth and the face.
+
+To measure movement, the worker compares the opening and shape of the mouth using groups of
+points along both lips and at the corners. At 60 frames per second, it averages pairs of frames
+so the same lip movement covers about the same distance between measurements as at 30 frames
+per second. It smooths the last four measurements to reduce the chance that small tracking
+errors will restart the pause. The worker still uses the original points and camera timestamps
+to cut the pictures for the model.
+
+When the lips start moving, a sentence begins. When the lips have been still for the selected
+pause, the sentence ends. The model starts on the pictures while you are still speaking, so
 after the pause only the last step is left.
 
 The app then treats the text like the text of the voice recognizer. `src/lip_reader.h` answers the
