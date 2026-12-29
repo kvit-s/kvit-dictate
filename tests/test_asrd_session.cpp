@@ -1789,10 +1789,8 @@ private:
 }  // namespace
 
 KD_TEST(asrd_session, the_failure_count_starts_again_with_each_session) {
-    // The 2026-11-03 outage, in order: a session that saw words and then failures, stopped by
-    // the user; then a session in which the service never answered at all. The second may run
-    // to its own eight failed hops before it ends. It used to inherit the first one's count and
-    // end after two.
+    // Stop the first session after a successful request and several failures. The service
+    // never answers in the second session, which should get all eight attempts of its own.
     FailingAfterOneBackend backend;
     CollectingSink sink;
     SessionServerConfig cfg;

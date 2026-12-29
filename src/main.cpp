@@ -4846,10 +4846,8 @@ void App::finish_dictation(const char* why) {
     publish_pill_rect();
     set_tray_state(kd::OverlayState::Idle);
 
-    // The session ended because the speech service stopped answering. The pill comes back up
-    // and says so, instead of vanishing in the same millisecond it named the failure — which
-    // is what it did on 2026-11-03. What was already transcribed has been delivered above; the
-    // utterance in flight is in the recording, if the corpus is on.
+    // Show the error after closing the session so the message stays visible. If both
+    // the speech service and text insertion failed, tell the user about the missing text.
     if (delivery_failed_) {
         delivery_failed_ = false;
         notice_after_session_ = false;

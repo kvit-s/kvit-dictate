@@ -176,10 +176,8 @@ bool SessionServer::on_start(const proto::StartMsg& m) {
         pending_hop_ = false;
         pending_finalize_ = false;
         pending_stop_ = false;
-        // Each session gets its own eight. The worker is idle here (wait_for_idle above), so
-        // nothing is counting while this is reset. Carried over, a session after an outage
-        // started part-way to the limit: on 2026-11-03 the next one's first failure was
-        // counted as the sixth, and it ended after 5.5 s.
+        // Reset the count while the worker is idle (wait_for_idle above). Failures in
+        // the previous session must not count toward this session's limit.
         decode_failures_ = 0;
     }
     heard_reported_ = false;

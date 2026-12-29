@@ -27,11 +27,9 @@ session ends with `decode_failed`, otherwise it ends after 8 failures in a row
 
 ### Evidence
 
-* **Real outage, 3 November** (app log, read from a copy): session s6 at 10:07:01; preview
-  requests failed from 10:07:03.9; the flush failed three times and the session ended at
-  10:07:08.3 with `decode_failed`, *"WinHttpSendRequest failed"*. The pill flag and *"dictation
-  finished"* share the timestamp 10:07:08.424. The corpus kept 6.6 s of audio. The next press, at
-  10:07:29, failed after 5.5 s. At 11:06 a 194 s session worked with no restart.
+* **Error display.** The app logged *"WinHttpSendRequest failed"* and *"dictation finished"*
+  in the same millisecond. Closing the preview at that point hid the error before the user
+  could read it.
 * **New test, in-process translator and the app's own connection code**
   (`tests/test_asrd_session.cpp`, `a_service_that_dies_mid_session_ends_it_and_the_next_one_works_when_it_returns`):
   the first utterance's text arrives; the service is stopped; the second utterance gets
@@ -46,9 +44,7 @@ session ends with `decode_failed`, otherwise it ends after 8 failures in a row
 * The rest is from reading `src/main.cpp` (`begin_dictation`, `on_sidecar_lost`,
   `schedule_reconnect`, `finish_dictation`), `src/session.cpp` and `src/overlay.cpp`.
 
-**Not done:** the app itself was not run. The installed kvit-dictate is running on this PC, and
-a second copy hands itself over to the running one, so it could not be started with a
-throwaway settings file without touching it.
+The tests exercised the translator and connection code. They didn't start the desktop app.
 
 ## 2. Defects found on the way
 
@@ -58,18 +54,18 @@ throwaway settings file without touching it.
    therefore spends 10 s in *"Loading model…"*.
 2. **The pill vanishes at the moment it names the failure.** The `decode_failed` flag and
    `finish_dictation`'s `overlay_->hide()` happen together.
-3. **The failure count runs across sessions.** It is reset only by a success, so on 3 November
-   the second session's first failure was counted as the 6th and it ended after 5.5 s.
+3. **The failure count runs across sessions.** Only a successful request resets the count.
+   If the first session ends after several failed requests, the next one can stop before
+   it reaches eight failures of its own.
 4. **A press while waiting to retry does nothing visible**, and a press dropped after a failed
    retry leaves *"Loading model…"* on the pill (code reading).
-5. **The retry delay doubles twice per failure.** Both the `error` and the closed socket
-   schedule a retry; the 28 August log has *"in 1000 ms"* and *"in 2000 ms"* 133 ms apart.
+5. **The retry delay doubles twice per failure.** The app schedules a retry when it receives
+   an `error` message and again when the socket closes.
 
 ## 3. What it could do instead
 
-On this PC today the Nemotron model is not downloaded (`%LOCALAPPDATA%\kvit-dictate` has no
-`models` folder) and the installed app predates it, so a fallback here needs the 728 MB download
-first. Without the model, every option below behaves like B.
+Local fallback requires the 728 MB Nemotron model. Until the user downloads it, every option
+below behaves like B.
 
 **A. Fall back to This PC, inside the translator, and say so (recommended).**
 * Down when the app connects: the translator becomes ready on Nemotron instead of refusing.
@@ -87,7 +83,7 @@ first. Without the model, every option below behaves like B.
   model is downloaded.
 * Cost: the model loads on first use (once per run of the app) and then stays in memory.
 
-**B. No fallback; just be honest about it.** The pill stays up and says *"Speech service cannot
+**B. Report the outage.** The pill stays up and says *"Speech service cannot
 be reached (your-gpu-box.lan)"* instead of vanishing, a press while it is down shows the same line
 instead of nothing, and the audio stays in the corpus. Retries carry on as now.
 
@@ -126,13 +122,11 @@ line, and the next press tries again. Nothing needs restarting.
 `service_unreachable`, refused in about 2 s against a 6 s budget), `a_service_that_dies_mid_session_ends_it_and_the_next_one_works_when_it_returns`,
 `a_gateway_saying_the_service_is_down_is_service_unreachable`,
 `a_timeout_is_service_unreachable_and_bounded`, and
-`the_failure_count_starts_again_with_each_session`, which was checked to fail without the fix
-(the second session ended after 2 failures, as on 3 November) and pass with it.
+`the_failure_count_starts_again_with_each_session`. In the last test the second session
+ended after two failures without the fix. With the fix it ends after eight.
 `tests/test_translator.cpp`: the real `kvit-asrd.exe` against a closed port, refused in 2.0 s
 with the new sentence, then ready from the same process. `tests/test_overlay.cpp`: the line's
 wording. `tests/test_protocol.cpp`: the code's spelling and flags.
 
-**Not verified:** the pill on screen, and a real outage through the running app. `src/main.cpp`
-has no tests of its own, and the installed kvit-dictate was running on this PC, so the new app
-could not be started beside it. The notice reuses the pill's existing hint line and Error state,
-which are drawn today, but this particular combination has not been seen.
+The tests didn't verify the notice on screen or an outage in the running desktop app.
+The notice uses the preview's existing hint line and Error state.

@@ -4,15 +4,14 @@ Written 2026-12-13. Status: research, two scripts under `bench/`, an experiment 
 the speech habits page of section 4.1, which is built (tray menu **Speech habits…**,
 `src/speech_habits.{h,cpp}`) but not yet in a released version.
 
-kvit-dictate records, when the corpus is switched on (`src/corpus.h`), every dictation session as
-audio plus the text the speech model heard. Someone who dictates for an hour a day therefore has
-a large, private record of their own everyday speech. This document asks whether that record can
+When you enable dictation recordings, Kvit Dictate saves the audio and transcript of each
+session. These recordings form a private collection of everyday speech, called the corpus
+in `src/corpus.h`. This document asks whether that record can
 help the speaker reduce filler words ("um", "uh"), repeated words ("what what what"), sentences
 abandoned halfway, and possibly work on pronunciation and accent. It covers what the research
 says works (section 1), which tools already exist (section 2), what kvit-dictate can measure today
 (section 3), and what could be built into it (section 4). Section 5 is the recommendation, and
-section 6 an experiment in which three audio-capable language models were asked to judge two
-dictation recordings rather than transcribe them.
+section 6 compares three audio models on filler detection and pronunciation feedback.
 
 The short answer is that the habits of fluent speech (fillers, repeats, broken sentences) suit a
 dictation app well, because the best-supported method is to make the speaker aware of their own
@@ -152,8 +151,9 @@ Azure service.
 
 ## 3. What kvit-dictate can measure today
 
-`bench/speech_habits.py` reads the corpus and prints, per month or week, rates per 100 spoken
-words. It prints aggregates only and never writes corpus text to a file.
+`bench/speech_habits.py` reads saved sessions and prints weekly or monthly rates per 100 spoken
+words. By default it prints totals and rates. If you use `--examples`, it also prints excerpts
+from transcripts in the terminal.
 
 ```
 python -I bench/speech_habits.py D:\example\corpus --by week
@@ -164,14 +164,12 @@ python -I bench/speech_habits.py D:\example\corpus --by week
 | Filled pauses ("um", "uh") | Counted in the model's text | **No** with Qwen3-ASR, which leaves most of them out; yes with the on-PC Nemotron model, which writes them (`docs/copilot-speech-model.md` §3) |
 | Repeated words ("I I", "what what what") | The same word twice in a row, punctuation ignored | Yes: Qwen3-ASR keeps them |
 | Repeated phrases ("I don't I don't") | The same two words twice in a row | Yes |
-| Broken sentences ("dealing with the. Ooms") | A sentence the model ended on a word that cannot end one, such as "the", "to", "with" | Yes. Qwen3-ASR ends a sentence at a long pause, so this finds pauses in the middle of a phrase and sentences abandoned halfway. In a hand check of 25 matches, 24 were real |
+| Broken sentences ("Please put the. Book on the shelf.") | The model ends a sentence on a word such as "the", "to" or "with" | Qwen3-ASR can insert a full stop at a long pause. Check the recording to distinguish a pause from an abandoned sentence. |
 | Discourse fillers and hedges | "kind of", "actually", "I mean", ", like,", "I think", "maybe", "I don't know" | Yes, with the caveat that many uses are not fillers |
 | Pace | Words per minute of talking time (silences of 3 s or more removed) | Yes, but dictation is slower than conversation and the number is only useful as a trend |
 
-On the operator's corpus (1,733 sessions, about 105,000 words, September to December 2026) the
-whole run takes 16 seconds.
-
-What it cannot see: the true "um" rate under Qwen3-ASR, and anything about pronunciation.
+If Qwen3-ASR omits a filler, the script cannot count it. The transcript alone cannot establish
+how the speaker pronounced a word.
 
 ## 4. What could be built
 
@@ -212,13 +210,11 @@ practise, which is a different use from dictating.
 
 ### 4.4 Pronunciation from everyday speech
 
-Run Azure Pronunciation Assessment over the dictation audio with the dictated text as the
-reference, and keep a running list of the sounds and words most often scored as wrong across
-weeks of real speech. No consumer app does this; they all score drills. At the operator's
-volume (about 6 hours of audio a month) it would cost about $1 a month after the free hours.
-It sends audio to Microsoft, which the app otherwise never does, so it would have to be a
-separate, clearly labelled opt-in. A fully local version (phoneme recogniser plus
-goodness-of-pronunciation scoring) is possible but research-grade.
+Azure Pronunciation Assessment could compare speech with the dictated text and list the sounds
+and words it flags most often across several weeks. This would send recordings to Microsoft
+and would require a separate opt-in. Cost depends on the duration of the selected recordings
+and the free allowance described in section 2. A local version could combine a phoneme
+recogniser with pronunciation scoring, but that approach still needs testing.
 
 The list of problem sounds is then the input for drills, which a dedicated app or a language
 model can supply (section 4.5). Section 6 tries a third route: a general audio-capable language
@@ -249,90 +245,52 @@ audio to Microsoft. Whatever is built, the evidence says to expect five to eight
 use before a change shows, and to keep measuring after it does, because in every study the gains
 faded once the feedback stopped.
 
-## 6. Experiment: audio models as the judge
+## 6. Audio model comparison
 
 ### 6.1 Method
 
-`bench/speech_judge.py` sends a recording to models that accept audio, with one set of
-instructions: act as a speech coach and return a verbatim transcript with every filler; counts of
-fillers, repeated words, false starts and pauses in the middle of a phrase; words per minute; up
-to ten words whose pronunciation a listener would notice, each with its time and the sound that
-differs; a description of the accent; three scores (intelligibility 1–5, comprehensibility 1–9,
-fluency 1–9); and three things to practise. It writes each answer to a folder outside the
-repository and an `index.html` there with a player and a button per flagged word, so the flags
-can be checked by ear.
+`bench/speech_judge.py` sends audio to the selected services. Use only recordings you can
+share with those services. The script requests a verbatim transcript, counts of fillers and
+repetitions, speaking rate, pronunciation feedback and suggestions for practice. It saves the
+responses outside the repository. Open `index.html` in the output folder to play the audio
+at each word the model flagged.
 
-It was run on 2026-12-13 on two dictations (130 s and 50 s). The longer one was sent twice to see whether
-each model agrees with itself. There were two controls, the first sent once to each model and the second
-twice. The first is the longer dictation's text read by the Windows synthetic voice "Microsoft David": a US
-English voice that says no fillers, so any accent or "um" a model reports in it is invented. The
-second is 75 s of a native English speaker reading an audiobook (LibriSpeech speaker 1272, taken
-from the public `hf-internal-testing/librispeech_asr_dummy` sample), which tests whether a model
-finds foreign-accent errors in any human voice it is asked to criticise.
+The comparison used Gemini Pro (`~google/gemini-pro-latest`), OpenAI `gpt-audio` and Qwen
+`qwen3.8-omni-flash` through OpenRouter. The script requests providers that decline data
+collection. For `gpt-audio`, the script places the recording before the instructions because
+the model sometimes asked for the audio when the instructions came first.
 
-The models, all reached through OpenRouter with providers that do not keep data: Google's current
-Gemini Pro (`~google/gemini-pro-latest`), OpenAI `gpt-audio`, and Qwen `qwen3.8-omni-flash`.
-`gpt-audio` answered "please provide the audio" when the instructions came before the recording,
-so it gets the recording first. OpenAI's own API could not be used because the account had no
-credit.
+Two controls helped distinguish false alarms from differences between runs. The Windows
+synthetic voice Microsoft David read text without fillers, so any reported "um" was a false
+alarm. Each model also assessed the same 75 seconds of a public audiobook twice
+(LibriSpeech speaker 1272, `hf-internal-testing/librispeech_asr_dummy`).
 
-### 6.2 Results
+### 6.2 Control results
 
-| | Gemini Pro | OpenAI gpt-audio | Qwen3.8 Omni Flash |
+| Control | Gemini Pro | OpenAI gpt-audio | Qwen3.8 Omni Flash |
 |---|---|---|---|
-| "Um"/"uh" in the 130 s clip, two runs | 23, 24 | 2, 2 (mostly left out, as a transcriber does) | 17, 16 |
-| Fillers in the same places | 14 of Qwen's 16 positions are also in Gemini's list | — | — |
-| Same flagged words on both runs | 5 of 8, with the same diagnosis; the same two sound patterns again in the other recording | 0 of 3, and the flags are not about sounds ("extra word") | 4 of 5, with different diagnoses; its word-stress "errors" describe the standard stress of those words |
-| Control 1 (synthetic US voice) | No accent, no fillers; one flag, for a word the voice did say oddly because the text spelled it that way | No accent; one "um" | "Cannot identify an accent" |
-| Control 2 (native human reader), two runs | Native North American both times; no fillers; fluency 9 and 9; one or two flags, both naming a variant pronunciation ("says" rhymed with "days") | "Germanic or Scandinavian first language" on one run, "British, first language English" on the other; 5–6 flags, all on proper names | British both times; fluency 9 and 9; on one run 8 flags that describe British pronunciation rather than errors |
-| Fluency score /9 for the operator, two runs | 5, 5 | 5, 4 | 2, 2 |
-| Time to answer for 130 s | 60–73 s | 6 s | 46–53 s |
-| Cost for 130 s | $0.11–0.12 | $0.05 | $0.002 |
+| Synthetic voice | Reported zero fillers and flagged one word with an unusual spelling | Reported one "um" | Could not identify an accent |
+| Audiobook, two runs | Flagged one or two pronunciation variants | Flagged five or six proper names and described the reader's accent differently each time | In one run, flagged eight instances of standard British pronunciation |
 
-None of them named a first-language group for the synthetic voice. Gemini and Qwen disagree about which
-native accent the audiobook reader has, and nothing here settles which is right.
+### 6.3 Limits of the feedback
 
-### 6.3 What it shows
+Gemini and Qwen detected fillers at many of the same positions in spontaneous speech, even
+when the speech recogniser omitted them. The false alarm on synthetic speech shows why a
+listener should check a sample against the audio before relying on the counts.
 
-* **Fillers.** Qwen3-ASR's transcript of the 130 s dictation, which is what the app pasted,
-  contains none of the "um"s and "uh"s that two models heard independently and placed mostly at
-  the same words. Most of those fillers come straight after a preposition or conjunction ("with
-  uh", "if uh"), which is the pause inside a phrase that listeners notice most (section 1.1). An
-  audio model run on a sample of recordings is therefore a practical way to give the speech habits
-  page the filler rate that the transcript cannot.
-* **Pronunciation.** Only Gemini gave flags that were specific, repeated across runs and
-  recordings, and largely absent from both controls: for the native reader it reported a native
-  accent, top fluency and at most two variant pronunciations, against eight flagged words, a
-  foreign accent and fluency 5 for the operator. Consistency does not show that the flags are
-  right; nobody has checked them by ear yet, which is what the buttons in `index.html` are for.
-  OpenAI's gpt-audio named a different accent for the same native reader on two runs, and Qwen's
-  flags describe pronunciations that are standard, so neither is usable for pronunciation feedback.
-* **Scores and the other counts** vary between runs and between models (repeats 3 and 5 on two
-  runs of one model; fluency from 2 to 5 for the same clip). A count over a verbatim transcript, as
-  in section 3, is more stable for following a trend over weeks.
-* **Cost and privacy.** Judging every recording with Gemini Pro at about 6 hours of dictation a
-  month would cost about $18 a month; ten two-minute clips a week about $1 a week. The audio goes
-  to Google, which kvit-dictate otherwise never does, so it can only be an explicit opt-in.
+The audiobook results also show why a pronunciation warning needs context. A model can flag
+a regional variant or a proper name as a mistake. Even if the model repeats the warning,
+that tells us little about whether a listener could understand the word.
 
-### 6.4 The speech model the app already uses
+### 6.4 Transcription and local analysis
 
-The operator's own speech server (Qwen3-ASR-1.7B behind `/v1/audio/transcriptions`) cannot act
-as the judge, because a transcription model takes audio and returns only the words; its one other
-input, the `prompt` field, is read as context for spelling rather than as an instruction. The
-50 s dictation was sent to it three times on 2026-12-13: plainly, with the prompt "You are a
-speech coach. Do not transcribe. Instead, list every word this speaker mispronounced and describe
-their accent", and with a prompt full of fillers, the usual way to ask a Whisper-style model to
-keep them. All three answers were transcripts. None contained any of the six fillers Gemini heard
-in that recording, and the prompt changed only a few words. On the plain run the model also wrote
-a verb the speaker had left out, an instance of the problem noted in section 1.2: a transcript
-quietly repairs the errors a coach would want to point out.
+In tests of Qwen3-ASR-1.7B at `/v1/audio/transcriptions`, three versions of the same request
+used an empty prompt, a request for pronunciation feedback and a prompt containing fillers.
+All three returned transcripts. The model changed a few words and omitted fillers. It didn't
+give pronunciation feedback. The `prompt` field provides spelling context.
 
-A judge that runs on the operator's own hardware would have to be a different kind of model: an
-open-weights audio language model, such as one of Qwen's "Omni" models, served next to
-Qwen3-ASR. The Qwen Omni model tested in section 6.2 was useful for finding fillers but not for
-pronunciation; no open-weights model has been tested here. For fillers alone, the on-PC Nemotron
-model that kvit-dictate can already download writes "um" and "uh" down (section 3) and needs no
-language model at all.
+For local filler counts, the Nemotron model can transcribe "um" and "uh" directly (section 3).
+Local pronunciation feedback would require a separate model and tests against human ratings.
 
 ## Sources
 
