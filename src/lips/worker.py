@@ -94,6 +94,7 @@ def face_finder(path):
 class Server:
     def __init__(self):
         self.landmarks = self.reader = self.splitter = None
+        self.detected = 0     # unique within this process, even if an earlier reading is still pending
         self.last_frame = 0.0
         self.times, self.last_view = [], 0.0
         self.recent = []
@@ -154,12 +155,26 @@ class Server:
         from takes import Splitter
         self.splitter = Splitter(pause, self.heard)
         self.forget_camera()
+        note(f"watching, pause_ms={round(pause * 1000)}")
+
+    def stop_watching(self, cancel):
+        splitter = self.splitter
+        if splitter is None:
+            return
+        if splitter.first_frame is None:
+            note("camera closed before the first frame")
+        elif not splitter.count:
+            elapsed = round((self.last_frame - splitter.first_frame) * 1000)
+            note(f"camera closed without detected movement, watched_ms={elapsed}")
+        elif cancel and splitter.current is not None:
+            self.log_stop(splitter.current, "cancelled")
+        if not cancel:
+            splitter.finish(self.last_frame)
+        self.splitter = None
 
     def do_finish(self, id=0):
         """No more frames count. Whatever is still unread gets read, and then `finished` follows."""
-        splitter, self.splitter = self.splitter, None
-        if splitter is not None:
-            splitter.finish(self.last_frame)
+        self.stop_watching(cancel=False)
 
         def wait():
             self.reader.wait_until_read()
@@ -167,7 +182,7 @@ class Server:
         threading.Thread(target=wait, daemon=True).start()
 
     def do_halt(self):
-        self.splitter = None
+        self.stop_watching(cancel=True)
         self.take = None
         if self.reader is not None:
             self.reader.clear()
@@ -260,12 +275,29 @@ class Server:
 
     # ── Sentences ───────────────────────────────────────────────────────────────────────────────
 
+    def log_stop(self, sentence, reason):
+        # Camera timestamps measure movement and stillness. Wall time can include
+        # delays processing frames and would overstate the pause.
+        watch = self.splitter.watch
+        last = round((watch.t_last_active - self.splitter.first_frame) * 1000)
+        still = round((self.last_frame - watch.t_last_active) * 1000)
+        note(f"sentence {sentence.log_id} {reason}, last_motion_ms={last} still_ms={still}")
+
     def heard(self, kind, sentence, reason):
         if kind == "started":
+            self.detected += 1
+            sentence.log_id = self.detected
+            watch = self.splitter.watch
+            start = round((watch.t_start - self.splitter.first_frame) * 1000)
+            event = "continued" if self.splitter.count > 1 and watch.t_start < self.last_frame else "movement detected"
+            note(f"sentence {sentence.log_id} {event}, start_ms={start}")
             self.reader.add(sentence)
         elif kind == "dropped":
+            self.log_stop(sentence, "too short" if reason == "short" else "face lost")
             self.reader.drop(sentence)
         else:
+            if kind == "ended":
+                self.log_stop(sentence, "ended (" + sentence.end_reason + ")")
             self.reader.nudge()
         if kind != "cropped":
             emit("sentence", number=sentence.number, state=kind, reason=reason)
@@ -274,6 +306,10 @@ class Server:
         _, text, score, seconds = work.guess
         with self.saving:
             emit("text", number=work.sentence.number, text=text, score=round(score, 3), seconds=round(seconds, 2))
+            if work.sentence.ended_at is not None:
+                wait = round((time.monotonic() - work.sentence.ended_at) * 1000)
+                result = "text returned" if text.strip() else "empty result"
+                note(f"sentence {work.sentence.log_id} {result}, after_end_ms={wait}")
             if not text.strip():
                 return
             self.said += 1                  # the app counts the same way, and logs the text beside it

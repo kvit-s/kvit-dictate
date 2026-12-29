@@ -12,6 +12,7 @@ Every number computed early equals the one a single pass over the finished clip 
 """
 from bisect import bisect_right
 from collections import deque
+import time
 
 import cv2
 import numpy as np
@@ -28,6 +29,8 @@ LONGEST = 15.0          # the model learned from clips up to about this long
 CUT_FROM = 12.0         # a sentence that reaches LONGEST is cut at the stillest moment after this
 SHORTEST = 0.5
 FACE_SHARE = 0.70       # below this share of pictures with a face, a sentence is not read
+MOTION_FRAMES = 3       # smooth positions before measuring how far the lips moved
+START_MIN = 0.008       # fraction of mouth width per frame, after smoothing
 
 
 def quality(gray, marks):
@@ -118,9 +121,12 @@ class Sentence:
 
     def __init__(self, number):
         self.number = number
+        self.log_id = number    # the worker assigns a number across camera restarts
         self.crops = Crops()
         self.snapshot = None    # (until, lips, faces) while the lips are still; final once `over`
         self.over = False
+        self.end_reason = ""
+        self.ended_at = None    # monotonic time, including any wait in the reader's queue
 
 
 class Splitter:
@@ -129,8 +135,10 @@ class Splitter:
 
     def __init__(self, pause, say):
         self.say = say
-        self.watch = MouthActivity(stop_after_s=pause, min_len_s=SHORTEST)
+        self.positions = deque(maxlen=MOTION_FRAMES)
+        self.watch = MouthActivity(start_min=START_MIN, stop_after_s=pause, min_len_s=SHORTEST)
         self.recent = deque()
+        self.first_frame = None
         self.current, self.count = None, 0
         self.moves = deque(maxlen=240)      # (movement, time) of the last pictures
 
@@ -145,8 +153,10 @@ class Splitter:
         s, self.current = self.current, None
         self.say("dropped", s, reason)
 
-    def _close(self, until):
+    def _close(self, until, reason):
         s = self.current
+        s.end_reason = reason
+        s.ended_at = time.monotonic()
         if s.crops.stats(until)["tracked"] < FACE_SHARE:
             return self._drop("face")
         if s.snapshot is None or s.snapshot[0] != until:
@@ -160,9 +170,18 @@ class Splitter:
         self.say("ended", s, "")
 
     def frame(self, t, gray, marks):
+        if self.first_frame is None:
+            self.first_frame = t
+        # A one-pixel wobble can keep resetting the pause because the detector adds
+        # distances even when the lips go straight back. Average positions first.
+        # The lower start threshold keeps small deliberate movements detectable.
+        # Only the detector uses this average. The model gets the original landmarks.
         if marks is None:
+            self.positions.clear()
             self.watch.prev = None      # or a face that comes back elsewhere would count as a movement
-        event = self.watch.update(marks, t)
+        else:
+            self.positions.append(marks)
+        event = self.watch.update(np.mean(self.positions, axis=0) if self.positions else None, t)
         self.moves.append((float(np.mean(self.watch.hist)), t))
         self.recent.append((t, gray, marks))
         while self.recent[0][0] < t - BEFORE:
@@ -175,7 +194,7 @@ class Splitter:
         s.crops.add(t, gray, marks)
         first, end = s.crops.times[0], self.watch.t_last_active + AFTER
         if event == "stop":
-            return self._close(end)
+            return self._close(end, "pause")
         if event == "discard":
             return self._drop("short")
         if t - first >= LONGEST:
@@ -197,9 +216,9 @@ class Splitter:
         choices = [m for m in self.moves if c.times[0] + CUT_FROM < m[1] < t - SHORTEST]
         cut = min(choices)[1] if choices else t
         rest = [f for f in zip(c.times, c.grays, c.marks) if f[0] > cut]
-        self._close(cut)
-        self._open(rest)
+        self._close(cut, "length limit")
         self.watch.t_start = cut
+        self._open(rest)
 
     def finish(self, t):
         """The person is done: what they are in the middle of saying is a sentence as it stands."""
@@ -208,4 +227,4 @@ class Splitter:
         self.watch.active = False
         if self.watch.t_last_active - self.watch.t_start < SHORTEST:
             return self._drop("short")
-        self._close(min(t, self.watch.t_last_active + AFTER))
+        self._close(min(t, self.watch.t_last_active + AFTER), "camera closed")

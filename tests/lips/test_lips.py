@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
 
 APP = Path(sys.argv.pop(1)).resolve()
 sys.path.insert(0, str(APP))
@@ -67,6 +68,18 @@ class Clip:
             self.n += 1
         return self
 
+    def mouth(self, seconds, opening, noise=0):
+        """A mouth 100 pixels wide. Opening and tracking noise are in pixels."""
+        rng = np.random.default_rng(13)
+        for _ in range(round(seconds * 30)):
+            m = marks(0, opening(self.n) / 100)
+            m = (m - m[51]) * (100 / np.linalg.norm(m[54] - m[48])) + (240, 180)
+            if noise:
+                m[48:68] += rng.normal(0, noise, (20, 2))
+            self.splitter.frame(self.n / 30, PICTURE, m)
+            self.n += 1
+        return self
+
 
 class SplitterTest(unittest.TestCase):
     def test_two_sentences(self):
@@ -89,6 +102,30 @@ class SplitterTest(unittest.TestCase):
         self.assertEqual(Clip().play(4).said, [])
         c = Clip().play(1).play(.2, True).play(2)
         self.assertIn(c.said, ([], ["started", ("dropped", "short")]))
+
+    def test_one_pixel_wobble_does_not_restart_the_pause(self):
+        for pause in (.5, .8, 1., 1.5, 2., 3.):
+            with self.subTest(pause=pause):
+                c = Clip(pause).mouth(2, lambda i: 100 * talk(i / 30))
+                c.mouth(pause - .1, lambda i: i % 2)
+                self.assertEqual(c.said, ["started"])
+                c.mouth(.4, lambda i: i % 2)
+                self.assertEqual(c.said, ["started", "ended"])
+                self.assertLess(len(c.sentences[0].snapshot[1]) / 25, 2.6)
+
+    def test_noisy_tracking_at_rest_before_and_after_speaking(self):
+        c = Clip().mouth(4, lambda i: 0, noise=.37)
+        self.assertEqual(c.said, [])
+        c.mouth(2, lambda i: 100 * talk(i / 30), noise=.37)
+        c.mouth(1.4, lambda i: 0, noise=.37)
+        self.assertEqual(c.said, ["started", "ended"])
+
+    def test_small_repeated_movements_still_make_one_sentence(self):
+        c = Clip(.5).mouth(1, lambda i: 0)
+        c.mouth(3, lambda i: 6 * abs(np.sin(2 * np.pi * 2 * i / 30)))
+        c.mouth(1, lambda i: 0)
+        self.assertEqual(c.said, ["started", "ended"])
+        self.assertGreater(len(c.sentences[0].snapshot[1]) / 25, 3)
 
     def test_face_gone(self):
         # What was said before is read, and the face coming back is not a word.
@@ -242,6 +279,71 @@ class SessionTest(unittest.TestCase):
                               (dict(fps=15.), "slowed"), (dict(gap=.3), "slowed")):
             with self.assertRaisesRegex(session.Again, words):
                 session.check_take({**self.stats, **change})
+
+
+class TimingTest(unittest.TestCase):
+    def setUp(self):
+        import worker
+        self.server = worker.Server()
+        self.server.reader = Mock()
+        self.lines = []
+        self.enterContext(patch.object(worker, "note", self.lines.append))
+        self.emit = self.enterContext(patch.object(worker, "emit"))
+        self.server.do_listen(.5)
+        self.frame = 0
+
+    def play(self, seconds, speaking=False, face=True):
+        for _ in range(round(seconds * 30)):
+            t = self.frame / 30
+            self.server.last_frame = 30 + t   # camera time need not start at zero
+            m = marks(0, talk(t) if speaking else 0) if face else None
+            self.server.splitter.frame(self.server.last_frame, PICTURE, m)
+            self.frame += 1
+
+    def test_pause_and_result_use_the_same_number_even_after_reopening(self):
+        self.play(1)
+        self.play(2, True)
+        self.play(1)
+        self.assertEqual(self.lines[0], "watching, pause_ms=500")
+        self.assertRegex(self.lines[1], r"sentence 1 movement detected, start_ms=1\d{3}$")
+        self.assertRegex(self.lines[2], r"sentence 1 ended \(pause\), last_motion_ms=3\d{3} still_ms=5[0-3]\d$")
+        first = self.server.reader.add.call_args.args[0]
+        self.server.stop_watching(cancel=False)
+        self.server.do_listen(1.5)
+        self.play(1, True)
+        self.assertIn("sentence 2 movement detected", self.lines[-1])
+        work = reading.Work(first)
+        work.guess = (1.2, "private phrase", -0.5, 1.2)
+        with patch("worker.time.monotonic", return_value=first.ended_at + .125):
+            self.server.read(work)
+        self.assertEqual(self.lines[-1], "sentence 1 text returned, after_end_ms=125")
+        self.assertEqual(self.emit.call_args.kwargs["text"], "private phrase")
+        self.assertNotIn("private phrase", " ".join(self.lines))
+        self.server.stop_watching(cancel=True)
+        self.assertIn("sentence 2 cancelled", self.lines[-1])
+
+    def test_camera_stop_and_empty_reading(self):
+        self.play(1, True)
+        self.server.stop_watching(cancel=False)
+        self.assertIn("ended (camera closed)", self.lines[-1])
+        work = reading.Work(self.server.reader.add.call_args.args[0])
+        work.guess = (1.2, "", -.5, 1.2)
+        self.server.read(work)
+        self.assertIn("sentence 1 empty result", self.lines[-1])
+
+    def test_nothing_to_read(self):
+        self.play(2)
+        self.server.stop_watching(cancel=True)
+        self.assertIn("without detected movement, watched_ms=1967", self.lines[-1])
+        self.server.do_listen(.5)
+        self.play(.17, True)
+        self.play(1)
+        self.assertIn("too short", self.lines[-1])
+        self.server.stop_watching(cancel=False)
+        self.server.do_listen(.5)
+        self.play(.6, True)
+        self.play(1, face=False)
+        self.assertIn("face lost", self.lines[-1])
 
 
 class SavingTest(unittest.TestCase):

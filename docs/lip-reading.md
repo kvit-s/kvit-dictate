@@ -29,10 +29,14 @@ after ten minutes without lip reading.
 Press **Win+J**. The webcam opens, the microphone stays closed, and the pill shows a camera sign.
 Say a sentence, with or without sound, and rest your lips. The text appears in the pill.
 
-**A sentence ends when your lips have been still for one second.** There is no sound to detect a
-pause from, so the app measures how far the lips move in the picture. If you set *A pause this long
-ends a sentence* in Advanced settings to more than a second, lip reading uses that time as well.
-The model needs the whole sentence, so words can't appear while you are still speaking.
+**By default, a sentence ends after one second of still lips.** Open **Settings → Lip reading**.
+Under **A pause this long ends a sentence**, choose 0.5, 0.8, 1, 1.5, 2 or 3 seconds. Choose a
+shorter pause to see the text sooner or a longer one if Dictate splits a sentence while you think.
+The pause under **Advanced settings → Voice dictation** applies only to the microphone.
+
+The camera stays open for the next sentence. **Watching your lips •** means a sentence is in
+progress, including the pause at the end. **Reading…** means Dictate is finishing the text.
+When **Watching your lips** appears without a dot, Dictate is waiting for movement.
 
 | Key | Effect |
 |---|---|
@@ -45,6 +49,21 @@ The model needs the whole sentence, so words can't appear while you are still sp
 The pill also says what is wrong with the picture: your face is out of view, the camera is slow, you
 are too far away, or it is too dark around your mouth. If your face was out of view for much of a
 sentence, the app drops that sentence and says so.
+
+## Pause timings
+
+If the text takes a long time to appear, **Settings → Advanced settings → Keep a diagnostic log
+for bug reports** lets you see where the wait occurred. Restart Dictate after turning logging on.
+In `%LOCALAPPDATA%\kvit-dictate\logs\kvit-dictate.log`, look for lines marked `lips:`.
+
+Each time the camera opens, `pause_ms` gives the selected pause in milliseconds. For each sentence,
+`start_ms` and `last_motion_ms` give the first and last detected movement since the first camera
+frame. `still_ms` is the time since the last movement when Dictate ended or discarded the sentence.
+After the sentence ends, `after_end_ms` measures the wait until the reader returns text or an empty
+result. If you close the camera before Dictate detects movement, the log says so.
+
+These entries omit words and pictures. Other entries can include window titles and service
+addresses. Review the log before sharing it.
 
 ## Fine-tuning on your lips
 
@@ -169,9 +188,10 @@ the terms yourself.
 
 The app opens the camera and sends the pictures through a pipe to `lips\worker.py`, which runs in the
 private Python. The worker opens no camera, no microphone and no network connection. For each
-picture it finds 68 points of the face, cuts out the mouth and the face, and measures how open the
-mouth is. When the lips start moving, a sentence begins. When they have been still for the pause, it
-ends, and the model reads it. The model starts on the pictures while you are still speaking, so
+picture it finds 68 points on the face and cuts out the mouth and the face. To measure lip movement,
+it averages the positions of the points over three pictures. This reduces the effect of small
+tracking errors. When the lips start moving, a sentence begins. When the lips have been still for
+the selected pause, the sentence ends. The model starts on the pictures while you are still speaking, so
 after the pause only the last step is left.
 
 The app then treats the text like the text of the voice recognizer. `src/lip_reader.h` answers the

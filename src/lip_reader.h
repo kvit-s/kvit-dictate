@@ -133,7 +133,6 @@ public:
         std::filesystem::path scripts;
         std::filesystem::path personal;  // a personal.pt, or empty for the original model
         std::string camera_id;           // webcam::Device::id. Empty opens none; feed() is then the camera.
-        uint32_t pause_ms = 1000;        // lips still for this long end a sentence
     };
     struct Callbacks {  // the ones IpcClient has. Any thread; enqueue and wake.
         std::function<void(const proto::Message&)> on_message;
@@ -156,7 +155,8 @@ public:
     [[nodiscard]] bool running() const;
 
     void send(const proto::Message& m);
-    void watch();
+    // Each dictation can use a different pause without reloading the model.
+    void watch(uint32_t pause_ms);
     void rest();
     void feed(const webcam::Picture& p);  // a picture from elsewhere, for tests
 

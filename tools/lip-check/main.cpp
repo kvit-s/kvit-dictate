@@ -260,7 +260,7 @@ int read(const std::filesystem::path& root, const std::filesystem::path& video,
             break;
         }
     }
-    reader.watch();
+    reader.watch(1000);  // one second of still lips, as in the published measurements
     proto::StartMsg start;
     start.session_id = "s1";
     reader.send(proto::Message::of(start));

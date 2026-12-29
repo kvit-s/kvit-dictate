@@ -1075,14 +1075,42 @@ KD_TEST(settings, lip_reading_always_shows_the_text_before_typing_it) {
     kd::Settings s;
     s.stability.cadence = kd::Cadence::Periodic;
     s.editing.enabled = false;
-    s.session.endpoint_silence_ms = 500;
     KD_CHECK(s.stability_in_effect(InputKind::Voice).cadence == kd::Cadence::Periodic);
     KD_CHECK(!s.editing_in_effect(InputKind::Voice).enabled);
     KD_CHECK(s.stability_in_effect(InputKind::Lips).cadence == kd::Cadence::EndOfSession);
     KD_CHECK(s.editing_in_effect(InputKind::Lips).enabled);
-    KD_CHECK_EQ(s.lip_pause_ms(), uint32_t{1000});
-    s.session.endpoint_silence_ms = 1500;
-    KD_CHECK_EQ(s.lip_pause_ms(), uint32_t{1500});
+}
+
+KD_TEST(settings, lip_and_voice_sentence_pauses_are_independent) {
+    using kd::InputKind;
+    const auto old = kd::parse_settings(
+        R"({"schema":1,"session":{"endpoint_silence_ms":1500},"lips":{"keep_loaded":false}})");
+    KD_REQUIRE(static_cast<bool>(old));
+    KD_CHECK_EQ(old->lips.pause_ms, uint32_t{1000});
+    KD_CHECK_EQ(old->session_in_effect(InputKind::Voice).endpoint_silence_ms, uint32_t{1500});
+
+    kd::Settings s = *old;
+    for (uint32_t pause : kd::kSentencePausePresetsMs) {
+        s.lips.pause_ms = pause;
+        const auto saved = kd::parse_settings(kd::serialize_settings(s));
+        KD_REQUIRE(static_cast<bool>(saved));
+        KD_CHECK_EQ(saved->session_in_effect(InputKind::Lips).endpoint_silence_ms, pause);
+        KD_CHECK_EQ(saved->session_in_effect(InputKind::Voice).endpoint_silence_ms, uint32_t{1500});
+    }
+    s.lips.pause_ms = 1200;
+    s.session.endpoint_silence_ms = 500;
+    KD_CHECK_EQ(s.session_in_effect(InputKind::Lips).endpoint_silence_ms, uint32_t{1200});
+}
+
+KD_TEST(settings, lip_pause_must_fit_the_session) {
+    KD_CHECK(!kd::parse_settings(R"({"schema":1,"lips":{"pause_ms":499}})"));
+    KD_CHECK(!kd::parse_settings(R"({"schema":1,"lips":{"pause_ms":10001}})"));
+    kd::Settings s;
+    s.lips.pause_ms = 1500;
+    s.session.session_silence_ms = 1000;
+    KD_CHECK(!s.validate().is_ok());
+    s.session.session_silence_never = true;
+    KD_CHECK(s.validate().is_ok());
 }
 
 KD_TEST(settings, hiding_the_pill_from_capture_defaults_on_and_off_survives_the_file) {

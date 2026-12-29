@@ -74,8 +74,8 @@ shortcut of its own, **Win+J** at first, so either way of dictating is one key p
    webcam. No Python or other program is needed. You can use lip reading without the speech model.
 2. Choose **OK**. The model then stays in memory, which takes 2.2 GB. You can turn that off on the
    Lip reading page.
-3. Press **Win+J**, say or mouth a sentence, and rest your lips for a second. Its text appears in the
-   preview a moment later.
+3. Press **Win+J**, say or mouth a sentence, and rest your lips to see the text in the preview.
+   The pause defaults to one second. Adjust it under **Lip reading** without changing the voice pause.
 4. For fewer mistakes, choose **Fine-tune** and record 80 short sentences the way you plan to
    dictate, whether aloud, in a whisper or silently.
 

@@ -373,11 +373,9 @@ struct LipSettings {
     bool use_personal = true;
     // A session folder name. Empty follows the newest finished session automatically.
     std::string personal_session;
+    // How long the lips must rest to end a sentence. Independent of the microphone.
+    uint32_t pause_ms = 1000;
 };
-
-// Lips stand still inside a sentence for longer than a voice is silent, so a sentence never ends
-// sooner than this, whatever `session.endpoint_silence_ms` says.
-inline constexpr uint32_t kShortestLipPauseMs = 1000;
 
 struct Settings {
     int schema = kSettingsSchema;
@@ -494,7 +492,7 @@ struct Settings {
     // pill for Enter, whichever way of typing is set for voice.
     [[nodiscard]] StabilityParams stability_in_effect(InputKind kind) const;
     [[nodiscard]] EditingConfig editing_in_effect(InputKind kind) const;
-    [[nodiscard]] uint32_t lip_pause_ms() const;
+    [[nodiscard]] SessionConfig session_in_effect(InputKind kind) const;
 
     // Apply the derived fields (context into SessionConfig, etc.) after loading or editing.
     void normalise();
@@ -542,7 +540,7 @@ std::string serialize_settings(const Settings& s);
 // Characters Windows refuses in a file name become `_`.
 std::string suggested_settings_file_name(const Settings& s);
 
-// ─── The two silence timers, as the Settings window offers them ─────────────────────────────
+// ─── Sentence pauses and the session timeout in Settings ────────────────────────────────────
 //
 // The window offers a short list of durations rather than a box for milliseconds, which is not
 // a unit anyone thinks in (docs/settings-review.md §4). The file still holds milliseconds, and

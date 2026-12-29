@@ -454,12 +454,12 @@ void LipReader::send(const proto::Message& m) {
     impl_->act(std::move(out));
 }
 
-void LipReader::watch() {
+void LipReader::watch(uint32_t pause_ms) {
     if (!running()) return;
     LipDialogue::Out out;
     {
         std::lock_guard lock(impl_->mu);
-        out = impl_->dialogue.watch(impl_->config.pause_ms);
+        out = impl_->dialogue.watch(pause_ms);
     }
     impl_->act(std::move(out));
     impl_->camera.start(impl_->config.camera_id,

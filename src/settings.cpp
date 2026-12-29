@@ -845,7 +845,8 @@ Status check_model_launchable(const ModelManifest& m, std::string_view model_id)
 //     "hotkey": "Win+Y",                                  // HotkeySpec::to_display_string()
 //     "push_to_talk": false,                              // true: hold to talk, release types it in
 //     "lips": { "hotkey": "Win+J",                        // "" is none; the app needs the download too
-//               "keep_loaded": true, "camera_id": "", "use_personal": true, "personal_session": "" },
+//               "pause_ms": 1000, "keep_loaded": true, "camera_id": "",
+//               "use_personal": true, "personal_session": "" },
 //     "session":   { "endpoint_silence_ms": 800,          // plan.md §1.6 — ends an UTTERANCE
 //                    "session_silence_ms": 120000,        //            — ends the SESSION
 //                    "session_silence_never": false,
@@ -1007,8 +1008,10 @@ EditingConfig Settings::editing_in_effect(InputKind kind) const {
     return e;
 }
 
-uint32_t Settings::lip_pause_ms() const {
-    return std::max(session.endpoint_silence_ms, kShortestLipPauseMs);
+SessionConfig Settings::session_in_effect(InputKind kind) const {
+    SessionConfig config = session;
+    if (kind == InputKind::Lips) config.endpoint_silence_ms = lips.pause_ms;
+    return config;
 }
 
 // ─── ServerMode (openai-translator.md §4.6) ─────────────────────────────────────────────────
@@ -1153,6 +1156,10 @@ Status Settings::validate() const {
         return Status{StatusCode::InvalidArgument,
                       "session.endpoint_silence_ms must be between 100 and 10000 (default 800)"};
     }
+    if (lips.pause_ms < 500 || lips.pause_ms > 10000) {
+        return Status{StatusCode::InvalidArgument,
+                      "lips.pause_ms must be between 500 and 10000 (default 1000)"};
+    }
     if (!session.session_silence_never) {
         if (session.session_silence_ms < 1000 || session.session_silence_ms > 24u * 3600u * 1000u) {
             return Status{StatusCode::InvalidArgument,
@@ -1163,6 +1170,10 @@ Status Settings::validate() const {
             return Status{StatusCode::InvalidArgument,
                           "session.session_silence_ms is below endpoint_silence_ms: the session "
                           "would end before an utterance could ever finish"};
+        }
+        if (session.session_silence_ms < lips.pause_ms) {
+            return Status{StatusCode::InvalidArgument,
+                          "The lip reading pause must fit within the time set for Stop listening."};
         }
     }
 
@@ -1421,6 +1432,7 @@ std::string serialize_settings(const Settings& s) {
     {
         json::Value o = json::Value::object();
         put_str(o, "hotkey", s.lips.hotkey.vk == 0 ? std::string() : s.lips.hotkey.to_display_string());
+        put_u64(o, "pause_ms", s.lips.pause_ms);
         put_bool(o, "keep_loaded", s.lips.keep_loaded);
         put_str(o, "camera_id", s.lips.camera_id);
         put_bool(o, "use_personal", s.lips.use_personal);
@@ -1682,6 +1694,7 @@ Result<Settings> parse_settings(std::string_view json_text) {
             return Status{StatusCode::Malformed, "settings.lips.hotkey: \"" + keys +
                                                      "\" is not a binding this build understands"};
         }
+        o.u32_opt("pause_ms", s.lips.pause_ms, 0, 60000);
         o.bool_opt("keep_loaded", s.lips.keep_loaded);
         o.str_opt("camera_id", s.lips.camera_id);
         o.bool_opt("use_personal", s.lips.use_personal);
@@ -2108,6 +2121,7 @@ enum : int {
     kIdLipsBack,
     kIdLipsDownload,
     kIdLipsCamera,
+    kIdLipsPauseMs,
     kIdLipsSession,
     kIdLipsPersonal,
     kIdLipsModel,
@@ -3281,7 +3295,7 @@ void refresh_editing_controls(HWND dlg) {
                         : L"Choose the editable preview under When I speak to use these controls.");
 }
 
-// ─── The two silence lists (settings.h, kSentencePausePresetsMs) ────────────────────────────
+// ─── Pause and timeout lists (settings.h, kSentencePausePresetsMs) ──────────────────────────
 //
 // Each item carries its value in milliseconds as item data, so reading one back is a lookup and
 // not a parse of the text. The stop-listening list ends with "never", whose item data is
@@ -3926,6 +3940,9 @@ void load_controls(HWND dlg, DialogState& st) {
                             std::size(kSentencePausePresetsMs), s.session.endpoint_silence_ms,
                             fallback.endpoint_silence_ms, /*offer_never=*/false,
                             /*never_selected=*/false);
+        fill_duration_combo(GetDlgItem(dlg, kIdLipsPauseMs), kSentencePausePresetsMs,
+                            std::size(kSentencePausePresetsMs), s.lips.pause_ms,
+                            LipSettings{}.pause_ms, /*offer_never=*/false, /*never_selected=*/false);
         fill_duration_combo(GetDlgItem(dlg, kIdSessionMs), kStopListeningPresetsMs,
                             std::size(kStopListeningPresetsMs), s.session.session_silence_ms,
                             fallback.session_silence_ms, /*offer_never=*/true,
@@ -4160,6 +4177,9 @@ bool read_controls(HWND dlg, DialogState& st, Settings& out) {
 
     if (const LPARAM ms = selected_duration(GetDlgItem(dlg, kIdEndpointMs)); ms != kNeverItem) {
         s.session.endpoint_silence_ms = static_cast<uint32_t>(ms);
+    }
+    if (const LPARAM ms = selected_duration(GetDlgItem(dlg, kIdLipsPauseMs)); ms != kNeverItem) {
+        s.lips.pause_ms = static_cast<uint32_t>(ms);
     }
     {
         const LPARAM ms = selected_duration(GetDlgItem(dlg, kIdSessionMs));
@@ -4556,7 +4576,7 @@ void build_controls(HWND dlg, DialogState& st) {
                       kIdEditingForeign);
         c.check(L"Let me click and scroll inside the preview", kIdEditingMouse);
 
-        c.section(L"Dictation");
+        c.section(L"Voice dictation");
         c.label_combo(L"A pause this long ends a sentence", kIdEndpointMs);
 
         // The log-level list and the diagnostics-file box, as one switch (settings.h,
@@ -4615,8 +4635,10 @@ void build_controls(HWND dlg, DialogState& st) {
         c.combo(kIdLipsCamera);
 
         c.section(L"Dictating by lips");
-        c.note(L"Say or mouth one sentence at a time. When your lips rest for a second, the sentence "
-               L"ends and its text appears in the preview. Correct it there and press Enter.");
+        c.label_combo(L"A pause this long ends a sentence", kIdLipsPauseMs);
+        c.note(L"Rest your lips to see the text in the preview. If Dictate splits a sentence "
+               L"too soon, choose a longer pause.");
+        c.gap(6);
         c.check(L"Keep the model loaded, so that it starts at once", kIdLipsKeep);
         c.note(L"That takes 2.2 GB of memory. Otherwise the first press waits about 6 seconds.");
     }

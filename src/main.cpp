@@ -639,7 +639,6 @@ private:
     // What it was started with, and when it was last used.
     std::filesystem::path lips_personal_;  // the fine-tuned model, or empty
     std::string lips_camera_id_;
-    uint32_t lips_pause_ms_ = 0;
     uint64_t lips_used_ms_ = 0;
     std::string lips_problem_;      // why it is not running, in words for the person
     std::string lips_lost_;         // the same, written by the helper's thread under ipc_mutex_
@@ -1137,7 +1136,10 @@ bool App::startup() {
                             instance_, this);
     if (hwnd_ == nullptr) return false;
 
-    for (Engine& e : engines_) e.session = std::make_unique<kd::SessionMachine>(clock_, settings_.session);
+    for (const auto kind : {kd::InputKind::Voice, kd::InputKind::Lips}) {
+        engines_[static_cast<size_t>(kind)].session =
+            std::make_unique<kd::SessionMachine>(clock_, settings_.session_in_effect(kind));
+    }
     commit_ = std::make_unique<kd::CommitEngine>(clock_, settings_.stability_in_effect(input_));
     injector_ = std::make_unique<kd::Injector>(settings_.inject);
     ipc_ = std::make_unique<kd::IpcClient>();
@@ -1459,8 +1461,7 @@ void App::sync_lips() {
                               ? kd::lips::personal_model(kd::lips::default_root(), settings_.lips.personal_session)
                               : std::filesystem::path();
     if (lips_->running() && (!ready || personal != lips_personal_ ||
-                             settings_.lips.camera_id != lips_camera_id_ ||
-                             settings_.lip_pause_ms() != lips_pause_ms_)) {
+                             settings_.lips.camera_id != lips_camera_id_)) {
         stop_lips("the lip reading settings changed");
     }
     if (hotkey_ != nullptr && hotkey_->is_running()) hotkey_->set_hotkey(lips_hotkey(), kd::InputKind::Lips);
@@ -1483,7 +1484,6 @@ bool App::start_lips() {
         cfg.personal = kd::lips::personal_model(cfg.root, settings_.lips.personal_session);
     }
     cfg.camera_id = settings_.lips.camera_id;
-    cfg.pause_ms = settings_.lip_pause_ms();
 
     kd::lips::LipReader::Callbacks cb;  // on other threads: enqueue and wake
     cb.on_message = [this](const kd::proto::Message& m) {
@@ -1505,7 +1505,6 @@ bool App::start_lips() {
     };
     lips_personal_ = cfg.personal;
     lips_camera_id_ = cfg.camera_id;
-    lips_pause_ms_ = cfg.pause_ms;
     lips_used_ms_ = clock_.now_ms();
     const kd::Status st =
         kd::lips::installed(cfg.root) && cfg.camera_id.empty()
@@ -1574,7 +1573,7 @@ void App::pause_lips() {
 
 kd::Status App::open_input() {
     if (lips()) {
-        lips_->watch();
+        lips_->watch(settings_.lips.pause_ms);
         lips_moving_ms_ = 0;
     } else {
         kd::audio::CaptureConfig cfg;
@@ -4059,7 +4058,7 @@ void App::corpus_open() {
         h.set("model", kd::json::Value::string(engine().model));
         h.set("target", kd::json::Value::string(target_.has_value() ? target_->process_name
                                                                     : std::string()));
-        h.set("pause_ms", kd::json::Value::number(static_cast<int64_t>(lips_pause_ms_)));
+        h.set("pause_ms", kd::json::Value::number(static_cast<int64_t>(settings_.lips.pause_ms)));
         if (const kd::Status st =
                 corpus_.open_lips(settings_.corpus, engine().session->current_session_id(), h);
             !st.ok()) {
@@ -5132,7 +5131,9 @@ void App::apply_settings(kd::Settings next) {
     if (normalizer_ != nullptr) normalizer_->set_config(settings_.normalizer);
     note_rewriter_host();
     if (commit_ != nullptr) commit_->set_params(settings_.stability_in_effect(input_));
-    for (Engine& e : engines_) e.session->set_config(settings_.session);
+    for (const auto kind : {kd::InputKind::Voice, kd::InputKind::Lips}) {
+        engines_[static_cast<size_t>(kind)].session->set_config(settings_.session_in_effect(kind));
+    }
     if (overlay_ != nullptr) {
         overlay_->set_style(settings_.overlay_style);
         overlay_->set_capture_excluded(settings_.overlay_hide_from_capture);

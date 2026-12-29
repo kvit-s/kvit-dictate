@@ -150,6 +150,18 @@ KD_TEST(lips, ready_waits_for_both_the_hello_and_the_model) {
     }
 }
 
+KD_TEST(lips, the_reader_gets_the_current_pause_in_seconds_each_time_the_camera_opens) {
+    kd::ManualClock clock;
+    lips::LipDialogue d(clock);
+    const auto first = d.watch(500);
+    KD_REQUIRE_EQ(first.to_helper.size(), size_t{1});
+    KD_CHECK(first.to_helper[0].find(R"("pause":0.5)") != std::string::npos);
+    d.rest();
+    const auto next = d.watch(1500);
+    KD_REQUIRE_EQ(next.to_helper.size(), size_t{1});
+    KD_CHECK(next.to_helper[0].find(R"("pause":1.5)") != std::string::npos);
+}
+
 KD_TEST(lips, the_helper_counts_the_sentences_of_each_dictation_from_one) {
     // sentence-NN.npz is named after the utterance_id, so both sides have to start over together.
     kd::ManualClock clock;

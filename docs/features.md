@@ -193,7 +193,7 @@ The notes also describe an unresolved question about the model licence.
 | 82 | Separate shortcut | Choose a camera and set a second shortcut, initially **Win+J**. The shortcut stays available to Windows until setup is complete. You can also start from the tray menu. | Source |
 | 83 | Download and removal | Download the model and its runtime together, about 2 GB. You can cancel, retry or remove the download. You don't need to install Python yourself. | Source |
 | 84 | Startup and memory | Keep the model ready in about 2.2 GB of memory or load it when you start. With loading on demand, Dictate releases it after ten idle minutes. | Source |
-| 85 | Sentence detection | Rest your lips for at least one second. If you chose a longer sentence pause, that applies here too. Words appear after each sentence. | Source |
+| 85 | Sentence detection | Rest your lips to see each sentence. Under **Lip reading**, choose a pause from 0.5 to 3 seconds. The default is one second. The voice pause is separate. | Source |
 | 86 | Camera feedback | The preview can flag poor lighting, too much distance, a slow camera or a missing face. If too much of a sentence was out of view, Dictate can drop it and tell you. | Source |
 | 87 | Review before insertion | Lip reading uses an editable draft even if voice uses live typing. Editing closes the camera. Resume with the lip reading shortcut. If the last sentence is still being read, the first Enter closes the camera for review and the next inserts the text. | Source |
 | 88 | Personal model | Record 80 guided sentences aloud, whispered or mouthed silently. Pause and continue another day. Dictate trains locally on 60 sentences and measures errors on the other 20 before and after training. | Source |
