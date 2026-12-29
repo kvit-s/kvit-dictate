@@ -76,8 +76,8 @@ void init_app_dark_mode();
 //
 // Does three things, none of which subsumes the others: the title bar (DWM), the window's own
 // theme class (uxtheme, so a scroll bar in it is dark), and every child control's theme class,
-// chosen by window class — edits and combo boxes want "DarkMode_CFD", buttons and everything
-// else "DarkMode_Explorer". Children created *after* this call are not covered; call it again,
+// chosen by window class — one-line edits and combo boxes want "DarkMode_CFD", buttons, edits
+// with a scroll bar and everything else "DarkMode_Explorer". Children created *after* this call are not covered; call it again,
 // or call apply_control_dark_mode on the new control.
 void apply_window_dark_mode(uintptr_t hwnd, bool dark);
 
@@ -92,7 +92,7 @@ void apply_control_dark_mode(uintptr_t hwnd, bool dark);
 // window that is merely wrongly coloured rather than broken, so the distinction is stated here
 // rather than left to be discovered.
 //
-// Only the dark half is ever consulted: in light mode the settings dialog takes the same path it
+// Except for `note`, only the dark half is ever consulted: in light mode the settings dialog takes the same path it
 // always took, using the system's own COLOR_BTNFACE brush and the system's own control colours.
 // That is deliberate. Light mode is the mode this application shipped with, and a hand-written
 // "light" palette here could only differ from the system's — never improve on it.
@@ -114,6 +114,19 @@ struct DialogPalette {
     uint32_t button_border;
     uint32_t button_default;  // the fill of the default button, which must be findable by eye
     uint32_t disabled_text;
+
+    // The lines. Windows draws its own in near-white whatever the theme class says, so the
+    // settings window draws these itself in dark mode.
+    uint32_t rule;          // under a section heading
+    uint32_t field_border;  // round an edit, a closed list and the level meter
+    uint32_t field_focus;   // the same border while the keyboard is in the field
+    uint32_t glyph_border;  // an empty check box or radio button
+    uint32_t accent;        // a ticked one, and the level meter's bar
+    uint32_t on_accent;     // the tick
+
+    uint32_t hint;  // the example text in an empty field
+    uint32_t note;  // explanations, a step back from the labels; the settings window uses the
+                    // light value too
 };
 
 [[nodiscard]] const DialogPalette& dialog_palette(bool dark) noexcept;

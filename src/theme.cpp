@@ -75,11 +75,16 @@ const UxThemeEntries& ux() {
 // Which dark theme class does this control want?
 //
 // "DarkMode_CFD" — the common file dialog's — is the only one that darkens a text field's
-// *border* as well as its interior, so edits and combo boxes take it. "DarkMode_Explorer" is
-// right for everything else: buttons, check boxes, list boxes, scroll bars.
+// *border* as well as its interior, so edits and combo boxes take it. It has no scroll bar,
+// though, and an edit that has one would show it in white. "DarkMode_Explorer" is right for
+// those and for everything else: buttons, check boxes, list boxes, scroll bars.
 const wchar_t* dark_theme_class_for(HWND hwnd) {
     wchar_t cls[64]{};
     if (GetClassNameW(hwnd, cls, ARRAYSIZE(cls)) == 0) return L"DarkMode_Explorer";
+    if (_wcsicmp(cls, L"Edit") == 0 &&
+        (GetWindowLongPtrW(hwnd, GWL_STYLE) & ES_MULTILINE) != 0) {
+        return L"DarkMode_Explorer";
+    }
     if (_wcsicmp(cls, L"Edit") == 0 || _wcsicmp(cls, L"ComboBox") == 0) {
         return L"DarkMode_CFD";
     }
@@ -193,6 +198,8 @@ const DialogPalette& dialog_palette(bool dark) noexcept {
         0x00F0F0F0,  // face — COLOR_BTNFACE's usual value; present only so the struct is total
         0x00000000, 0x00FFFFFF, 0x00000000, 0x00F0F0F0, 0x00FFFFFF,
         0x00F0F0F0, 0x00F0F0F0, 0x00F0F0F0, 0x00A0A0A0, 0x00F0F0F0, 0x006D6D6D,
+        0x00A0A0A0, 0x00A0A0A0, 0x00B86200, 0x00808080, 0x00B86200, 0x00FFFFFF,
+        0x006D6D6D, 0x005C5C5C,
     };
     static constexpr DialogPalette kDark{
         0x00202020,  // face   — the shell's own dark window background (#202020)
@@ -211,6 +218,14 @@ const DialogPalette& dialog_palette(bool dark) noexcept {
                      //           exactly the defect this palette exists to remove
         0x00383838,  // default — the fill Enter would press, a step up from its neighbours
         0x007A7A7A,  // disabled text
+        0x003C3C3C,  // rule — separates two sections without being the first thing seen
+        0x00505050,  // field border
+        0x008A8A8A,  // field border with the keyboard in it
+        0x007C7C7C,  // glyph border — brighter than a field's: the box is all there is to see
+        0x00F5AA60,  // accent — #60AAF5, the blue the fine-tuning window uses
+        0x00101010,  // on accent
+        0x00969696,  // hint — readable (4.8:1 on a field), and still not taken for a value
+        0x00AAAAAA,  // note
     };
     return dark ? kDark : kLight;
 }

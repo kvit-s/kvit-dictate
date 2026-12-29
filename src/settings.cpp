@@ -53,10 +53,6 @@
 #include <commctrl.h>
 #include <shlobj.h>
 #include <uxtheme.h>
-// BP_CHECKBOX, BP_RADIOBUTTON and the CBS_/RBS_ state constants. uxtheme.h declares the drawing
-// functions and vssym32.h names the parts they take; without it the check-box painter would have
-// to spell the numbers out.
-#include <vssym32.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -2126,6 +2122,10 @@ enum : int {
     kIdMicCheck,
     kIdMicMeter,
     kIdMicStatus,
+    // The line under each section heading. They share the id: WM_CTLCOLORSTATIC colours them all.
+    kIdRule,
+    // Explanations with a fixed text. They share the id for the same reason.
+    kIdNote,
 };
 
 constexpr int kPageMain = 0;
@@ -2314,6 +2314,13 @@ struct Cursor {
     int y = 0;
     int top_y = 0;  // where this column started, so `mark()` measures content and not position
     int w = 0;
+    int trailing = 0;  // device px of gap below the last control, for section()
+
+    // The vertical rhythm, in logical px. A label sits close to its own field and the next one
+    // further off, so that it is plain which of the two it names.
+    static constexpr int kUnderLabel = 3;
+    static constexpr int kUnderField = 8;
+    static constexpr int kBetweenSections = 16;
 
     // The tallest any column has reached, in logical px below `top`. Recorded rather than
     // assumed, because the page height used to be a constant tuned against one font size and
@@ -2344,13 +2351,22 @@ struct Cursor {
             st->page_controls[page].push_back(c);
         }
         y += h;
+        trailing = 0;
         mark();
         return c;
     }
 
-    void gap(int logical = 8) {
+    void gap(int logical) {
         y += px(*st, logical);
+        trailing += px(*st, logical);
         mark();
+    }
+
+    // Go on below whichever is longer, this column or `other`, which was laid out in its place.
+    void below(const Cursor& other) {
+        if (other.y <= y) return;
+        y = other.y;
+        trailing = other.trailing;
     }
 
     // Move the column's left edge in (positive) or back out (negative): the fields that belong to
@@ -2361,29 +2377,56 @@ struct Cursor {
     }
 
     void section(const wchar_t* title) {
-        gap(10);
+        if (y == top_y) {
+            gap(10);
+        } else {
+            // The same distance whatever the section above ended with.
+            y -= trailing;
+            trailing = 0;
+            gap(kBetweenSections);
+        }
         add(L"STATIC", title, SS_LEFTNOWORDWRAP, 16, -1);
-        add(L"STATIC", L"", SS_ETCHEDHORZ, 2, -1);
-        gap(4);
+        // An empty label, filled by the WM_CTLCOLORSTATIC reply. SS_ETCHEDHORZ draws a second,
+        // white line under the grey one, which on a dark face is the brightest thing there.
+        add(L"STATIC", L"", 0, 1, kIdRule);
+        gap(5);
     }
 
     // Explanatory text. The two silence timers get one each, because the single most likely UI
     // defect here is a user reading "silence" and assuming there is one of them (plan.md §1.6).
-    void note(const wchar_t* text, int lines = 2) {
-        add(L"STATIC", text, 0, st->line_h * lines, -1);
-        gap(2);
+    //
+    // As tall as the text turns out to be in this font and this width. A line count written here
+    // by hand left a blank line under some notes, which read as uneven spacing.
+    void note(const wchar_t* text, int id = kIdNote) {
+        RECT rc{0, 0, w, 0};
+        if (HDC dc = GetDC(dlg)) {
+            HGDIOBJ previous = SelectObject(dc, st->font);
+            DrawTextW(dc, text, -1, &rc, DT_CALCRECT | DT_WORDBREAK | DT_EXPANDTABS | DT_NOPREFIX);
+            SelectObject(dc, previous);
+            ReleaseDC(dlg, dc);
+        }
+        // Rounded up, so that the last line is never cut.
+        const int height = rc.bottom > 0 ? (static_cast<int>(rc.bottom) * 96 + st->dpi - 1) / st->dpi
+                                         : st->line_h * 2;
+        add(L"STATIC", text, SS_NOPREFIX, height, id);
+        gap(6);
     }
 
-    HWND label_edit(const wchar_t* label, int id, DWORD extra = 0) {
-        add(L"STATIC", label, SS_LEFTNOWORDWRAP, 15, -1);
-        HWND h = add(L"EDIT", L"", WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL | extra, 21, id,
+    void label(const wchar_t* text) {
+        add(L"STATIC", text, SS_LEFTNOWORDWRAP, st->line_h, -1);
+        gap(kUnderLabel);
+    }
+
+    HWND label_edit(const wchar_t* text, int id, DWORD extra = 0) {
+        label(text);
+        HWND h = add(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL | extra, 21, id,
                      WS_EX_CLIENTEDGE);
-        gap(6);
+        gap(kUnderField);
         return h;
     }
 
-    HWND label_combo(const wchar_t* label, int id) {
-        add(L"STATIC", label, SS_LEFTNOWORDWRAP, 15, -1);
+    HWND label_combo(const wchar_t* text, int id) {
+        label(text);
         // The height passed to a CBS_DROPDOWNLIST combo is the height of the window *including*
         // its dropped-down list, not of the closed control. A combo created 21 px tall drops open
         // to show nothing. So it is created tall and the layout cursor is then put back to the
@@ -2402,7 +2445,7 @@ struct Cursor {
         st->content_h[page] = tallest;
         y = top_of_combo + px(*st, 24);
         mark();
-        gap(6);
+        gap(kUnderField);
         return h;
     }
 
@@ -2426,8 +2469,9 @@ struct Cursor {
             st->page_controls[page].push_back(c);
         }
         y += h;
+        trailing = 0;
         mark();
-        gap(6);
+        gap(kUnderField);
         return button;
     }
 
@@ -2452,7 +2496,7 @@ struct Cursor {
     // vocabulary terms and load-bearing in a list of policies, where every line is a rule and a
     // wrapped comment reads as three broken rules.
     HWND multiline(int id, int logical_height, bool wrap = true) {
-        DWORD style = WS_TABSTOP | WS_BORDER | WS_VSCROLL | ES_MULTILINE | ES_WANTRETURN |
+        DWORD style = WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_WANTRETURN |
                       ES_AUTOVSCROLL;
         if (!wrap) style |= WS_HSCROLL | ES_AUTOHSCROLL;
         HWND h = add(L"EDIT", L"", style, logical_height, id, WS_EX_CLIENTEDGE);
@@ -3302,10 +3346,69 @@ LPARAM selected_duration(HWND combo) {
 // toggle, the keyboard handling and the group behaviour exactly as they were, and changes only
 // the pixels.
 //
-// The glyph still comes from the theme, opened through the "DarkMode_Explorer::Button" class
-// list so the dark check and the dark radio are Windows' own rather than something drawn here
-// that will not match the next release. DrawFrameControl is the fallback when that class does
-// not exist, which is a build old enough to have no dark mode at all.
+// The glyph is drawn here too. The dark theme's own is a solid white box, with or without a tick.
+
+// The box or the circle, drawn eight times too large and shrunk, because GDI does not smooth
+// the edges of a curve or a slanted line.
+void draw_check_glyph(HDC dc, const RECT& at, const DialogState& st, bool radio, bool checked,
+                      bool disabled) {
+    const theme::DialogPalette& p = theme::dialog_palette(true);
+    constexpr int kScale = 8;
+    const int w = at.right - at.left;
+    const int big = w * kScale;
+    HDC mem = CreateCompatibleDC(dc);
+    HBITMAP bitmap = CreateCompatibleBitmap(dc, big, big);
+    if (mem == nullptr || bitmap == nullptr) {
+        if (bitmap) DeleteObject(bitmap);
+        if (mem) DeleteDC(mem);
+        return;
+    }
+    HGDIOBJ old_bitmap = SelectObject(mem, bitmap);
+    const RECT all{0, 0, big, big};
+    if (st.face_brush != nullptr) FillRect(mem, &all, st.face_brush);
+
+    HGDIOBJ old_brush = SelectObject(mem, GetStockObject(DC_BRUSH));
+    HGDIOBJ old_pen = SelectObject(mem, GetStockObject(NULL_PEN));
+    const auto shape = [&](int inset, uint32_t colour) {
+        SetDCBrushColor(mem, colour);
+        const int far_edge = big - inset + 1;  // a shape without a pen stops a pixel short
+        const int corner = std::max(0, big / 3 - inset * 2);
+        if (radio) Ellipse(mem, inset, inset, far_edge, far_edge);
+        else RoundRect(mem, inset, inset, far_edge, far_edge, corner, corner);
+    };
+    const uint32_t line = disabled ? p.field_border : p.glyph_border;
+    if (checked) {
+        shape(0, disabled ? line : p.accent);
+        const uint32_t mark = disabled ? p.disabled_text : p.on_accent;
+        if (radio) {
+            shape(big * 3 / 10, mark);
+        } else {
+            const LOGBRUSH ink{BS_SOLID, mark, 0};
+            HPEN pen = ExtCreatePen(PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_ROUND | PS_JOIN_ROUND,
+                                    static_cast<DWORD>(big / 8), &ink, 0, nullptr);
+            HGDIOBJ previous = SelectObject(mem, pen);
+            const POINT tick[] = {{big * 24 / 100, big * 52 / 100},
+                                  {big * 43 / 100, big * 70 / 100},
+                                  {big * 77 / 100, big * 32 / 100}};
+            Polyline(mem, tick, ARRAYSIZE(tick));
+            SelectObject(mem, previous);
+            DeleteObject(pen);
+        }
+    } else {
+        shape(0, line);
+        shape(px(st, 1) * kScale, disabled ? p.face : p.field);
+    }
+
+    const int old_mode = SetStretchBltMode(dc, HALFTONE);
+    SetBrushOrgEx(dc, 0, 0, nullptr);
+    StretchBlt(dc, at.left, at.top, w, w, mem, 0, 0, big, big, SRCCOPY);
+    SetStretchBltMode(dc, old_mode);
+    SelectObject(mem, old_pen);
+    SelectObject(mem, old_brush);
+    SelectObject(mem, old_bitmap);
+    DeleteObject(bitmap);
+    DeleteDC(mem);
+}
 
 void paint_check_or_radio(HWND hwnd, DialogState& st) {
     PAINTSTRUCT ps{};
@@ -3321,31 +3424,11 @@ void paint_check_or_radio(HWND hwnd, DialogState& st) {
     const bool checked = SendMessageW(hwnd, BM_GETCHECK, 0, 0) == BST_CHECKED;
     const bool disabled = IsWindowEnabled(hwnd) == FALSE;
 
-    // 13 logical px is the size Windows has drawn these at since the beginning; taking it from
-    // the theme would be better and GetThemePartSize needs a theme we may not have.
+    // 13 logical px is the size Windows has drawn these at since the beginning.
     const int box = px(st, 13);
     const int top = rc.top + ((rc.bottom - rc.top) - box) / 2;
-    RECT glyph{rc.left, top, rc.left + box, top + box};
-
-    HTHEME theme = OpenThemeData(hwnd, L"DarkMode_Explorer::Button");
-    if (theme != nullptr) {
-        const int part = radio ? BP_RADIOBUTTON : BP_CHECKBOX;
-        int state;
-        if (radio) {
-            state = checked ? (disabled ? RBS_CHECKEDDISABLED : RBS_CHECKEDNORMAL)
-                            : (disabled ? RBS_UNCHECKEDDISABLED : RBS_UNCHECKEDNORMAL);
-        } else {
-            state = checked ? (disabled ? CBS_CHECKEDDISABLED : CBS_CHECKEDNORMAL)
-                            : (disabled ? CBS_UNCHECKEDDISABLED : CBS_UNCHECKEDNORMAL);
-        }
-        DrawThemeBackground(theme, dc, part, state, &glyph, nullptr);
-        CloseThemeData(theme);
-    } else {
-        UINT flags = radio ? DFCS_BUTTONRADIO : DFCS_BUTTONCHECK;
-        if (checked) flags |= DFCS_CHECKED;
-        if (disabled) flags |= DFCS_INACTIVE;
-        DrawFrameControl(dc, &glyph, DFC_BUTTON, flags);
-    }
+    const RECT glyph{rc.left, top, rc.left + box, top + box};
+    draw_check_glyph(dc, glyph, st, radio, checked, disabled);
 
     // The label, in the colour the rest of the dialog uses — which is the whole point of this
     // function. Disabled takes the palette's own grey rather than COLOR_GRAYTEXT, which is tuned
@@ -3417,6 +3500,188 @@ LRESULT CALLBACK check_radio_subclass(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
             break;
     }
     return DefSubclassProc(hwnd, msg, wp, lp);
+}
+
+// ─── The borders of the fields ──────────────────────────────────────────────────────────────
+//
+// The dark theme class draws an edit's and a list's border in a light grey (#9B9B9B), which over
+// a page of a dozen fields is what the eye goes to. So in dark mode the border is drawn here, one
+// step above the face, and brighter only on the field that has the keyboard.
+
+void frame_rect(HDC dc, const RECT& rc, uint32_t colour) {
+    SetDCBrushColor(dc, colour);
+    FrameRect(dc, &rc, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+}
+
+void paint_edit_border(HWND hwnd) {
+    const theme::DialogPalette& p = theme::dialog_palette(true);
+    RECT window{};
+    GetWindowRect(hwnd, &window);
+    POINT client{};
+    ClientToScreen(hwnd, &client);
+    const int edge = client.y - window.top;  // 0 for the read-only box under Test
+    if (edge <= 0) return;
+    HDC dc = GetWindowDC(hwnd);
+    if (dc == nullptr) return;
+    RECT rc{0, 0, window.right - window.left, window.bottom - window.top};
+    frame_rect(dc, rc, GetFocus() == hwnd ? p.field_focus : p.field_border);
+    for (int i = 1; i < edge; ++i) {
+        InflateRect(&rc, -1, -1);
+        frame_rect(dc, rc, IsWindowEnabled(hwnd) ? p.field : p.face);
+    }
+    ReleaseDC(hwnd, dc);
+}
+
+// Show the scroll bar of a multi-line box only while its text does not fit. Windows shows it
+// always, greyed, which puts two full-height bars on a page with nothing to scroll.
+void fit_scroll_bar(HWND hwnd, const DialogState& st) {
+    const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    if ((style & ES_MULTILINE) == 0) return;
+    RECT text{};
+    SendMessageW(hwnd, EM_GETRECT, 0, reinterpret_cast<LPARAM>(&text));
+    int line = px(st, st.line_h);
+    if (HDC dc = GetDC(hwnd)) {
+        HGDIOBJ previous = SelectObject(dc, st.font);
+        TEXTMETRICW tm{};
+        if (GetTextMetricsW(dc, &tm)) line = tm.tmHeight;
+        SelectObject(dc, previous);
+        ReleaseDC(hwnd, dc);
+    }
+    const LRESULT lines = SendMessageW(hwnd, EM_GETLINECOUNT, 0, 0);
+    const bool needed = lines * line > text.bottom - text.top;
+    if (needed != ((style & WS_VSCROLL) != 0)) ShowScrollBar(hwnd, SB_VERT, needed);
+}
+
+// The example text of an empty field (set_cue). Windows draws it in a grey made for a white
+// field, 1.8:1 on this one, and offers no message to change the colour. False when there is
+// none to draw and the control should paint itself.
+bool paint_cue(HWND hwnd, const DialogState& st) {
+    if (GetWindowTextLengthW(hwnd) != 0) return false;
+    wchar_t cue[128]{};
+    if (!SendMessageW(hwnd, EM_GETCUEBANNER, reinterpret_cast<WPARAM>(cue), ARRAYSIZE(cue)) ||
+        cue[0] == L'\0') {
+        return false;
+    }
+    const theme::DialogPalette& p = theme::dialog_palette(true);
+    PAINTSTRUCT ps{};
+    HDC dc = BeginPaint(hwnd, &ps);  // hides the caret until EndPaint
+    RECT rc{};
+    GetClientRect(hwnd, &rc);
+    SetDCBrushColor(dc, IsWindowEnabled(hwnd) ? p.field : p.face);
+    FillRect(dc, &rc, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+    RECT text{};
+    SendMessageW(hwnd, EM_GETRECT, 0, reinterpret_cast<LPARAM>(&text));
+    HGDIOBJ previous = SelectObject(dc, st.font);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, p.hint);
+    DrawTextW(dc, cue, -1, &text, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    SelectObject(dc, previous);
+    EndPaint(hwnd, &ps);
+    return true;
+}
+
+LRESULT CALLBACK edit_subclass(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id,
+                               DWORD_PTR ref) {
+    auto* st = reinterpret_cast<DialogState*>(ref);
+    if (msg == WM_NCDESTROY) RemoveWindowSubclass(hwnd, edit_subclass, id);
+    if (msg == WM_PAINT && wp == 0 && st->dark && paint_cue(hwnd, *st)) return 0;
+    const LRESULT r = DefSubclassProc(hwnd, msg, wp, lp);
+    switch (msg) {
+        case WM_SETFOCUS:
+        case WM_KILLFOCUS:
+        case WM_ENABLE:
+            // The control may have drawn the hint itself just now, in its own grey.
+            if (st->dark && GetWindowTextLengthW(hwnd) == 0) InvalidateRect(hwnd, nullptr, FALSE);
+            [[fallthrough]];
+        case WM_NCPAINT:
+            if (st->dark) paint_edit_border(hwnd);
+            break;
+        // Everything that can change the text of a box. EN_CHANGE would be shorter, but a
+        // multi-line edit does not send it for WM_SETTEXT.
+        case WM_SETTEXT:
+        case WM_CHAR:
+        case WM_KEYDOWN:
+        case WM_PASTE:
+        case WM_CUT:
+        case WM_CLEAR:
+        case WM_UNDO:
+        case EM_UNDO:
+        case EM_REPLACESEL:
+            fit_scroll_bar(hwnd, *st);
+            break;
+        default:
+            break;
+    }
+    return r;
+}
+
+// Windows paints the list into a bitmap, the border is drawn over it there, and the result goes
+// to the screen in one step, so the light border is never seen, not even for a frame.
+void paint_combo(HWND hwnd) {
+    const theme::DialogPalette& p = theme::dialog_palette(true);
+    PAINTSTRUCT ps{};
+    HDC dc = BeginPaint(hwnd, &ps);
+    RECT rc{};
+    GetClientRect(hwnd, &rc);
+    HDC mem = nullptr;
+    if (HPAINTBUFFER buffer = BeginBufferedPaint(dc, &rc, BPBF_COMPATIBLEBITMAP, nullptr, &mem)) {
+        DefSubclassProc(hwnd, WM_PRINTCLIENT, reinterpret_cast<WPARAM>(mem), PRF_CLIENT);
+        frame_rect(mem, rc, GetFocus() == hwnd ? p.field_focus : p.field_border);
+        EndBufferedPaint(buffer, TRUE);
+    }
+    EndPaint(hwnd, &ps);
+}
+
+LRESULT CALLBACK combo_subclass(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id,
+                                DWORD_PTR ref) {
+    auto* st = reinterpret_cast<DialogState*>(ref);
+    if (msg == WM_NCDESTROY) RemoveWindowSubclass(hwnd, combo_subclass, id);
+    if (st->dark && msg == WM_PAINT && wp == 0) {
+        paint_combo(hwnd);
+        return 0;
+    }
+    const LRESULT r = DefSubclassProc(hwnd, msg, wp, lp);
+    // The control draws straight to the screen, with its own border, when its selection or its
+    // focus changes.
+    if (st->dark && (msg == WM_SETFOCUS || msg == WM_KILLFOCUS || msg == CB_SETCURSEL ||
+                     msg == WM_ENABLE || msg == WM_LBUTTONUP || msg == WM_KEYDOWN ||
+                     msg == WM_MOUSEWHEEL || msg == CB_SHOWDROPDOWN)) {
+        InvalidateRect(hwnd, nullptr, FALSE);
+    }
+    return r;
+}
+
+// The microphone level. The theme's bar has a light frame and a white stub at zero.
+LRESULT CALLBACK meter_subclass(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id,
+                                DWORD_PTR ref) {
+    auto* st = reinterpret_cast<DialogState*>(ref);
+    if (msg == WM_NCDESTROY) RemoveWindowSubclass(hwnd, meter_subclass, id);
+    if (st->dark && msg == WM_ERASEBKGND) return 1;
+    if (st->dark && msg == WM_PAINT) {
+        const theme::DialogPalette& p = theme::dialog_palette(true);
+        PAINTSTRUCT ps{};
+        HDC dc = BeginPaint(hwnd, &ps);
+        RECT rc{};
+        GetClientRect(hwnd, &rc);
+        frame_rect(dc, rc, p.field_border);
+        InflateRect(&rc, -1, -1);
+        PBRANGE range{};
+        SendMessageW(hwnd, PBM_GETRANGE, FALSE, reinterpret_cast<LPARAM>(&range));
+        const int at = static_cast<int>(SendMessageW(hwnd, PBM_GETPOS, 0, 0));
+        const int span = std::max(1, range.iHigh - range.iLow);
+        RECT bar = rc;
+        bar.right = rc.left + MulDiv(rc.right - rc.left, at - range.iLow, span);
+        SetDCBrushColor(dc, p.accent);
+        FillRect(dc, &bar, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+        rc.left = bar.right;
+        SetDCBrushColor(dc, p.field);
+        FillRect(dc, &rc, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    const LRESULT r = DefSubclassProc(hwnd, msg, wp, lp);
+    if (st->dark && msg == PBM_SETPOS) InvalidateRect(hwnd, nullptr, FALSE);
+    return r;
 }
 
 void draw_dialog_button(DialogState& st, const DRAWITEMSTRUCT* di) {
@@ -3559,7 +3824,7 @@ void apply_dialog_theme(HWND dlg, DialogState& st, bool dark) {
     restyle_push_buttons(dlg, st);
     st.hot_button = nullptr;
 
-    // Every check box and radio button on both pages. Enumerated rather than listed by id: a list
+    // Every check box, radio button, field and list on every page. Enumerated rather than listed by id: a list
     // would go stale the first time one was
     // added, and "the one nobody updated the list for" is precisely the control that would still
     // be drawing black text on a dark face.
@@ -3572,11 +3837,22 @@ void apply_dialog_theme(HWND dlg, DialogState& st, bool dark) {
         [](HWND child, LPARAM param) -> BOOL {
             wchar_t cls[32]{};
             if (GetClassNameW(child, cls, ARRAYSIZE(cls)) == 0) return TRUE;
+            const auto state = static_cast<DWORD_PTR>(param);
+            if (_wcsicmp(cls, L"Edit") == 0) {
+                SetWindowSubclass(child, edit_subclass, 1, state);
+                fit_scroll_bar(child, *reinterpret_cast<DialogState*>(param));
+                // RedrawWindow below repaints the client areas, and the border is outside them.
+                RedrawWindow(child, nullptr, nullptr, RDW_FRAME | RDW_INVALIDATE);
+            } else if (_wcsicmp(cls, L"ComboBox") == 0) {
+                SetWindowSubclass(child, combo_subclass, 1, state);
+            } else if (_wcsicmp(cls, PROGRESS_CLASSW) == 0) {
+                SetWindowSubclass(child, meter_subclass, 1, state);
+            }
             if (_wcsicmp(cls, L"Button") != 0) return TRUE;
             const LONG_PTR type = GetWindowLongPtrW(child, GWL_STYLE) & BS_TYPEMASK;
             if (type == BS_AUTOCHECKBOX || type == BS_CHECKBOX || type == BS_AUTORADIOBUTTON ||
                 type == BS_RADIOBUTTON) {
-                SetWindowSubclass(child, check_radio_subclass, 1, static_cast<DWORD_PTR>(param));
+                SetWindowSubclass(child, check_radio_subclass, 1, state);
                 InvalidateRect(child, nullptr, TRUE);
             }
             return TRUE;
@@ -4191,9 +4467,8 @@ void build_controls(HWND dlg, DialogState& st) {
         // Under the service only: on a paid one every preview sends the audio again, which
         // needs saying, and on this PC it is free and always on (update_server_mode_ui).
         c.check(L"Show words as they are recognised", kIdServerLivePreview);
-        c.add(L"STATIC", L"Preview resends audio and can cost more. Dictation requests English.",
-              0, st.line_h * 2, kIdServerLivePreviewNote);
-        c.gap(2);
+        c.note(L"Preview resends audio and can cost more. Dictation requests English.",
+               kIdServerLivePreviewNote);
         // No heading and no prose: empty unless the address is one worth warning about.
         c.add(L"STATIC", L"", 0, st.line_h * 3, kIdServerWarning);
         c.indent(-kUnderRadio);
@@ -4202,15 +4477,26 @@ void build_controls(HWND dlg, DialogState& st) {
         const auto local_first = controls.size();
         guide.section(L"Your first dictation");
         guide.add(L"STATIC", L"", SS_NOPREFIX, st.line_h * 8, kIdLocalGuide);
-        guide.note(L"To change settings later, open Kvit Dictate again or right-click its icon near the clock.", 2);
+        guide.note(L"To change settings later, open Kvit Dictate again or right-click its icon near the clock.");
         st.local_controls.assign(controls.begin() + local_first, controls.end());
-        c.y = std::max(c.y, guide.y);
+        c.below(guide);
 
         // For whichever radio is chosen, so it is under both. WS_GROUP closes the radios' group.
         c.add(L"BUTTON", L"Test", WS_TABSTOP | WS_GROUP | BS_PUSHBUTTON, 26, kIdServerTest);
         c.gap(4);
         c.add(L"EDIT", L"", WS_TABSTOP | ES_MULTILINE | ES_READONLY | WS_VSCROLL,
-              st.line_h * 6, kIdServerStatus);
+              st.line_h * 4, kIdServerStatus);
+
+        // In this column to keep the two about equally long: the longer one sets the window's height.
+        c.section(L"General");
+        c.check(L"Start kvit-dictate with Windows", kIdStartup);
+        c.check(L"Check GitHub for a new version once a day", kIdUpdateCheck);
+        c.gap(2);
+        // The version beside the button that asks about it: the one fact about this program the
+        // rest of the window never states.
+        const std::wstring version = L"This is version " + wide(update::running_version()) + L".";
+        c.note_and_button(version.c_str(), L"Check now", kIdUpdateNow, 110);
+        c.label_combo(L"Colours (the preview and this window)", kIdTheme);
     }
     {
         Cursor c{dlg, inst, &st, kPageMain, col2_x, top, top, col_w};
@@ -4218,9 +4504,9 @@ void build_controls(HWND dlg, DialogState& st) {
         c.label_combo(L"Hotkey for voice", kIdHotkey);
         c.label_combo(L"Hotkey for lip reading", kIdLipsHotkey);
         c.add(L"STATIC", L"", 0, st.line_h, kIdLipsHotkeyNote);
-        c.gap(4);
+        c.gap(6);
         c.check(L"Hold to talk — hold the hotkey while you speak", kIdPushToTalk);
-        c.gap(3);
+        c.gap(5);
         // The cadence list, its interval and "Let me edit the pill", as two answers
         // (settings.h, SpeakChoice).
         c.label_combo(L"When I speak", kIdSpeak);
@@ -4235,7 +4521,7 @@ void build_controls(HWND dlg, DialogState& st) {
         button.y = c.y;
         button.add(L"BUTTON", L"Windows permissions", WS_TABSTOP | BS_PUSHBUTTON, 24, kIdMicrophonePrivacy);
         c.y = button.y;
-        c.gap(5);
+        c.gap(6);
         c.add(PROGRESS_CLASSW, L"Microphone input level", PBS_SMOOTH, 10, kIdMicMeter);
         c.gap(3);
         c.add(L"STATIC", kMicIdle, SS_LEFTNOWORDWRAP, st.line_h, kIdMicStatus);
@@ -4243,28 +4529,17 @@ void build_controls(HWND dlg, DialogState& st) {
         const auto first = controls.size();
         Cursor privacy = c;
         c.section(L"Your words");
-        c.add(L"STATIC", L"The service receives these names and terms with your audio. "
-              L"Enter one per line.", 0, st.line_h * 2, kIdContextNote);
-        c.gap(2);
-        c.multiline(kIdContextTerms, 50);
+        c.note(L"The service receives these names and terms with your audio. "
+               L"Enter one per line.", kIdContextNote);
+        // Four lines and the border. Below about 60 px Windows leaves the handle off a scroll bar.
+        c.multiline(kIdContextTerms, st.line_h * 4 + 8);
         st.service_controls.insert(st.service_controls.end(), controls.begin() + first, controls.end());
         const auto local_first = controls.size();
         privacy.section(L"On this PC");
-        privacy.note(L"After the download, dictation works offline. The English model does not use a custom vocabulary.", 2);
-        privacy.gap(4);
-        privacy.note(L"Choose Advanced settings to manage recordings and text recovery.", 2);
+        privacy.note(L"After the download, dictation works offline. The English model does not use a custom vocabulary.");
+        privacy.note(L"Choose Advanced settings to manage recordings and text recovery.");
         st.local_controls.insert(st.local_controls.end(), controls.begin() + local_first, controls.end());
-        c.y = std::max(c.y, privacy.y);
-
-        c.section(L"General");
-        c.check(L"Start kvit-dictate with Windows", kIdStartup);
-        c.check(L"Check GitHub for a new version once a day", kIdUpdateCheck);
-        c.gap(2);
-        // The version beside the button that asks about it: the one fact about this program the
-        // rest of the window never states.
-        const std::wstring version = L"This is version " + wide(update::running_version()) + L".";
-        c.note_and_button(version.c_str(), L"Check now", kIdUpdateNow, 110);
-        c.label_combo(L"Colours (the preview and this window)", kIdTheme);
+        c.below(privacy);
     }
 
     // ── The Advanced page ───────────────────────────────────────────────────────────────────
@@ -4289,7 +4564,7 @@ void build_controls(HWND dlg, DialogState& st) {
         // (KD_ENABLE_TRANSCRIPT_LOG, util/log.h).
         c.section(L"Diagnostics");
         c.check(L"Keep a diagnostic log for bug reports", kIdDiagFile);
-        c.note(L"Includes timings, window titles and service addresses. Review before sharing.", 2);
+        c.note(L"Includes timings, window titles and service addresses. Review before sharing.");
 
         c.section(L"Dictation recordings");
         c.check(L"Save voice dictations: audio and text", kIdSaveRecordings);
@@ -4297,11 +4572,11 @@ void build_controls(HWND dlg, DialogState& st) {
         c.check(L"Prefer 1080p video when available", kIdVideo1080);
         c.note(L"Full camera view. About 1.35 GB/hour at 720p or 2.7 at 1080p. "
                L"Esc removes only video. To delete this recording, choose Do not record "
-               L"this session in the tray before you finish.", 4);
+               L"this session in the tray before you finish.");
         c.check(L"Save lip reading dictations: face pictures and text", kIdSaveLips);
         c.note(L"Small grey pictures of your mouth and face, and the text as you corrected it, for "
                L"later fine-tuning. About 28 MB per minute of speaking, in the same folder and size "
-               L"limit. Esc removes only the pictures.", 4);
+               L"limit. Esc removes only the pictures.");
     }
     {
         Cursor c{dlg, inst, &st, kPageAdvanced, col2_x, top, top, col_w};
@@ -4311,20 +4586,20 @@ void build_controls(HWND dlg, DialogState& st) {
 
         c.section(L"Wrap the dictated text");
         c.note(L"Goes around what you said on its way into the document. Leave both empty "
-               L"for none. Mainly useful when the reader is a coding agent.", 3);
+               L"for none. Mainly useful when the reader is a coding agent.");
         set_cue(c.label_edit(L"Before", kIdAffixPrefix), L"[dictated: ");
         set_cue(c.label_edit(L"After", kIdAffixSuffix), L"]");
 
         c.section(L"The preview");
         c.label_combo(L"Show", kIdOverlayMode);
         c.check(L"Hide the preview from screen sharing and screenshots", kIdHideFromCapture);
-        c.note(L"Turn this off if the preview disappears when you use a remote desktop or a USB display dock.", 2);
+        c.note(L"Turn this off if the preview disappears when you use a remote desktop or a USB display dock.");
 
         c.section(L"Text recovery");
         c.check(L"Save pending text in case the app closes", kIdCrashRecovery);
         c.check(L"Keep the last dictation for copying", kIdKeepLast);
         c.note(L"Both files contain plain text. Turning an option off deletes its file. "
-               L"You can also clear both from the tray menu.", 3);
+               L"You can also clear both from the tray menu.");
     }
 
     // ── The Lip reading page ────────────────────────────────────────────────────────────────
@@ -4332,7 +4607,7 @@ void build_controls(HWND dlg, DialogState& st) {
         Cursor c{dlg, inst, &st, kPageLips, col1_x, top, top, col_w};
         c.section(L"Download");
         c.note(L"Lip reading needs a model and a program to run it.\r\n"
-               L"Together they take up 1.5 GB once installed.", 2);
+               L"Together they take up 1.5 GB once installed.");
         c.gap(2);
         c.add(L"BUTTON", L"", WS_TABSTOP | BS_PUSHBUTTON, 26, kIdLipsDownload);
 
@@ -4341,9 +4616,9 @@ void build_controls(HWND dlg, DialogState& st) {
 
         c.section(L"Dictating by lips");
         c.note(L"Say or mouth one sentence at a time. When your lips rest for a second, the sentence "
-               L"ends and its text appears in the preview. Correct it there and press Enter.", 3);
+               L"ends and its text appears in the preview. Correct it there and press Enter.");
         c.check(L"Keep the model loaded, so that it starts at once", kIdLipsKeep);
-        c.note(L"That takes 2.2 GB of memory. Otherwise the first press waits about 6 seconds.", 2);
+        c.note(L"That takes 2.2 GB of memory. Otherwise the first press waits about 6 seconds.");
     }
     {
         Cursor c{dlg, inst, &st, kPageLips, col2_x, top, top, col_w};
@@ -4365,7 +4640,7 @@ void build_controls(HWND dlg, DialogState& st) {
 
         c.section(L"Recordings");
         c.note(L"Fine-tuning saves pictures of your face and mouth on this PC. "
-               L"You can include them when you export. To save dictations too, use Advanced settings.", 3);
+               L"You can include them when you export. To save dictations too, use Advanced settings.");
     }
 
     // ── The button row ──────────────────────────────────────────────────────────────────────
@@ -4445,6 +4720,25 @@ void show_page(HWND dlg, DialogState& st, int page) {
     // the children repaint in this call rather than at the next idle.
     RedrawWindow(dlg, nullptr, nullptr,
                  RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+}
+
+// Text that explains a setting, drawn a step back from the labels. Not the address warning, the
+// result of a microphone check, the state of the fine-tuned model or the first-dictation steps:
+// those are what the user is meant to read.
+bool is_explanation(HWND label) {
+    switch (GetDlgCtrlID(label)) {
+        case kIdNote:
+        case kIdModelStatus:
+        case kIdServerLivePreviewNote:
+        case kIdLipsHotkeyNote:
+        case kIdContextNote:
+        case kIdEditingNote:
+            return true;
+        case kIdMicStatus:
+            return get_text(label) == kMicIdle;
+        default:
+            return false;
+    }
 }
 
 LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -4837,11 +5131,20 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             // Static text and check-box text over the dialog face; without this the labels get a
             // white block. TRANSPARENT keeps the face — painted above, or by the class brush —
             // showing through the glyphs' own background.
-            SetBkMode(reinterpret_cast<HDC>(wp), TRANSPARENT);
-            if (st && st->dark && st->face_brush) {
-                SetTextColor(reinterpret_cast<HDC>(wp), theme::dialog_palette(true).text);
-                return reinterpret_cast<LRESULT>(st->face_brush);
+            if (GetDlgCtrlID(reinterpret_cast<HWND>(lp)) == kIdRule) {
+                if (!st || !st->dark) {
+                    return reinterpret_cast<LRESULT>(GetSysColorBrush(COLOR_3DSHADOW));
+                }
+                SetDCBrushColor(reinterpret_cast<HDC>(wp), theme::dialog_palette(true).rule);
+                return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
             }
+            SetBkMode(reinterpret_cast<HDC>(wp), TRANSPARENT);
+            if (st && is_explanation(reinterpret_cast<HWND>(lp))) {
+                SetTextColor(reinterpret_cast<HDC>(wp), theme::dialog_palette(st->dark).note);
+            } else if (st && st->dark) {
+                SetTextColor(reinterpret_cast<HDC>(wp), theme::dialog_palette(true).text);
+            }
+            if (st && st->dark && st->face_brush) return reinterpret_cast<LRESULT>(st->face_brush);
             return reinterpret_cast<LRESULT>(GetSysColorBrush(COLOR_BTNFACE));
 
         case WM_CTLCOLOREDIT:
