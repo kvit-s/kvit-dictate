@@ -23,6 +23,7 @@
 #include <windows.h>
 
 #include "util/log.h"
+#include "util/utf8.h"
 #include "protocol.h"
 #include "util/wav.h"
 
@@ -195,7 +196,6 @@ struct Corpus::Impl {
     std::atomic<uint64_t> samples{0};
     webcam::Recorder camera;
     std::string camera_id;
-    bool video_1080p = false;
     unsigned video_part = 0;
     uint64_t frequency = 0;
     bool closed = true;
@@ -301,7 +301,7 @@ Status Corpus::make_session(const CorpusConfig& cfg, std::string_view session_id
     if (!std::filesystem::create_directories(dir, ec)) {
         if (!ec) return Status{StatusCode::Unavailable, "session folder already exists"};
         return Status{StatusCode::Unavailable,
-                      "could not create " + dir.string() + ": " + ec.message()};
+                      "could not create " + utf8::from_utf16_or_empty(dir.native()) + ": " + ec.message()};
     }
     impl_->dir = dir;
     return Status::success();
@@ -311,7 +311,7 @@ Status Corpus::open_lips(const CorpusConfig& cfg, std::string_view session_id,
                          const json::Value& header) {
     if (!impl_->closed) close("superseded", json::Value::object());
     impl_->camera.wait();
-    if (!cfg.lips) return Status::success();
+    if (!cfg.saves_lips()) return Status::success();
     if (const Status st = make_session(cfg, session_id); !st.ok()) return st;
     impl_->events.open(impl_->dir / "events.jsonl", std::ios::binary | std::ios::trunc);
     if (!impl_->events) return Status{StatusCode::Unavailable, "could not open events.jsonl"};
@@ -327,12 +327,12 @@ Status Corpus::open_lips(const CorpusConfig& cfg, std::string_view session_id,
     json::Value start = header;
     start.set("input", json::Value::string(std::string("lips")));
     event("start", std::move(start));
-    KD_LOG_INFO("recording this lip reading session to %s", impl_->dir.string().c_str());
+    KD_LOG_INFO("recording this lip reading session to %s", utf8::from_utf16_or_empty(impl_->dir.native()).c_str());
     return Status::success();
 }
 
 Status Corpus::open(const CorpusConfig& cfg, std::string_view session_id,
-                    const json::Value& header) {
+                    const json::Value& header, std::string_view lip_camera_id) {
     if (!impl_->closed) close("superseded", json::Value::object());
     impl_->camera.wait();
     impl_->samples = 0;
@@ -344,7 +344,7 @@ Status Corpus::open(const CorpusConfig& cfg, std::string_view session_id,
     const std::filesystem::path wav_path = dir / "audio.wav";
     std::FILE* f = nullptr;
     if (_wfopen_s(&f, wav_path.wstring().c_str(), L"wb+") != 0 || f == nullptr) {
-        return Status{StatusCode::Unavailable, "could not open " + wav_path.string()};
+        return Status{StatusCode::Unavailable, "could not open " + utf8::from_utf16_or_empty(wav_path.native())};
     }
     const auto h = wav::header(kSampleRate, kChannels, 0);
     if (std::fwrite(h.data(), 1, h.size(), f) != h.size()) {
@@ -363,8 +363,7 @@ Status Corpus::open(const CorpusConfig& cfg, std::string_view session_id,
     {
         std::lock_guard lock(impl_->wav_mutex);
         impl_->lips = false;
-        impl_->camera_id = cfg.video_device_id;
-        impl_->video_1080p = cfg.video_1080p;
+        impl_->camera_id = cfg.video ? lip_camera_id : std::string_view{};
         impl_->camera.audio.reset();
         LARGE_INTEGER frequency{};
         QueryPerformanceFrequency(&frequency);
@@ -379,7 +378,7 @@ Status Corpus::open(const CorpusConfig& cfg, std::string_view session_id,
     start.set("channels", json::Value::number(static_cast<int64_t>(kChannels)));
     event("start", std::move(start));
 
-    KD_LOG_INFO("recording this session to %s", dir.string().c_str());
+    KD_LOG_INFO("recording this session to %s", utf8::from_utf16_or_empty(dir.native()).c_str());
     return Status::success();
 }
 
@@ -407,7 +406,7 @@ void Corpus::start_video() {
     if (!active() || impl_->camera_id.empty()) return;
     if (impl_->video_part) impl_->camera.audio.reset();
     const auto path = video_path(impl_->dir, ++impl_->video_part);
-    impl_->camera.start(path, impl_->camera_id, impl_->video_1080p);
+    impl_->camera.start(path, impl_->camera_id);
 }
 
 void Corpus::stop_video() { impl_->camera.stop(); }
@@ -526,7 +525,7 @@ void Corpus::close(std::string_view reason, const json::Value& tail) {
     impl_->events.close();
     impl_->closed = true;
     KD_LOG_INFO("recorded %lld ms of %s to %s", static_cast<long long>(impl_->position_ms()),
-                impl_->lips ? "lip reading" : "audio", impl_->dir.string().c_str());
+                impl_->lips ? "lip reading" : "audio", utf8::from_utf16_or_empty(impl_->dir.native()).c_str());
 }
 
 }  // namespace kd

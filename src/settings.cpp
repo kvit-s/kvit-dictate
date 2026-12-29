@@ -342,6 +342,12 @@ constexpr EnumName kOverlayModes[] = {
     {"status-only", static_cast<int>(OverlayMode::StatusOnly)},
 };
 
+constexpr EnumName kLipRecordings[] = {
+    {"off", static_cast<int>(LipRecording::Off)},
+    {"lips", static_cast<int>(LipRecording::Lips)},
+    {"lips-and-face", static_cast<int>(LipRecording::LipsAndFace)},
+};
+
 constexpr EnumName kThemeModes[] = {
     {"system", static_cast<int>(ThemeMode::System)},
     {"light", static_cast<int>(ThemeMode::Light)},
@@ -867,11 +873,11 @@ Status check_model_launchable(const ModelManifest& m, std::string_view model_id)
 //                    "font_family": "Segoe UI", "font_size_dip": 14.0,
 //                    "color_pending": "#FF3C3C3C", ... },   // read only under theme "custom"
 //     "audio_device_id": "",
-//     "privacy":   { "log_level": "info", "diagnostics_file_enabled": false,
+//     "privacy":   { "log_level": "info", "diagnostics_file_enabled": false, "log_dir": "",
 //                    "crash_recovery": false,
 //                    "keep_last_submission": false,
 //                    "corpus": { "enabled": false, "dir": "", "max_bytes": 8589934592,
-//                                "max_age_days": 0, "video_device_id": "", "video_1080p": false },
+//                                "max_age_days": 0, "video": false, "lip_recording": "off" },
 //                    "transcript": { "enabled": false, "file": "", "max_bytes": 1048576,
 //                                    "max_age_days": 7 } },
 //     "start_with_windows": false,
@@ -905,12 +911,8 @@ std::string TextAffix::wrap(std::string_view dictated) const {
 }
 
 void Settings::normalise() {
-    // corpus.h: an enabled corpus with no directory would refuse every session at `open`. Give
-    // it the same home as settings.json, which is correct if unambitious — a collection run of
-    // any length wants somewhere with room, and that is what the field is for.
-    if ((corpus.enabled || corpus.lips) && corpus.dir.empty()) {
-        corpus.dir = default_settings_path().parent_path() / "corpus";
-    }
+    if (corpus.enabled || corpus.saves_lips()) corpus.dir = recordings_directory();
+    if (!corpus.enabled || lips.camera_id.empty()) corpus.video = false;
 
     // A `ws://` or `wss://` address in Local mode is never meaningful: `kvit-asrd` speaks
     // `/v1/audio/transcriptions` over HTTP and nothing else. It is what a settings file from
@@ -943,7 +945,7 @@ void Settings::normalise() {
     // the user has actually opted in. An unconditional default path would put a filename in the
     // settings file that reads like a file that exists.
     if (transcript.enabled && transcript.file.empty()) {
-        transcript.file = default_log_directory() / L"transcript.log";
+        transcript.file = log_directory() / L"transcript.log";
     }
 
     if (overlay_style.font_family.empty()) overlay_style.font_family = "Segoe UI";
@@ -954,12 +956,11 @@ void Settings::normalise() {
         normalizer.enabled = false;
 
     // Voice and lip reading both keep the text editable until the session ends.
-    // Older files can also request a hidden preview or just a listening icon.
+    // Older files can request inline text, a hidden preview or just a listening icon.
     stability.cadence = Cadence::EndOfSession;
     stability.cadence_ms = 0;
     editing.enabled = true;
-    if (overlay_mode == OverlayMode::Hidden || overlay_mode == OverlayMode::StatusOnly)
-        overlay_mode = OverlayMode::FloatingPill;
+    overlay_mode = OverlayMode::FloatingPill;
 
     // Derived, exactly as `session.context` is: the terms the user maintains for the recogniser
     // are the terms the rewriter may not lose. One list to edit, two things protected.
@@ -1306,10 +1307,25 @@ std::filesystem::path default_settings_path() {
     return base / L"kvit-dictate" / L"settings.json";
 }
 
-std::filesystem::path default_log_directory() {
-    std::filesystem::path base = known_folder(FOLDERID_LocalAppData);
-    if (base.empty()) return {};
-    return base / L"kvit-dictate" / L"logs";
+std::filesystem::path Settings::log_directory() const {
+    return log_dir.empty() ? default_settings_path().parent_path() / L"logs" : log_dir;
+}
+
+std::filesystem::path Settings::recordings_directory() const {
+    return corpus.dir.empty() ? default_settings_path().parent_path() / L"corpus" : corpus.dir;
+}
+
+log::Config Settings::diagnostic_log() const {
+    log::Config cfg;
+    cfg.level = log_level;
+    if (diagnostics_file_enabled) cfg.file = log_directory() / L"kvit-dictate.log";
+    return cfg;
+}
+
+void Settings::set_storage_folder(const std::filesystem::path& folder) {
+    log_dir = folder.empty() ? folder : folder / L"logs";
+    corpus.dir = folder.empty() ? folder : folder / L"corpus";
+    if (transcript.enabled || !transcript.file.empty()) transcript.file = log_directory() / L"transcript.log";
 }
 
 std::filesystem::path executable_directory() {
@@ -1477,13 +1493,13 @@ std::string serialize_settings(const Settings& s) {
         json::Value o = json::Value::object();
         put_str(o, "log_level", log::to_string(s.log_level));
         put_bool(o, "diagnostics_file_enabled", s.diagnostics_file_enabled);
+        put_str(o, "log_dir", path_to_utf8(s.log_dir));
         put_bool(o, "crash_recovery", s.crash_recovery);
         put_bool(o, "keep_last_submission", s.keep_last_submission);
         json::Value c = json::Value::object();
         put_bool(c, "enabled", s.corpus.enabled);
-        put_bool(c, "lips", s.corpus.lips);
-        put_str(c, "video_device_id", s.corpus.video_device_id);
-        put_bool(c, "video_1080p", s.corpus.video_1080p);
+        put_str(c, "lip_recording", enum_to_text(kLipRecordings, static_cast<int>(s.corpus.lips), "off"));
+        put_bool(c, "video", s.corpus.video);
         put_str(c, "dir", path_to_utf8(s.corpus.dir));
         put_u64(c, "max_bytes", s.corpus.max_bytes);
         put_u64(c, "max_age_days", s.corpus.max_age_days);
@@ -1854,14 +1870,29 @@ Result<Settings> parse_settings(std::string_view json_text) {
         std::string level = log::to_string(s.log_level);
         o.str_opt("log_level", level);
         o.bool_opt("diagnostics_file_enabled", s.diagnostics_file_enabled);
+        std::string log_dir;
+        o.str_opt("log_dir", log_dir);
+        s.log_dir = path_from_utf8(log_dir);
         o.bool_opt("crash_recovery", s.crash_recovery);
         o.bool_opt("keep_last_submission", s.keep_last_submission);
         if (const json::Value* cv = v->find("corpus")) {
             Obj c(*cv, "settings.privacy.corpus");
             c.bool_opt("enabled", s.corpus.enabled);
-            c.bool_opt("lips", s.corpus.lips);
-            c.str_opt("video_device_id", s.corpus.video_device_id);
-            c.bool_opt("video_1080p", s.corpus.video_1080p);
+            // Old files opted into both crops. Never transfer an old video opt-in to a
+            // different camera, even when the old one is unplugged.
+            bool saved_lips = false;
+            std::string old_camera;
+            c.bool_opt("lips", saved_lips);
+            c.str_opt("video_device_id", old_camera);
+            s.corpus.video = !old_camera.empty() && old_camera == s.lips.camera_id;
+            c.bool_opt("video", s.corpus.video);
+            std::string mode = saved_lips ? "lips-and-face" : "off";
+            c.str_opt("lip_recording", mode);
+            int value = 0;
+            if (!enum_from_text(kLipRecordings, mode, value))
+                return Status{StatusCode::Malformed,
+                              "settings.privacy.corpus.lip_recording: expected off, lips or lips-and-face"};
+            s.corpus.lips = static_cast<LipRecording>(value);
             std::string dir = path_to_utf8(s.corpus.dir);
             c.str_opt("dir", dir);
             s.corpus.dir = path_from_utf8(dir);
@@ -1996,7 +2027,6 @@ enum : int {
     kIdInjectMethod,
     kIdPasteChord,
     kIdAudioDevice,
-    kIdOverlayMode,
     // Settings::overlay_hide_from_capture. What it trades is who else can see the pill: off is
     // for the person who sees their own screen through Citrix.
     kIdHideFromCapture,
@@ -2037,9 +2067,18 @@ enum : int {
     kIdSaveSnapshot,
     kIdRestoreSnapshot,
     kIdSaveRecordings,
-    kIdWebcam,
-    kIdVideo1080,
+    kIdSaveVideo,
+    kIdVoiceSize,
     kIdSaveLips,
+    kIdLipsSize,
+    kIdRecordingLimit,
+    kIdLimitNote,
+    kIdLogsPath,
+    kIdRecordingsPath,
+    kIdOpenLogs,
+    kIdOpenRecordings,
+    kIdChooseFolder,
+    kIdDefaultFolder,
     // Lip reading (lip_reader.h): its hotkey on the first page and a page of its own.
     kIdLipsHotkey,
     kIdLipsKeep,
@@ -2709,6 +2748,99 @@ std::string lips_camera_shown(HWND dlg, const DialogState& st) {
                                                                 : std::string();
 }
 
+LipRecording selected_lip_recording(HWND dlg) {
+    return static_cast<LipRecording>(
+        combo_selected_value(GetDlgItem(dlg, kIdSaveLips), static_cast<LPARAM>(LipRecording::Off)));
+}
+
+void fill_recording_limits(HWND combo, uint64_t current) {
+    constexpr uint64_t mib = 1ull << 20, gib = 1ull << 30;
+    std::vector<uint64_t> sizes;
+    for (uint64_t bytes = 512 * mib; bytes <= 1024 * gib; bytes *= 2) sizes.push_back(bytes);
+    // Keep a custom byte count exactly. Rounding down could delete recordings.
+    const auto pos = std::lower_bound(sizes.begin(), sizes.end(), current);
+    if (current && (pos == sizes.end() || *pos != current)) sizes.insert(pos, current);
+
+    SendMessageW(combo, CB_RESETCONTENT, 0, 0);
+    for (const auto bytes : sizes) {
+        std::wstring label;
+        if (bytes % gib == 0) label = std::to_wstring(bytes / gib) + L" GiB";
+        else if (bytes % mib == 0) label = std::to_wstring(bytes / mib) + L" MiB";
+        else label = std::to_wstring(bytes) + L" bytes";
+        if (bytes == CorpusConfig{}.max_bytes) label += L" (default)";
+        combo_add_value(combo, label.c_str(), static_cast<LPARAM>(bytes));
+    }
+    combo_add_value(combo, L"No size limit", 0);
+    combo_select_value(combo, static_cast<LPARAM>(current));
+}
+
+uint64_t selected_recording_limit(HWND dlg, const DialogState& st) {
+    return static_cast<uint64_t>(combo_selected_value(GetDlgItem(dlg, kIdRecordingLimit),
+                                                      static_cast<LPARAM>(st.settings.corpus.max_bytes)));
+}
+
+void refresh_recordings(HWND dlg, const DialogState& st) {
+    const bool voice = IsDlgButtonChecked(dlg, kIdSaveRecordings) == BST_CHECKED;
+    const bool available = !lips_camera_shown(dlg, st).empty();
+    const bool known = available || !st.settings.lips.camera_id.empty();
+    if (!voice) CheckDlgButton(dlg, kIdSaveVideo, BST_UNCHECKED);
+    EnableWindow(GetDlgItem(dlg, kIdSaveVideo), voice && known);
+    const bool video = IsDlgButtonChecked(dlg, kIdSaveVideo) == BST_CHECKED;
+    const wchar_t* size = L"Audio takes about 115 MB per hour.\r\n"
+                          L"Video adds about 1.35 GB per hour at 720p.\r\n"
+                          L"It includes the full camera view.";
+    if (voice && !known)
+        size = L"Audio takes about 115 MB per hour.\r\nTo save video, choose a webcam under Lip reading.";
+    else if (video && !available)
+        size = L"Camera unavailable. Dictate will save only audio and text until you reconnect it. "
+               L"Video adds about 1.35 GB per hour at 720p.";
+    SetDlgItemTextW(dlg, kIdVoiceSize, size);
+
+    // 25 grayscale 96 x 96 frames per second, per crop.
+    const wchar_t* detail = L"New lip reading sessions won’t take up disk space.";
+    switch (selected_lip_recording(dlg)) {
+        case LipRecording::Off: break;
+        case LipRecording::Lips:
+            detail = L"About 14 MB per minute of speech.\r\nSaves gray pictures of your lips and the corrected text.";
+            break;
+        case LipRecording::LipsAndFace:
+            detail = L"About 28 MB per minute of speech.\r\nSaves both sets of gray pictures and the corrected text.";
+            break;
+    }
+    SetDlgItemTextW(dlg, kIdLipsSize, detail);
+    SetDlgItemTextW(dlg, kIdLimitNote, selected_recording_limit(dlg, st) == 0
+        ? L"Voice and lip reading recordings can fill the drive."
+        : L"Voice and lip reading share this limit.\r\nIf you go over it, Dictate deletes the oldest "
+          L"recordings first when you next record.");
+}
+
+void show_storage_paths(HWND dlg, const Settings& s) {
+    const auto logs = s.log_directory();
+    const auto recordings = s.recordings_directory();
+    // Show the last folder even when the full path needs horizontal scrolling.
+    const auto show_path = [dlg](int id, const std::filesystem::path& path) {
+        HWND edit = GetDlgItem(dlg, id);
+        SetWindowTextW(edit, path.c_str());
+        SendMessageW(edit, EM_SETSEL, path.native().size(), -1);
+        SendMessageW(edit, EM_SCROLLCARET, 0, 0);
+    };
+    show_path(kIdLogsPath, logs);
+    show_path(kIdRecordingsPath, recordings);
+    const auto root = default_settings_path().parent_path();
+    EnableWindow(GetDlgItem(dlg, kIdDefaultFolder), logs != root / L"logs" || recordings != root / L"corpus");
+}
+
+void open_storage_folder(HWND dlg, const std::filesystem::path& folder) {
+    // The first recording or log entry might not have been written yet.
+    std::error_code ec;
+    std::filesystem::create_directories(folder, ec);
+    if (!ec && std::filesystem::is_directory(folder, ec) &&
+        reinterpret_cast<INT_PTR>(ShellExecuteW(dlg, L"open", folder.c_str(), nullptr, nullptr,
+                                               SW_SHOWNORMAL)) > 32) return;
+    const auto message = L"Could not open this folder in File Explorer.\n\n" + folder.wstring();
+    MessageBoxW(dlg, message.c_str(), L"Kvit Dictate", MB_OK | MB_ICONWARNING);
+}
+
 int lips_download_mb() {
     static const int total = static_cast<int>(lips::download_bytes() / 1000000);
     return total;
@@ -2907,6 +3039,32 @@ struct SessionFolderChoice {
     bool include_recordings = false;
 };
 
+HRESULT selected_folder(IFileOpenDialog* picker, std::filesystem::path& folder) {
+    Microsoft::WRL::ComPtr<IShellItem> item;
+    PWSTR path = nullptr;
+    if (FAILED(picker->GetResult(&item)) || FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
+        return E_FAIL;
+    }
+    folder = path;
+    CoTaskMemFree(path);
+    return S_OK;
+}
+
+HRESULT choose_storage_folder(HWND dlg, const Settings& s, std::filesystem::path& folder) {
+    Microsoft::WRL::ComPtr<IFileOpenDialog> picker;
+    FILEOPENDIALOGOPTIONS opts{};
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(&picker))) ||
+        FAILED(picker->GetOptions(&opts)) ||
+        FAILED(picker->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_DONTADDTORECENT)) ||
+        FAILED(picker->SetTitle(L"Choose a folder for new logs and recordings"))) return E_FAIL;
+    Microsoft::WRL::ComPtr<IShellItem> start;
+    if (SUCCEEDED(SHCreateItemFromParsingName(s.recordings_directory().parent_path().c_str(), nullptr,
+                                              IID_PPV_ARGS(&start)))) picker->SetFolder(start.Get());
+    const HRESULT shown = picker->Show(dlg);
+    return FAILED(shown) ? shown : selected_folder(picker.Get(), folder);
+}
+
 HRESULT choose_session_folder(HWND dlg, bool exporting, SessionFolderChoice& choice) {
     constexpr DWORD kRecordings = 1001, kSessions = 1002, kGroup = 1003;
     std::vector<lips::SessionInfo> sessions;
@@ -2949,14 +3107,7 @@ HRESULT choose_session_folder(HWND dlg, bool exporting, SessionFolderChoice& cho
         choice.session = session.folder;
         choice.include_recordings = include && session.recorded > 0;
     }
-    Microsoft::WRL::ComPtr<IShellItem> item;
-    PWSTR path = nullptr;
-    if (FAILED(picker->GetResult(&item)) || FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
-        return E_FAIL;
-    }
-    choice.folder = path;
-    CoTaskMemFree(path);
-    return S_OK;
+    return selected_folder(picker.Get(), choice.folder);
 }
 
 // A session can be 250 MB. Keep the dialog responsive while copying in either direction.
@@ -3636,7 +3787,8 @@ void restyle_push_buttons(HWND dlg, DialogState& st) {
                                 kIdUpdateNow,    kIdLipsPage,        kIdLipsBack,
                                 kIdLipsDownload, kIdLipsTune,        kIdLipsForget,
                                 kIdLipsImport,   kIdLipsExport,      kIdMicrophonePrivacy,
-                                kIdMicCheck};
+                                kIdMicCheck,      kIdChooseFolder,    kIdDefaultFolder,
+                                kIdOpenLogs,      kIdOpenRecordings};
     for (const int id : push_buttons) {
         HWND h = GetDlgItem(dlg, id);
         if (h == nullptr) continue;
@@ -3795,7 +3947,7 @@ void load_controls(HWND dlg, DialogState& st) {
     CheckDlgButton(dlg, kIdEditingMouse, s.editing.mouse ? BST_CHECKED : BST_UNCHECKED);
     HWND fk = GetDlgItem(dlg, kIdEditingForeign);
     SendMessageW(fk, CB_RESETCONTENT, 0, 0);
-    combo_add(fk, L"are ignored \x2014 show the key in the preview");
+    combo_add(fk, L"are ignored \x2014 show the key in the pill");
     combo_add(fk, L"finish the session \x2014 the key reaches your document");
     SendMessageW(fk, CB_SETCURSEL,
                  s.editing.on_foreign_key == ForeignKeyAction::EndSession ? 1u : 0u, 0);
@@ -3845,11 +3997,6 @@ void load_controls(HWND dlg, DialogState& st) {
     SetDlgItemTextW(dlg, kIdMicStatus, L"");
 
     // Overlay.
-    HWND om = GetDlgItem(dlg, kIdOverlayMode);
-    SendMessageW(om, CB_RESETCONTENT, 0, 0);
-    combo_add_value(om, L"beside the cursor", static_cast<LPARAM>(OverlayMode::FloatingPill));
-    combo_add_value(om, L"at the estimated cursor position", static_cast<LPARAM>(OverlayMode::Inline));
-    combo_select_value(om, static_cast<LPARAM>(s.overlay_mode));
     CheckDlgButton(dlg, kIdHideFromCapture,
                    s.overlay_hide_from_capture ? BST_CHECKED : BST_UNCHECKED);
     HWND th = GetDlgItem(dlg, kIdTheme);
@@ -3876,23 +4023,15 @@ void load_controls(HWND dlg, DialogState& st) {
     CheckDlgButton(dlg, kIdKeepLast, s.keep_last_submission ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(dlg, kIdDiagFile, s.diagnostics_file_enabled ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(dlg, kIdSaveRecordings, s.corpus.enabled ? BST_CHECKED : BST_UNCHECKED);
-    CheckDlgButton(dlg, kIdSaveLips, s.corpus.lips ? BST_CHECKED : BST_UNCHECKED);
-    HWND camera = GetDlgItem(dlg, kIdWebcam);
-    SendMessageW(camera, CB_RESETCONTENT, 0, 0);
-    combo_add(camera, L"Off");
-    size_t selected = 0;
-    for (size_t i = 0; i < st.cameras.size(); ++i) {
-        combo_add(camera, st.cameras[i].name.c_str());
-        if (st.cameras[i].id == s.corpus.video_device_id) selected = i + 1;
-    }
-    if (!s.corpus.video_device_id.empty() && selected == 0) {
-        combo_add(camera, L"Selected camera unavailable");
-        selected = st.cameras.size() + 1;
-    }
-    SendMessageW(camera, CB_SETCURSEL, selected, 0);
-    EnableWindow(camera, s.corpus.enabled);
-    CheckDlgButton(dlg, kIdVideo1080, s.corpus.video_1080p ? BST_CHECKED : BST_UNCHECKED);
-    EnableWindow(GetDlgItem(dlg, kIdVideo1080), s.corpus.enabled && selected > 0);
+    CheckDlgButton(dlg, kIdSaveVideo, s.corpus.video ? BST_CHECKED : BST_UNCHECKED);
+    HWND pictures = GetDlgItem(dlg, kIdSaveLips);
+    SendMessageW(pictures, CB_RESETCONTENT, 0, 0);
+    combo_add_value(pictures, L"Off", static_cast<LPARAM>(LipRecording::Off));
+    combo_add_value(pictures, L"Lips only", static_cast<LPARAM>(LipRecording::Lips));
+    combo_add_value(pictures, L"Lips and full face", static_cast<LPARAM>(LipRecording::LipsAndFace));
+    combo_select_value(pictures, static_cast<LPARAM>(s.corpus.lips));
+    fill_recording_limits(GetDlgItem(dlg, kIdRecordingLimit), s.corpus.max_bytes);
+    show_storage_paths(dlg, s);
     CheckDlgButton(dlg, kIdStartup, s.start_with_windows ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(dlg, kIdUpdateCheck, s.check_for_updates ? BST_CHECKED : BST_UNCHECKED);
 
@@ -3909,6 +4048,7 @@ void load_controls(HWND dlg, DialogState& st) {
         combo_add_value(lips_camera, st.cameras[i].name.c_str(), static_cast<LPARAM>(i));
     }
     combo_select_value(lips_camera, chosen);
+    refresh_recordings(dlg, st);
     CheckDlgButton(dlg, kIdLipsPersonal, s.lips.use_personal ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(dlg, kIdLipsKeep, s.lips.keep_loaded ? BST_CHECKED : BST_UNCHECKED);
     refresh_lips_ui(dlg, st);
@@ -4012,8 +4152,6 @@ bool read_controls(HWND dlg, DialogState& st, Settings& out) {
 
     s.audio_device_id = selected_microphone(dlg, st);
 
-    s.overlay_mode = static_cast<OverlayMode>(
-        combo_selected_value(GetDlgItem(dlg, kIdOverlayMode), static_cast<LPARAM>(s.overlay_mode)));
     s.overlay_hide_from_capture = IsDlgButtonChecked(dlg, kIdHideFromCapture) == BST_CHECKED;
     s.overlay_style.theme = static_cast<ThemeMode>(
         combo_selected_value(GetDlgItem(dlg, kIdTheme), static_cast<LPARAM>(s.overlay_style.theme)));
@@ -4022,14 +4160,9 @@ bool read_controls(HWND dlg, DialogState& st, Settings& out) {
     s.keep_last_submission = IsDlgButtonChecked(dlg, kIdKeepLast) == BST_CHECKED;
     set_diagnostic_log(s, IsDlgButtonChecked(dlg, kIdDiagFile) == BST_CHECKED);
     s.corpus.enabled = IsDlgButtonChecked(dlg, kIdSaveRecordings) == BST_CHECKED;
-    s.corpus.lips = IsDlgButtonChecked(dlg, kIdSaveLips) == BST_CHECKED;
-    s.corpus.video_1080p = IsDlgButtonChecked(dlg, kIdVideo1080) == BST_CHECKED;
-    const LRESULT camera = SendDlgItemMessageW(dlg, kIdWebcam, CB_GETCURSEL, 0, 0);
-    if (!s.corpus.enabled || camera == 0) {
-        s.corpus.video_device_id.clear();
-    } else if (camera > 0 && static_cast<size_t>(camera) <= st.cameras.size()) {
-        s.corpus.video_device_id = st.cameras[static_cast<size_t>(camera) - 1].id;
-    }
+    s.corpus.lips = selected_lip_recording(dlg);
+    s.corpus.max_bytes = selected_recording_limit(dlg, st);
+    s.corpus.video = IsDlgButtonChecked(dlg, kIdSaveVideo) == BST_CHECKED;
     // "" stands for a camera that is unplugged. The choice comes back with it.
     if (std::string id = lips_camera_shown(dlg, st); !id.empty()) s.lips.camera_id = std::move(id);
     s.lips.use_personal = IsDlgButtonChecked(dlg, kIdLipsPersonal) == BST_CHECKED;
@@ -4359,56 +4492,75 @@ void build_controls(HWND dlg, DialogState& st) {
     // because the defaults are right for nearly everyone.
     {
         Cursor c{dlg, inst, &st, kPageAdvanced, col1_x, top, top, col_w};
-        c.section(L"Editing in the preview");
-        c.note(L"Press Enter to insert the preview text or Esc to discard it.");
-        c.label_combo(L"Other keys in the preview (Ctrl+S, F5, Alt+Tab)",
-                      kIdEditingForeign);
-        c.check(L"Let me click and scroll inside the preview", kIdEditingMouse);
-
         c.section(L"Voice dictation");
         c.label_combo(L"A pause this long ends a sentence", kIdEndpointMs);
 
-        // The log-level list and the diagnostics-file box, as one switch (settings.h,
-        // set_diagnostic_log). The transcript log is not here: a release build cannot write one
-        // (KD_ENABLE_TRANSCRIPT_LOG, util/log.h).
-        c.section(L"Diagnostics");
-        c.check(L"Keep a diagnostic log for bug reports", kIdDiagFile);
-        c.note(L"Includes timings, window titles and service addresses. Review before sharing.");
+        c.section(L"Voice recordings");
+        c.check(L"Save audio and text", kIdSaveRecordings);
+        c.indent(kUnderRadio);
+        c.check(L"Also save video from the lip reading camera", kIdSaveVideo);
+        c.indent(-kUnderRadio);
+        c.add(L"STATIC", L"", SS_NOPREFIX, st.line_h * 3, kIdVoiceSize);
 
-        c.section(L"Dictation recordings");
-        c.check(L"Save voice dictations: audio and text", kIdSaveRecordings);
-        c.label_combo(L"Also save webcam video while the microphone is on", kIdWebcam);
-        c.check(L"Prefer 1080p video when available", kIdVideo1080);
-        c.note(L"Full camera view. About 1.35 GB/hour at 720p or 2.7 at 1080p. "
-               L"Esc removes only video. To delete this recording, choose Do not record "
-               L"this session in the tray before you finish.");
-        c.check(L"Save lip reading dictations: face pictures and text", kIdSaveLips);
-        c.note(L"Small gray pictures of your mouth and face, and the text as you corrected it, for "
-               L"later fine-tuning. About 28 MB per minute of speaking, in the same folder and size "
-               L"limit. Esc removes only the pictures.");
+        c.section(L"Lip reading recordings");
+        c.combo(kIdSaveLips);
+        c.add(L"STATIC", L"", SS_NOPREFIX, st.line_h * 2, kIdLipsSize);
+
+        c.section(L"Recording limit");
+        c.combo(kIdRecordingLimit);
+        c.add(L"STATIC", L"", SS_NOPREFIX, st.line_h * 3, kIdLimitNote);
+
+        c.section(L"Folder for logs and recordings");
+        const auto folder_row = [&](const wchar_t* label, int path_id, int open_id) {
+            c.label(label);
+            Cursor path = c, open = c;
+            open.w = px(st, 40);
+            open.x = c.x + c.w - open.w;
+            path.w -= open.w + px(st, 6);
+            path.add(L"EDIT", L"", WS_TABSTOP | ES_READONLY | ES_AUTOHSCROLL, 22, path_id, WS_EX_CLIENTEDGE);
+            open.add(L"BUTTON", L"Open", WS_TABSTOP | BS_PUSHBUTTON, 22, open_id);
+            c.below(open);
+            c.gap(Cursor::kUnderField);
+        };
+        folder_row(L"Logs", kIdLogsPath, kIdOpenLogs);
+        folder_row(L"Recordings", kIdRecordingsPath, kIdOpenRecordings);
+        Cursor choose = c, reset = c;
+        choose.w = (c.w - px(st, 8)) / 2;
+        reset.x += choose.w + px(st, 8);
+        reset.w = c.x + c.w - reset.x;
+        choose.add(L"BUTTON", L"Choose folder…", WS_TABSTOP | BS_PUSHBUTTON, 26, kIdChooseFolder);
+        reset.add(L"BUTTON", L"Use default folder", WS_TABSTOP | BS_PUSHBUTTON, 26, kIdDefaultFolder);
+        c.below(reset);
+        c.gap(4);
+        c.note(L"Existing files stay in their original folder.");
     }
     {
         Cursor c{dlg, inst, &st, kPageAdvanced, col2_x, top, top, col_w};
         c.section(L"Typing");
-        c.label_combo(L"How text goes in", kIdInjectMethod);
+        c.label_combo(L"How text gets sent", kIdInjectMethod);
         c.check(L"Use Ctrl+Shift+V to paste in every app", kIdPasteChord);
 
         c.section(L"Wrap the dictated text");
-        c.note(L"Goes around what you said on its way into the document. Leave both empty "
-               L"for none. Mainly useful when the reader is a coding agent.");
+        c.note(L"Useful when dictating to agents.");
         set_cue(c.label_edit(L"Before", kIdAffixPrefix), L"[dictated: ");
         set_cue(c.label_edit(L"After", kIdAffixSuffix), L"]");
 
-        c.section(L"The preview");
-        c.label_combo(L"Position", kIdOverlayMode);
-        c.check(L"Hide the preview from screen sharing and screenshots", kIdHideFromCapture);
-        c.note(L"Turn this off if the preview disappears when you use a remote desktop or a USB display dock.");
+        c.section(L"Preview pill");
+        c.note(L"Press Enter to insert the text or Esc to discard it.");
+        c.label_combo(L"Other keys (Ctrl+S, F5, Alt+Tab)", kIdEditingForeign);
+        c.check(L"Let me click and scroll inside the pill", kIdEditingMouse);
+        c.check(L"Hide from screen sharing and screenshots", kIdHideFromCapture);
+        c.note(L"Turn this off if the pill disappears when you use a remote desktop or a USB display dock.");
 
         c.section(L"Text recovery");
         c.check(L"Save pending text in case the app closes", kIdCrashRecovery);
         c.check(L"Keep the last dictation for copying", kIdKeepLast);
         c.note(L"Both files contain plain text. Turning an option off deletes its file. "
                L"You can also clear both from the tray menu.");
+
+        c.section(L"Diagnostics");
+        c.check(L"Keep a diagnostic log for bug reports", kIdDiagFile);
+        c.note(L"Review before sharing.");
     }
 
     // ── The Lip reading page ────────────────────────────────────────────────────────────────
@@ -4422,6 +4574,7 @@ void build_controls(HWND dlg, DialogState& st) {
 
         c.section(L"Webcam");
         c.combo(kIdLipsCamera);
+        c.note(L"Voice recordings use this camera if you save video.");
 
         c.section(L"Dictating by lips");
         c.label_combo(L"A pause this long ends a sentence", kIdLipsPauseMs);
@@ -4733,11 +4886,31 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     SetFocus(GetDlgItem(hwnd, kIdBack));
                     return 0;
                 case kIdSaveRecordings:
-                case kIdWebcam: {
-                    const bool enabled = IsDlgButtonChecked(hwnd, kIdSaveRecordings) == BST_CHECKED;
-                    EnableWindow(GetDlgItem(hwnd, kIdWebcam), enabled);
-                    EnableWindow(GetDlgItem(hwnd, kIdVideo1080),
-                                 enabled && SendDlgItemMessageW(hwnd, kIdWebcam, CB_GETCURSEL, 0, 0) > 0);
+                case kIdSaveVideo:
+                case kIdSaveLips:
+                case kIdRecordingLimit:
+                    if (code == BN_CLICKED || code == CBN_SELCHANGE) refresh_recordings(hwnd, *st);
+                    return 0;
+                case kIdOpenLogs:
+                    open_storage_folder(hwnd, st->settings.log_directory());
+                    return 0;
+                case kIdOpenRecordings:
+                    open_storage_folder(hwnd, st->settings.recordings_directory());
+                    return 0;
+                case kIdChooseFolder:
+                case kIdDefaultFolder: {
+                    std::filesystem::path folder;
+                    if (id == kIdChooseFolder) {
+                        const HRESULT hr = choose_storage_folder(hwnd, st->settings, folder);
+                        if (hr == HRESULT_FROM_WIN32(ERROR_CANCELLED)) return 0;
+                        if (FAILED(hr)) {
+                            MessageBoxW(hwnd, L"Could not select a folder. Please try again.",
+                                        L"Kvit Dictate", MB_OK | MB_ICONWARNING);
+                            return 0;
+                        }
+                    }
+                    st->settings.set_storage_folder(folder);
+                    show_storage_paths(hwnd, st->settings);
                     return 0;
                 }
                 case kIdLipsPage:
@@ -4758,7 +4931,10 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     }
                     return 0;
                 case kIdLipsCamera:
-                    if (code == CBN_SELCHANGE) refresh_lips_ui(hwnd, *st);
+                    if (code == CBN_SELCHANGE) {
+                        refresh_lips_ui(hwnd, *st);
+                        refresh_recordings(hwnd, *st);
+                    }
                     return 0;
                 case kIdLipsPersonal:
                     if (code == BN_CLICKED) show_lips_selection(hwnd, *st);
@@ -4920,7 +5096,10 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
             }
             SetBkMode(reinterpret_cast<HDC>(wp), TRANSPARENT);
-            if (st && GetDlgCtrlID(reinterpret_cast<HWND>(lp)) == kIdNote) {
+            if (st && (GetDlgCtrlID(reinterpret_cast<HWND>(lp)) == kIdNote ||
+                       GetDlgCtrlID(reinterpret_cast<HWND>(lp)) == kIdVoiceSize ||
+                       GetDlgCtrlID(reinterpret_cast<HWND>(lp)) == kIdLipsSize ||
+                       GetDlgCtrlID(reinterpret_cast<HWND>(lp)) == kIdLimitNote)) {
                 SetTextColor(reinterpret_cast<HDC>(wp), theme::dialog_palette(st->dark).note);
             } else if (st && st->dark) {
                 SetTextColor(reinterpret_cast<HDC>(wp), theme::dialog_palette(true).text);

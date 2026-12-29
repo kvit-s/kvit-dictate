@@ -469,6 +469,24 @@ class SavingTest(unittest.TestCase):
         self.reads("two")
         self.assertEqual(self.files(), ["events.jsonl"])
 
+    def test_lips_only_omits_the_face_and_preserves_the_text(self):
+        self.server.do_begin()
+        for index, include_face in enumerate((True, False), start=1):
+            self.server.command({"do": "save", "folder": str(self.folder), "include_face": include_face})
+            self.reads("the window", n=25)
+            path = self.folder / f"sentence-{index:02}.npz"
+            with np.load(path, allow_pickle=False) as clip:
+                self.assertEqual("face" in clip.files, include_face)
+                self.assertEqual(str(clip["text"]), "the window")
+                self.assertTrue(np.all(clip["lip"] == 7))
+                if include_face:
+                    self.assertTrue(np.all(clip["face"] == 9))
+                size = sum(clip[k].nbytes for k in ("lip", "face") if k in clip.files)
+                self.assertEqual(round(size * 60 / 1e6), 28 if include_face else 14)
+        self.server.do_save("", include_face=False)
+        self.reads("not saved")
+        self.assertEqual(self.files(), ["sentence-01.npz", "sentence-02.npz"])
+
     def test_a_folder_that_is_gone_does_not_stop_the_reading(self):
         self.server.do_begin()
         self.server.do_save(str(self.folder / "gone"))

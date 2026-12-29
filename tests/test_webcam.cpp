@@ -108,15 +108,15 @@ KD_TEST(corpus, webcam_recording_requires_both_settings_and_an_open_session) {
     TempFolder folder;
     kd::CorpusConfig cfg;
     cfg.dir = folder.path;
-    cfg.video_device_id = "not-a-camera";
+    cfg.video = true;
     kd::Corpus corpus;
-    KD_REQUIRE(corpus.open(cfg, "disabled", kd::json::Value::object()).ok());
+    KD_REQUIRE(corpus.open(cfg, "disabled", kd::json::Value::object(), "not-a-camera").ok());
     corpus.start_video();
     KD_CHECK(!corpus.active());
     KD_CHECK(fs::is_empty(folder.path));
     cfg.enabled = true;
-    cfg.video_device_id.clear();
-    KD_REQUIRE(corpus.open(cfg, "audio", kd::json::Value::object()).ok());
+    cfg.video = false;
+    KD_REQUIRE(corpus.open(cfg, "audio", kd::json::Value::object(), "not-a-camera").ok());
     corpus.start_video();
     KD_CHECK(corpus.video_state() == kd::webcam::State::Off);
     int16_t quiet[160]{1, -1};
@@ -131,9 +131,10 @@ KD_TEST(corpus, unavailable_camera_does_not_end_audio_and_discard_covers_resumes
     kd::CorpusConfig cfg;
     cfg.enabled = true;
     cfg.dir = folder.path;
-    cfg.video_device_id = R"(\\?\usb#nonexistent-test-device)";
+    cfg.video = true;
     kd::Corpus corpus;
-    KD_REQUIRE(corpus.open(cfg, "missing", kd::json::Value::object()).ok());
+    KD_REQUIRE(corpus.open(cfg, "missing", kd::json::Value::object(),
+                           R"(\\?\usb#nonexistent-test-device)").ok());
     corpus.start_video();
     for (int i = 0; i < 200 && corpus.video_state() == kd::webcam::State::Starting; ++i)
         Sleep(10);
@@ -304,7 +305,7 @@ KD_TEST(corpus, full_hd_camera_keeps_1080p_through_recording) {
     KD_REQUIRE_EQ(object.As(&source), S_OK);
     std::atomic<kd::webcam::State> state{kd::webcam::State::Starting};
     const auto replay = folder.path / "replay.mp4";
-    KD_REQUIRE_EQ(kd::webcam::record_source(source.Get(), replay, {}, state, audio, nullptr, true), S_OK);
+    KD_REQUIRE_EQ(kd::webcam::record_source(source.Get(), replay, {}, state, audio), S_OK);
     ComPtr<IMFSourceReader> reader;
     KD_REQUIRE_EQ(MFCreateSourceReaderFromURL(replay.c_str(), nullptr, &reader), S_OK);
     ComPtr<IMFMediaType> type;

@@ -266,7 +266,7 @@ int read(const std::filesystem::path& root, const std::filesystem::path& video,
     reader.send(proto::Message::of(start));
     if (!save.empty()) {
         std::filesystem::create_directories(save);
-        reader.save(save);
+        reader.save(save, true);
     }
     HRESULT played = S_OK;
     std::thread player([&] {

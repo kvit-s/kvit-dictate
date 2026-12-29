@@ -59,12 +59,15 @@
 
 namespace kd {
 
+enum class LipRecording { Off, Lips, LipsAndFace };
+
 struct CorpusConfig {
-    // plan.md §1.9. Nothing here happens unless one of these was set by hand. Voice dictations, and
-    // apart from them lip reading ones: those are pictures of a face, so having asked for the first
-    // is not having asked for the second.
+    // Voice and lip reading recordings require separate opt-ins.
     bool enabled = false;
-    bool lips = false;
+    LipRecording lips = LipRecording::Off;
+    bool video = false;  // With voice only, using the lip reading camera.
+
+    [[nodiscard]] bool saves_lips() const { return lips != LipRecording::Off; }
 
     // Where sessions are written. Empty means `%LOCALAPPDATA%\kvit-dictate\corpus`, which is
     // correct but is on the system drive; a collection run of any length belongs somewhere with
@@ -82,10 +85,6 @@ struct CorpusConfig {
     // nothing. Old sessions go when the disk bound needs the room, not because of a date.
     uint64_t max_bytes = 8ull * 1024 * 1024 * 1024;
     uint32_t max_age_days = 0;
-
-    // Empty by default, even for existing audio collections. Never substitute another camera.
-    std::string video_device_id;
-    bool video_1080p = false;
 };
 
 // The microphone thread calls append_audio. The UI thread controls the session,
@@ -102,7 +101,8 @@ public:
     // and prunes the store to `cfg`'s bounds first — before writing, so the bound is a bound
     // rather than a high-water mark. A failure is logged and leaves `active()` false; a corpus
     // that cannot be written must never stop a dictation.
-    Status open(const CorpusConfig& cfg, std::string_view session_id, const json::Value& header);
+    Status open(const CorpusConfig& cfg, std::string_view session_id, const json::Value& header,
+                std::string_view lip_camera_id = {});
 
     // The same for a lip reading dictation, when `cfg.lips` is on. There is no sound: beside
     // `events.jsonl` the folder gets the pictures of each sentence, `sentence-NN.npz`, which the

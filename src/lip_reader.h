@@ -162,7 +162,7 @@ public:
 
     // Save the pictures of each sentence of this dictation in `folder`, as sentence-NN.npz where NN
     // is the utterance_id of its `final`. Until the next `start`, which ends it.
-    void save(const std::filesystem::path& folder);
+    void save(const std::filesystem::path& folder, bool include_face);
     // Delete them again, also one that is being written at this moment, and save no more.
     void discard_saved();
 

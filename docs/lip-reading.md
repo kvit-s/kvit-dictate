@@ -53,8 +53,8 @@ sentence, the app drops that sentence and says so.
 ## Pause timings
 
 If the text takes a long time to appear, **Settings → Advanced settings → Keep a diagnostic log
-for bug reports** lets you see where the wait occurred. Restart Dictate after turning logging on.
-In `%LOCALAPPDATA%\kvit-dictate\logs\kvit-dictate.log`, look for lines marked `lips:`.
+for bug reports** lets you see where the wait occurred. In the **Logs** folder shown on that page,
+open `kvit-dictate.log` and look for lines marked `lips:`.
 
 Each time the camera opens, `pause_ms` gives the selected pause in milliseconds. For each sentence,
 `start_ms` and `last_motion_ms` give the first and last detected movement since the first camera
@@ -132,17 +132,21 @@ this PC, or the original model if none remain.
 
 ## Saving dictations
 
-Under **Settings → Advanced settings → Dictation recordings** are two boxes, both off at first. One
-saves voice dictations. The other, **Save lip reading dictations: face pictures and text**, saves
-each lip reading dictation in a folder of its own beside the voice ones:
+Under **Settings → Advanced settings → Lip reading recordings**, choose **Off** (the default),
+**Lips only** (about 14 MB per minute of speech) or **Lips and full face** (about 28 MB per minute).
+Both recording options save text. Dictate still uses both views to read your lips in all three modes.
+The choice doesn't affect voice recordings or guided fine-tuning.
+
+When you save a lip reading dictation, Dictate creates a session folder under **Recordings**.
 
 | File | Contents |
 |---|---|
 | `events.jsonl` | When and into which app you dictated, the model's text of each sentence, and in the last line, under `delivered`, the whole text as you corrected it. |
-| `sentence-01.npz`, … | The pictures of one sentence, as the model saw them: grey, 96 × 96 pixels, 25 a second, of the mouth (`lip`) and the face (`face`). The number is that of the sentence in `events.jsonl`. |
+| `sentence-01.npz`, … | Each file contains 25 gray pictures per second, 96 × 96 pixels each, of the mouth (`lip`). **Lips and full face** adds a second set for the face (`face`). The number matches the sentence in `events.jsonl`. |
 
-The files take 28 MB for each minute of speaking. They count towards the same 8 GB as the voice
-recordings. When that is full, the app deletes the oldest dictations of either kind first.
+Voice and lip reading recordings share the **Recording limit** in **Advanced settings**,
+initially 8 GiB. If they exceed the limit, Dictate removes the oldest sessions of either kind
+first when you next record.
 
 Esc deletes the pictures and keeps the model's text, in the way that Esc keeps the sound of a voice
 dictation. **Do not record this session** in the tray icon's menu deletes all of it. **Dictation

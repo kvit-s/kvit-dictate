@@ -478,10 +478,11 @@ void LipReader::rest() {
 
 void LipReader::feed(const webcam::Picture& p) { impl_->helper.picture(p); }
 
-void LipReader::save(const std::filesystem::path& folder) {
+void LipReader::save(const std::filesystem::path& folder, bool include_face) {
     if (!running()) return;
     json::Value c = command_named("save");
     c.set("folder", text_value(folder));
+    c.set("include_face", json::Value::boolean(include_face));
     impl_->helper.command(json::serialize(c));
 }
 

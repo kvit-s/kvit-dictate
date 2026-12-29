@@ -44,7 +44,7 @@ To find the settings file, right-click the icon by the clock and choose
 ## Text delivery
 
 The current build keeps the text in an editable preview until you finish.
-Under **Advanced settings → Typing → How text goes in**, choose clipboard
+Under **Advanced settings → Typing → How text gets sent**, choose clipboard
 paste or simulated keystrokes. For example, you can use keystrokes to send a
 corrected paragraph to a remote desktop and keep paste for local apps.
 
@@ -122,7 +122,7 @@ Check the destination before retrying, especially if only part of a draft appear
 
 | No. | Feature | Use and limits | Version |
 |---|---|---|---|
-| 46 | Preview placement | Show words beside the cursor or at its estimated position in the text. In rc5 you can also hide the preview or show just a listening sign. | Both |
+| 46 | Preview placement | The newer build always shows the preview pill beside the cursor. In rc5 you can also place text at the estimated cursor position, hide the preview or show just a listening sign. | Both |
 | 47 | Provisional words | The editable preview dims words the recognizer may still change. You can scroll back through several sentences while your document stays in focus. | Both |
 | 48 | Shortcut reminders | The preview shows how to finish, cancel, edit or resume for the current mode. With mouse editing on, you can also click the microphone control to resume. | Both |
 | 49 | Input level | Watch the microphone level in the preview while dictating. The tray icon changes shape when the microphone opens. Its tooltip gives more detail about the app's state. | Both |
@@ -159,11 +159,11 @@ recovery files in items 20 and 21.
 
 | No. | Feature | Use and limits | Version |
 |---|---|---|---|
-| 70 | Voice recordings | Keep audio and text on your PC. In the newer build use **Save voice dictations**. In rc5 recording requires a settings file choice. It's off on a fresh installation. | Both |
+| 70 | Voice recordings | In the newer build choose **Voice recordings → Save audio and text**. In rc5 recording requires a settings file choice. It's off on a fresh installation. | Both |
 | 71 | Searchable history | With recording enabled, open **Dictation history** to browse by day and time, search by text or application, see duration, replay voice recordings and copy text. An interrupted record may be marked unfinished. | Both |
 | 72 | Skip one recording | Choose **Do not record this session** before finishing to remove the current recording. The newer build also skips both recovery files for that session. This doesn't recall data already sent to a service. | Both |
-| 73 | Storage management | Open the recordings folder from the menu by the clock. The default storage limit is 8 GiB. When another recording starts, Dictate can remove older recognized sessions to make room. The folder, size limit and age limit can be set in the settings file. | Both |
-| 74 | Optional webcam video with speech | Save the full camera view alongside the microphone recording. Choose a camera and optionally prefer 1080p. Transcription still uses the audio. Video stays local. | Source |
+| 73 | Storage management | Open the recordings folder from the menu by the clock. In the newer build, **Advanced settings** lets you choose a folder, open either location and change the shared recording limit (8 GiB by default). Dictate can remove older sessions to make room. Set an optional age limit in the settings file. | Both |
+| 74 | Optional webcam video with speech | Save the full view from the lip reading camera alongside the microphone recording. Transcription still uses the audio. | Source |
 | 75 | Recording alignment | A timing file links video frames to positions in the audio. Editing pauses both inputs. Resuming continues the audio and starts a new video segment. | Source |
 | 76 | Recording summary | See total count, disk use, audio length, time with matching video, camera frame rate and start delay. Refresh the list or open a recording's folder. | Source |
 | 77 | Recording labels | Select one or several recordings and label the voice as normal, soft, whispered or silent, and the background as quiet or noisy. You can clear labels or leave one field unchanged. | Source |
@@ -192,7 +192,7 @@ The notes also describe an unresolved question about the model licence.
 | 89 | Model selection | Use the original model, choose a finished session by date or always use the newest one. Compare error rates and training counts. If the selected model is missing, the app warns you and uses the original. | Source |
 | 90 | Model backups | Export a chosen session with its model, sentences and results. Including the face and mouth pictures is optional. Import a backup from this PC or another one. | Source |
 | 91 | Training data removal | Training saves small grayscale pictures of your face and mouth on this PC. Delete individual sessions, unfinished sessions or all sessions. Exported backups and saved dictations remain separate. | Source |
-| 92 | Save lip dictations | Separately opt in to saving face and mouth images with the corrected text. The shared recording limit applies. History marks these entries as lip reading. They have text to copy and no audio to play. | Source |
+| 92 | Save lip dictations | Choose **Lips only** or **Lips and full face** to save pictures with the corrected text. The shared recording limit applies. History marks these entries as lip reading. They have text to copy and no audio to play. | Source |
 
 ## Windows integration, privacy and maintenance
 

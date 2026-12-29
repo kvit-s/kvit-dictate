@@ -81,7 +81,9 @@ def write_clip(path, lips, faces, **more):
     tmp = path.with_suffix(".tmp")
     try:
         with tmp.open("wb") as f:
-            np.savez(f, lip=lips, face=faces, **more)
+            if faces is not None:
+                more["face"] = faces
+            np.savez(f, lip=lips, **more)
         tmp.replace(path)
     except OSError:
         tmp.unlink(missing_ok=True)

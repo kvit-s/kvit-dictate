@@ -41,7 +41,7 @@ private:
 class Recorder {
 public:
     AudioClock audio;
-    void start(const std::filesystem::path& path, const std::string& id, bool prefer_1080p);
+    void start(const std::filesystem::path& path, const std::string& id);
     void stop();
     void wait();
     [[nodiscard]] State state() const { return state_.load(); }

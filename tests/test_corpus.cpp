@@ -19,6 +19,7 @@
 
 #include "corpus.h"
 #include "history.h"
+#include "settings.h"
 #include "speech_habits.h"
 #include "kd_test.h"
 
@@ -29,6 +30,43 @@ bool has(const std::vector<size_t>& v, size_t i) {
 }
 
 }  // namespace
+
+KD_TEST(corpus, changing_folders_or_disabling_logs_takes_effect_on_the_next_record) {
+    namespace fs = std::filesystem;
+    const auto root = fs::temp_directory_path() /
+        (L"dictation-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
+    KD_REQUIRE(fs::create_directory(root));
+    kd::Settings s;
+    s.diagnostics_file_enabled = true;
+    s.corpus.enabled = true;
+    const auto first = root / L"First";
+    const auto next = root / L"音声";
+    s.set_storage_folder(first);
+    kd::log::init(s.diagnostic_log());
+    kd::log::write(kd::log::Level::Info, "test", __FILE__, __LINE__, "first message");
+    s.set_storage_folder(next);
+    kd::log::init(s.diagnostic_log());
+    kd::log::write(kd::log::Level::Info, "test", __FILE__, __LINE__, "second message");
+    s.diagnostics_file_enabled = false;
+    kd::log::init(s.diagnostic_log());
+    kd::log::write(kd::log::Level::Info, "test", __FILE__, __LINE__, "after disabling");
+    kd::log::shutdown();
+
+    for (const auto& folder : {first, next}) {
+        std::ifstream file(folder / "logs" / "kvit-dictate.log");
+        std::string line;
+        KD_CHECK(static_cast<bool>(std::getline(file, line)));
+        KD_CHECK(line.ends_with(folder == first ? "first message" : "second message"));
+        KD_CHECK(!std::getline(file, line));
+    }
+    kd::Corpus corpus;
+    KD_CHECK(corpus.open(s.corpus, "voice", kd::json::Value::object()).ok());
+    corpus.close("done", kd::json::Value::object());
+    KD_CHECK(corpus.session_dir().parent_path() == next / "corpus");
+    KD_CHECK(fs::exists(corpus.session_dir() / "audio.wav"));
+    KD_CHECK(!fs::exists(first / "corpus"));
+    fs::remove_all(root);
+}
 
 KD_TEST(corpus, a_store_inside_both_bounds_loses_nothing) {
     const std::vector<uint64_t> sizes{10, 10, 10};
@@ -78,6 +116,41 @@ KD_TEST(corpus, a_zero_bound_disables_that_half_rather_than_wiping_the_store) {
     const std::vector<uint64_t> sizes{1'000'000, 1'000'000};
     const std::vector<uint32_t> ages{9999, 8888};
     KD_CHECK(kd::corpus_prune_set(sizes, ages, 0, 0).empty());
+}
+
+KD_TEST(corpus, voice_and_lip_recordings_share_the_saved_limit_on_the_next_session) {
+    namespace fs = std::filesystem;
+    const auto root = fs::temp_directory_path() /
+        ("kd-shared-limit-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    KD_REQUIRE(fs::create_directory(root));
+    kd::Settings s;
+    s.set_storage_folder(root);
+    s.corpus.enabled = true;
+    s.corpus.lips = kd::LipRecording::Lips;
+    s.corpus.max_bytes = 0;
+    kd::Corpus c;
+    const auto header = kd::json::Value::object();
+    KD_REQUIRE(c.open_lips(s.corpus, "lips", header).ok());
+    const auto lips = c.session_dir();
+    std::ofstream(lips / "sentence-01.npz") << std::string(2048, 'x');
+    c.close("done", header);
+    fs::last_write_time(lips, fs::file_time_type::clock::now() - std::chrono::hours(1));
+    KD_REQUIRE(c.open(s.corpus, "voice", header).ok());
+    const auto voice = c.session_dir();
+    c.close("done", header);
+
+    // Only the two recordings together exceed the new limit.
+    s.corpus.max_bytes = 2048 + fs::file_size(lips / "events.jsonl");
+    const auto saved = kd::parse_settings(kd::serialize_settings(s));
+    KD_REQUIRE(saved);
+    KD_CHECK_EQ(saved->corpus.max_bytes, s.corpus.max_bytes);
+    KD_CHECK(fs::exists(lips));
+    KD_REQUIRE(c.open(saved->corpus, "next", header).ok());
+    c.close("done", header);
+    KD_CHECK(!fs::exists(lips));
+    KD_CHECK(fs::exists(voice / "audio.wav"));
+    KD_CHECK(fs::exists(c.session_dir() / "events.jsonl"));
+    fs::remove_all(root);
 }
 
 KD_TEST(corpus, a_busy_day_still_prunes_even_though_every_session_shares_an_age) {
@@ -162,7 +235,7 @@ KD_TEST(corpus, a_lip_reading_session_is_saved_without_sound_and_esc_deletes_its
 
     // Nor the other way around.
     cfg.enabled = false;
-    cfg.lips = true;
+    cfg.lips = kd::LipRecording::Lips;
     KD_CHECK(corpus.open(cfg, "s2", kd::json::Value::object()).ok());
     KD_CHECK(!corpus.active());
     KD_CHECK(!fs::exists(root));

@@ -14,10 +14,10 @@ trying that.
 
 ## Recording files
 
-Under **Settings → Advanced settings → Dictation recordings**, tick
-**Save voice dictations: audio and text** and choose a webcam. The camera defaults to **Off**,
-including for existing audio collections. Each dictation uses the selected
-camera only. If the camera is unavailable, dictation continues with audio.
+Select a webcam under **Settings → Lip reading**. Under **Advanced settings → Voice recordings**,
+select **Save audio and text** and **Also save video from the lip reading camera**.
+Video is off by default. If you previously chose a different camera for voice recordings,
+video stays off until you select it again. If the camera is unavailable, dictation continues with audio.
 The tray shows recording status. Choose **Open the recordings folder** from the
 tray menu to find the session folders.
 
@@ -28,9 +28,8 @@ tray menu to find the session folders.
 | `video.mp4` | The full camera view in H.264, without sound. The recorder prefers 1280 × 720 at 30 frames per second by default. |
 | `video.csv` | One row per camera image linking video time to the corresponding position in the WAV file. |
 
-Select **Prefer 1080p video when available** to request 1920 × 1080 at 30
-frames per second from the next dictation. Kvit selects a supported mode if
-the requested one is unavailable. Windows Camera has its own recording settings.
+Voice video and lip reading use the same camera settings. Both prefer 1280 × 720 at
+30 frames per second and choose a supported mode if that one is unavailable.
 
 If the camera uses automatic exposure and allows a lower frame rate in dim
 light, Kvit asks it to keep a constant frame rate for the recording. This can
@@ -62,7 +61,8 @@ lip closures before training, especially for estimated times.
 
 Allow about 1.35 GB per hour at 720p or 2.7 GB per hour at 1080p for video
 and 115 MB per hour for audio. Actual video size varies. The existing
-[history limits](../src/corpus.cpp) apply to the whole session. At the default
+[history limits](../src/corpus.cpp) apply to the whole session. Under **Advanced settings → Recording limit**,
+choose how much space voice and lip reading recordings share. At the default
 8 GiB limit, roughly six hours at 720p or three at 1080p can fill the store. When a
 new recording starts, Kvit can delete older sessions, including audio and text,
 to meet the limits. A zero byte or age limit disables that limit. Keep the

@@ -294,13 +294,6 @@ constexpr UINT kMenuClearText = 116;
 // button posts the same id, which is why it lives in settings.h.
 constexpr UINT kMenuCheckUpdates = kd::kCommandCheckForUpdates;
 
-// Where the corpus lives when the setting leaves it blank — the same default Corpus::open is
-// handed by settings.cpp, spelled once for the two menu items that open it.
-std::filesystem::path corpus_root(const kd::Settings& s) {
-    return s.corpus.dir.empty() ? kd::default_settings_path().parent_path() / "corpus"
-                                : s.corpus.dir;
-}
-
 // Builds one of the pages made from the corpus (history.h, speech_habits.h) and opens it in the
 // browser. Off the UI thread: a corpus of a thousand sessions on a spinning disk takes a second
 // or two to read, and that thread owns the keyboard hook, which Windows silently removes if it
@@ -1092,16 +1085,7 @@ bool App::startup() {
         return false;
     }
 
-    kd::log::Config log_cfg;
-    log_cfg.level = settings_.log_level;
-    if (settings_.diagnostics_file_enabled) {
-        // Opt-in only (plan.md §1.9): a diagnostics file records window titles and process names,
-        // which is close enough to the transcript line that it is off by default. The setting is
-        // parsed and offered in the dialog, so it has to actually reach the logger — an opt-in
-        // that silently does nothing is worse than no switch at all.
-        log_cfg.file = kd::default_log_directory() / L"kvit-dictate.log";
-    }
-    kd::log::init(log_cfg);
+    kd::log::init(settings_.diagnostic_log());
     kd::log::set_transcript_policy(settings_.transcript);
 
     const std::filesystem::path manifest_path = kd::executable_directory() / "models.json";
@@ -2097,7 +2081,7 @@ LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp) {
                     }
                     return 0;
                 case kMenuCorpusOpen: {
-                    const std::filesystem::path dir = corpus_root(settings_);
+                    const std::filesystem::path dir = settings_.recordings_directory();
                     std::error_code ec;
                     std::filesystem::create_directories(dir, ec);
                     ShellExecuteW(nullptr, L"open", dir.wstring().c_str(), nullptr, nullptr,
@@ -2105,14 +2089,14 @@ LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp) {
                     return 0;
                 }
                 case kMenuRecordings:
-                    kd::recordings::show(corpus_root(settings_));
+                    kd::recordings::show(settings_.recordings_directory());
                     return 0;
                 case kMenuHistory:
-                    open_corpus_page(corpus_root(settings_), &kd::write_history_page,
+                    open_corpus_page(settings_.recordings_directory(), &kd::write_history_page,
                                      "dictation history");
                     return 0;
                 case kMenuSpeechHabits:
-                    open_corpus_page(corpus_root(settings_), &kd::write_speech_habits_page,
+                    open_corpus_page(settings_.recordings_directory(), &kd::write_speech_habits_page,
                                      "speech habits page");
                     return 0;
                 case kMenuCopyPending:
@@ -4035,7 +4019,7 @@ void App::corpus_open() {
     if (lips()) {
         // Only the pictures lip reading works with, so that a later fine-tuning can learn from them
         // and from the text as it was corrected.
-        if (!settings_.corpus.lips) return;
+        if (!settings_.corpus.saves_lips()) return;
         kd::json::Value h = kd::json::Value::object();
         h.set("model", kd::json::Value::string(engine().model));
         h.set("target", kd::json::Value::string(target_.has_value() ? target_->process_name
@@ -4046,7 +4030,7 @@ void App::corpus_open() {
             !st.ok()) {
             KD_LOG_WARN("not recording this session: %s", st.message().c_str());
         } else {
-            lips_->save(corpus_.session_dir());
+            lips_->save(corpus_.session_dir(), settings_.corpus.lips == kd::LipRecording::LipsAndFace);
         }
         return;
     }
@@ -4074,9 +4058,8 @@ void App::corpus_open() {
     h.set("live_preview", kd::json::Value::boolean(settings_.server.live_preview_in_effect()));
     h.set("normalizer", kd::json::Value::boolean(settings_.normalizer.enabled));
 
-    if (const kd::Status st = corpus_.open(settings_.corpus, engine().session != nullptr ? engine().session->current_session_id()
-                                                              : std::string(),
-                    h);
+    const auto id = engine().session ? engine().session->current_session_id() : std::string();
+    if (const kd::Status st = corpus_.open(settings_.corpus, id, h, settings_.lips.camera_id);
         !st.ok()) {
         // Never fatal, and never a dialog. A corpus that cannot be written is a collection run
         // that misses a session; a dictation that refuses to start because of it would be a
@@ -5058,13 +5041,13 @@ void App::apply_settings(kd::Settings next) {
     const std::string previous_api_key = settings_.server.api_key;
     const uint32_t previous_endpoint_silence_ms = settings_.session.endpoint_silence_ms;
     const bool previous_update_check = settings_.check_for_updates;
-    const bool diagnostics_file_changed =
-        next.diagnostics_file_enabled != settings_.diagnostics_file_enabled;
-    if (corpus_.active() && ((input_ == kd::InputKind::Lips ? !next.corpus.lips : !next.corpus.enabled) ||
-                             next.corpus.dir != settings_.corpus.dir ||
-                             next.corpus.video_device_id != settings_.corpus.video_device_id)) {
-        // Never restart a previously selected camera on resume after consent changes.
-        if (input_ == kd::InputKind::Lips) lips_->save({});
+    const bool recording_changed = input_ == kd::InputKind::Lips
+        ? next.corpus.lips != settings_.corpus.lips
+        : !next.corpus.enabled || (settings_.corpus.video &&
+            (!next.corpus.video || next.lips.camera_id != settings_.lips.camera_id));
+    if (corpus_.active() && (recording_changed || next.corpus.dir != settings_.corpus.dir)) {
+        // Stop saving the old selection, including on resume after editing.
+        if (input_ == kd::InputKind::Lips) lips_->save({}, false);
         corpus_.close("recording settings changed", kd::json::Value::object());
     }
     if (next.start_with_windows != settings_.start_with_windows &&
@@ -5088,7 +5071,7 @@ void App::apply_settings(kd::Settings next) {
                     L"kvit-dictate — settings", MB_OK | MB_ICONWARNING);
     }
 
-    kd::log::set_level(settings_.log_level);
+    kd::log::init(settings_.diagnostic_log());
     kd::log::set_transcript_policy(settings_.transcript);
     // Only when it changed: re-arming on every OK would turn the daily check into one per visit
     // to the dialog.
@@ -5098,14 +5081,6 @@ void App::apply_settings(kd::Settings next) {
         } else {
             KillTimer(hwnd_, kUpdateTimer);
         }
-    }
-    if (diagnostics_file_changed) {
-        // log::init is documented as "once, early". The level and the transcript policy are
-        // runtime switches; opening or closing the diagnostics file is not, and pretending it took
-        // effect would be worse than saying it did not.
-        MessageBoxW(hwnd_,
-                    L"The diagnostics-file setting takes effect the next time kvit-dictate starts.",
-                    L"kvit-dictate — settings", MB_OK | MB_ICONINFORMATION);
     }
 
     // Everything below is applied unconditionally rather than only when it changed: each call is
@@ -5335,11 +5310,13 @@ void App::show_tray_menu() {
     // The corpus says so for as long as it is recording. An enabled collection that gave no
     // sign of itself would be exactly the thing plan.md §1.9 is written to prevent, whatever the
     // setting said a fortnight ago when it was switched on.
-    if (settings_.corpus.enabled || settings_.corpus.lips) {
+    if (settings_.corpus.enabled || settings_.corpus.saves_lips()) {
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         if (corpus_.active() && lips()) {
-            AppendMenuW(menu, MF_STRING | MF_DISABLED, 0,
-                        audio_running_ ? L"● Saving pictures of your lips, and the text" : L"Recording paused");
+            const auto label = settings_.corpus.lips == kd::LipRecording::LipsAndFace
+                ? L"● Saving pictures of your lips and face, and the text"
+                : L"● Saving pictures of your lips, and the text";
+            AppendMenuW(menu, MF_STRING | MF_DISABLED, 0, audio_running_ ? label : L"Recording paused");
         } else if (corpus_.active()) {
             const auto camera = corpus_.video_state();
             const wchar_t* label = camera == kd::webcam::State::Recording
@@ -5352,7 +5329,7 @@ void App::show_tray_menu() {
             AppendMenuW(menu, MF_STRING | MF_DISABLED, 0, L"Skipping this recording");
         } else {
             AppendMenuW(menu, MF_STRING | MF_DISABLED, 0,
-                        !settings_.corpus.lips      ? L"Recording enabled for voice"
+                        !settings_.corpus.saves_lips() ? L"Recording enabled for voice"
                         : !settings_.corpus.enabled ? L"Recording enabled for lip reading"
                                                     : L"Recording enabled for voice and lip reading");
         }

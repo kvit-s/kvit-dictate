@@ -101,6 +101,7 @@ class Server:
         self.folder, self.take = None, None     # a guided session: its folder and the line being said
         self.moved = False
         self.said, self.keep = 0, None          # a dictation: sentences with text, and where to save them
+        self.include_face = False
         self.saving = threading.Lock()          # held while a sentence is handed out and saved
 
     # ── Commands ────────────────────────────────────────────────────────────────────────────────
@@ -132,10 +133,11 @@ class Server:
         with self.saving:
             self.said, self.keep = 0, None
 
-    def do_save(self, folder):
+    def do_save(self, folder, include_face=True):
         """From now on, keep the pictures of each sentence the model has read."""
         with self.saving:
             self.keep = Path(folder) if folder else None
+            self.include_face = include_face
 
     def do_unsave(self):
         """Delete what this dictation saved, and save no more of it."""
@@ -317,8 +319,9 @@ class Server:
                 return
             import session
             try:
-                session.write_clip(self.keep / f"sentence-{self.said:02}.npz", *work.sentence.snapshot[1:],
-                                   text=text)
+                _, lips, faces = work.sentence.snapshot
+                session.write_clip(self.keep / f"sentence-{self.said:02}.npz", lips,
+                                   faces if self.include_face else None, text=text)
             except OSError as problem:      # a full disk must not stop the dictation
                 note("could not save the pictures of a sentence:", type(problem).__name__)
 

@@ -92,12 +92,14 @@ struct State {
     bool stopping = false;
     std::thread writer;
 
-    Config pending;
-    bool has_pending = false;
-    // True once a configuration has actually reached the sinks. Distinguishes the first init()
-    // — which must take effect before a single line is emitted — from a reconfiguration, which
-    // must not disturb records already queued. See writer_main().
-    bool configured = false;
+    // A settings change belongs between two records, even if the writer is still
+    // opening the previous folder. Count records taken out of the ring under mu.
+    struct Change {
+        size_t after;
+        Config config;
+    };
+    size_t drained = 0;
+    std::deque<Change> pending;
 
     std::atomic<uint64_t> dropped{0};
 
@@ -294,27 +296,22 @@ void writer_main() {
         bool finished = false;
         Config to_apply;
         bool apply = false;
-        bool apply_first = false;
 
         {
             std::unique_lock<std::mutex> lk(s.mu);
             s.cv.wait_for(lk, std::chrono::milliseconds(200), [&s] {
-                return s.stopping || s.count > 0 || s.has_pending;
+                return s.stopping || s.count > 0 || !s.pending.empty();
             });
 
-            // The *first* configuration is applied before anything is emitted. Deferring it
-            // like a reconfiguration would put the process's opening lines on the default sinks
-            // — which for kvit-asrd, whose only sink is stderr, meant its "starting" line going
-            // nowhere while every later line arrived. The promise below is about a *re*-init and
-            // is not weakened by this.
-            if (s.has_pending && !s.configured) {
-                to_apply = s.pending;
-                apply_first = true;
-                s.has_pending = false;
-                s.configured = true;
+            // A batch never spans a folder change or a switch to or from logging.
+            if (!s.pending.empty() && s.pending.front().after == s.drained) {
+                to_apply = std::move(s.pending.front().config);
+                s.pending.pop_front();
+                apply = true;
             }
 
             n = (std::min)(s.count, kBatchMax);
+            if (!s.pending.empty()) n = (std::min)(n, s.pending.front().after - s.drained);
             const size_t cap = s.ring.size();
             for (size_t i = 0; i < n; ++i) {
                 const Record& src = s.ring[(s.head + i) % cap];
@@ -323,20 +320,12 @@ void writer_main() {
             }
             if (cap != 0) s.head = (s.head + n) % cap;
             s.count -= n;
-
-            // The header promises that records already queued when init() is called again are
-            // still written under the *old* sinks. That promise is kept here, by applying a
-            // pending configuration only once the ring is empty.
-            if (s.has_pending && s.count == 0) {
-                to_apply = s.pending;
-                apply = true;
-                s.has_pending = false;
-            }
-            finished = s.stopping && s.count == 0;
+            s.drained += n;
+            finished = s.stopping && s.count == 0 && s.pending.empty();
         }
 
         // Outside the lock, like every other sink touch: apply_config() can open a file.
-        if (apply_first) apply_config(s, to_apply);
+        if (apply) apply_config(s, to_apply);
 
         for (size_t i = 0; i < n; ++i) {
             emit(s, std::string_view(batch[i].text, batch[i].len));
@@ -355,7 +344,6 @@ void writer_main() {
 
         if (n > 0 && s.file.is_open()) s.file.flush();
 
-        if (apply) apply_config(s, to_apply);
         if (finished) break;
     }
 
@@ -580,8 +568,11 @@ void init(const Config& cfg) {
             s.ring.assign(capacity, Record{});
             s.head = 0;
         }
-        s.pending = cfg;
-        s.has_pending = true;
+        const size_t after = s.drained + s.count;
+        if (!s.pending.empty() && s.pending.back().after == after)
+            s.pending.back().config = cfg;
+        else
+            s.pending.push_back({after, cfg});
         if (!s.running) {
             s.stopping = false;
             s.running = true;

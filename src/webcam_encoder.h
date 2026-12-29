@@ -38,7 +38,7 @@ private:
 // also be a recording, so the camera path can be tested without a live device.
 HRESULT record_source(IMFMediaSource* source, const std::filesystem::path& path,
                       std::stop_token stop, std::atomic<State>& state, const AudioClock& audio,
-                      const wchar_t* device = nullptr, bool prefer_1080p = false);
+                      const wchar_t* device = nullptr);
 
 // The same for pictures instead of a file.
 HRESULT view_source(IMFMediaSource* source, std::stop_token stop, std::atomic<State>& state,

@@ -361,7 +361,7 @@ struct LipSettings {
     HotkeySpec hotkey = first_run_lip_hotkey();
     // Keep the model in memory between dictations. Without it, a press waits for it to load.
     bool keep_loaded = true;
-    // webcam::Device::id. A separate choice from the corpus camera, which is consent to record.
+    // Shared by lip reading and optional voice video. Selecting a camera never enables recording.
     std::string camera_id;
     // Use what fine-tuning learned, when there is something. Off goes back to the original model.
     bool use_personal = true;
@@ -415,8 +415,7 @@ struct Settings {
     // plan.md §1.5 / §1.3.
     anchor::AnchorConfig anchor;
     OverlayStyle overlay_style;
-    // The floating pill, not Inline: Inline places the preview at an estimated caret, and
-    // plan.md §1.5 lists where that estimate fails. docs/settings-review.md §2.
+    // This release always uses the floating pill, including for older settings.
     OverlayMode overlay_mode = OverlayMode::FloatingPill;
 
     // Keep the pill out of screen capture (overlay.h, `set_capture_excluded`). On by default,
@@ -440,6 +439,7 @@ struct Settings {
     // enable it in a shipped binary.
     log::Level log_level = log::Level::Info;
     bool diagnostics_file_enabled = false;
+    std::filesystem::path log_dir;
     log::TranscriptPolicy transcript;
 
     // These two independent plain-text files are opt-in. A session skipped from
@@ -448,6 +448,12 @@ struct Settings {
     bool keep_last_submission = false;
 
     CorpusConfig corpus;
+
+    // Keep older custom recording paths until the user chooses a folder for both.
+    [[nodiscard]] std::filesystem::path log_directory() const;
+    [[nodiscard]] std::filesystem::path recordings_directory() const;
+    [[nodiscard]] log::Config diagnostic_log() const;
+    void set_storage_folder(const std::filesystem::path& folder);
 
     bool start_with_windows = false;
 
@@ -495,10 +501,6 @@ std::filesystem::path default_settings_path();
 
 // Directory the executable lives in — where models.json is looked up first.
 std::filesystem::path executable_directory();
-
-// The directory diagnostics and (when opted in) transcripts are written to, and the one the tray
-// menu's "Open log folder" opens: %LOCALAPPDATA%\kvit-dictate\logs.
-std::filesystem::path default_log_directory();
 
 // True when the settings file did not exist and these are pure defaults — i.e. a first run.
 // release-plan.md §2.2 requires a shipped build to open Settings rather than start

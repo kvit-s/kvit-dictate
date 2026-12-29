@@ -22,7 +22,9 @@ import experiment as exp
 def configured_camera():
     from cv2_enumerate_cameras import enumerate_cameras
     path = Path(os.environ["LOCALAPPDATA"]) / "kvit-dictate/settings.json"
-    selected = json.loads(path.read_text(encoding="utf-8-sig"))["privacy"]["corpus"]["video_device_id"]
+    settings = json.loads(path.read_text(encoding="utf-8-sig"))
+    selected = (settings.get("lips", {}).get("camera_id")
+                or settings.get("privacy", {}).get("corpus", {}).get("video_device_id"))
     # DirectShow and Media Foundation use different interface GUIDs on the same USB device.
     def physical_id(p):
         return p.casefold().split("#{", 1)[0]

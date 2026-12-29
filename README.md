@@ -58,9 +58,9 @@ The preview appears near the cursor.
   also ends the session and inserts the text.
 - Choose **Hold to talk** to finish when you release the shortcut.
 
-This build always shows an editable preview, even if you previously chose live
-typing, timed batches or a hidden preview. You can choose its position in
-**Advanced settings**. To launch at sign-in, select **Start with Windows**.
+This build always shows the editable preview pill beside the cursor, even if
+you previously chose a different position, live typing, timed batches or a
+hidden preview. To launch at sign-in, select **Start with Windows**.
 
 ## Dictating by lips
 
@@ -95,7 +95,7 @@ See the [speech service guide](docs/setup.md) for the address, model and key.
 
 With lip reading, the webcam opens when you press its shortcut and closes when you finish, and the
 microphone stays closed. A private copy of Python on this PC reads the pictures. They aren't sent
-anywhere or saved while you dictate, unless you choose **Save lip reading dictations**. A fine-tuning
+anywhere. Dictate saves pictures only if you enable **Lip reading recordings**. A fine-tuning
 session always saves small grey pictures of your face and mouth on this PC, and Settings can delete
 them. The files come from python.org, pypi.org, Google and Hugging Face when you choose
 **Download lip reading**, and the app checks each one against a built-in SHA-256.
@@ -113,16 +113,30 @@ single-line text without tabs. **Copy** deliberately replaces the clipboard.
 
 ### Saved data
 
-The app stores data under `%LOCALAPPDATA%\kvit-dictate`. A fresh installation
-leaves the following options off. Existing settings files may have them on.
+By default, Dictate saves files under `%LOCALAPPDATA%\kvit-dictate`. Under
+**Advanced settings → Folder for logs and recordings**, choose a folder for new
+files. Dictate puts diagnostic logs in `logs` and voice and lip reading sessions
+in `corpus` inside that folder. Choose **Open** beside either path to see it in
+File Explorer. History shows sessions in the selected location.
+Existing files stay where they are. Settings, text recovery and fine-tuning
+files stay in their usual locations.
+
+**Recording limit** sets how much space voice and lip reading recordings share.
+It defaults to 8 GiB. When you start a new recording, Dictate checks the size
+of existing recordings and removes the oldest first if they exceed the limit.
+It keeps the most recent session and skips folders with unrelated files.
+The current session can go over the limit. **No size limit** turns off this
+cleanup without changing any age limit set in the settings file.
+
+On a fresh installation, all the options below are off.
 
 | Advanced settings | Files and removal |
 |---|---|
 | Save pending text | `recover.txt` holds the pending preview in plain text. After an interruption, choose **Copy** on the preview or **Copy unsent text** from the tray menu. The next session can replace the file. |
 | Keep the last dictation | `last-dictation.txt` holds one submission in plain text for copying from the tray. |
-| Save voice dictations | `corpus` contains session folders. The app removes older recognized recordings when starting a session over the default 8 GiB limit. Extra files can prevent cleanup. |
-| Webcam | If selected, the app saves the full camera view alongside audio. Video stays local. See [webcam recordings](docs/webcam-dictation.md). |
-| Save lip reading dictations | Small grey pictures of your face and mouth, and the text, in session folders beside the voice ones and under the same limit. |
+| Voice recordings → Save audio and text | Dictate saves each session in a separate folder under `corpus`. |
+| Also save video from the lip reading camera | Dictate saves the full camera view alongside audio. See [webcam recordings](docs/webcam-dictation.md). |
+| Lip reading recordings | Choose **Lips only** or **Lips and full face** to save small gray pictures and the corrected text. Both count toward the voice recording limit. |
 | Diagnostic log | `logs` can include timings, service addresses and application and window names. Review logs before sharing them. |
 
 Turning off a text recovery option deletes its file. When idle, choose **Clear
@@ -145,7 +159,7 @@ clips. Use **Open the recordings folder** while recording is enabled to find the
 | The app asks where to type | Click a text field and press your shortcut again. While the speech model loads, typing cancels the wait and goes to the active window. A lip reading shortcut keeps waiting for its model while you type. |
 | The microphone level stays flat | Check mute, select a different input and choose **Check microphone** again. The meter detects sound, including background noise. |
 | The microphone won't open | Select a connected microphone. Choose **Windows permissions** and check access for desktop apps. |
-| The preview is missing on a remote desktop | In Advanced settings, clear **Hide the preview from screen sharing and screenshots**. |
+| The preview is missing on a remote desktop | Under **Advanced settings → Preview pill**, clear **Hide from screen sharing and screenshots**. |
 | The text didn't arrive | Check the target before retrying to avoid duplicates. If another window comes to the front, the app waits 5 seconds for yours to return. After that, choose **Copy** or **Insert now** on the preview, or **Copy unsent text** in the tray menu. For a failed insertion the app keeps the latest unsent text in memory until copied, cleared, replaced or closed. |
 | A service doesn't answer | Check the URL and service status. The app retries and stays on the selected service. See [setup](docs/setup.md). |
 

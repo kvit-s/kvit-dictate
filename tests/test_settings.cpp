@@ -110,22 +110,65 @@ kd::Settings round_trip(const kd::Settings& in, bool& ok) {
 }  // namespace
 
 KD_TEST(settings, webcam_is_off_including_for_existing_audio_recordings) {
-    KD_CHECK(kd::Settings{}.corpus.video_device_id.empty());
+    KD_CHECK(!kd::Settings{}.corpus.video);
     auto old = kd::parse_settings(R"({"privacy":{"corpus":{"enabled":true,"max_bytes":0}}})");
     KD_REQUIRE(old.is_ok());
     KD_CHECK(old->corpus.enabled);
-    KD_CHECK(old->corpus.video_device_id.empty());
-    KD_CHECK(!old->corpus.video_1080p);
-    old->corpus.video_1080p = true;
-    old->corpus.video_device_id = R"(\\?\usb#sample-camera#1)";
+    KD_CHECK(!old->corpus.video);
+    old->lips.camera_id = R"(\\?\usb#sample-camera#1)";
+    old->corpus.video = true;
     bool ok = false;
     const auto saved = round_trip(*old, ok);
     KD_REQUIRE(ok);
-    KD_CHECK_EQ(saved.corpus.video_device_id, old->corpus.video_device_id);
-    KD_CHECK(saved.corpus.video_1080p);
+    KD_CHECK_EQ(saved.lips.camera_id, old->lips.camera_id);
+    KD_CHECK(saved.corpus.video);
     KD_CHECK(saved.corpus.dir == old->corpus.dir);
     KD_CHECK_EQ(saved.corpus.max_bytes, uint64_t{0});
     KD_CHECK(!kd::parse_settings(R"({"privacy":{"corpus":{"video_device_id":true}}})").is_ok());
+    KD_CHECK(!kd::parse_settings(R"({"privacy":{"corpus":{"video":"yes"}}})"));
+}
+
+KD_TEST(settings, previous_video_permission_only_applies_to_the_same_camera) {
+    const auto same = kd::parse_settings(R"({"lips":{"camera_id":"one"},
+        "privacy":{"corpus":{"enabled":true,"video_device_id":"one","video_1080p":true}}})");
+    KD_REQUIRE(same);
+    KD_CHECK(same->corpus.video);
+    KD_CHECK(kd::serialize_settings(*same).find("video_1080p") == std::string::npos);
+    KD_CHECK(kd::serialize_settings(*same).find("video_device_id") == std::string::npos);
+    for (const auto* text : {
+        R"({"lips":{"camera_id":"two"},"privacy":{"corpus":{"enabled":true,"video_device_id":"one"}}})",
+        R"({"privacy":{"corpus":{"enabled":true,"video_device_id":"one"}}})",
+        R"({"privacy":{"corpus":{"enabled":true,"video":true}}})",
+        R"({"lips":{"camera_id":"one"},"privacy":{"corpus":{"enabled":false,"video":true}}})"}) {
+        const auto s = kd::parse_settings(text);
+        KD_REQUIRE(s);
+        KD_CHECK(!s->corpus.video);
+    }
+}
+
+KD_TEST(settings, the_folder_for_logs_and_recordings_keeps_the_two_separate) {
+    const auto old = kd::parse_settings(R"({"privacy":{"corpus":{"dir":"D:\\Audio"}}})");
+    KD_REQUIRE(old);
+    auto s = *old;
+    const auto base = kd::default_settings_path().parent_path();
+    KD_CHECK(s.recordings_directory() == LR"(D:\Audio)");
+    KD_CHECK(s.log_directory() == base / "logs");
+    const std::filesystem::path folder = LR"(D:\Notes\音声)";
+    s.set_storage_folder(folder);
+    s.normalise();
+    KD_CHECK(s.diagnostic_log().file.empty());
+    KD_CHECK(!s.corpus.enabled && !s.corpus.video && !s.corpus.saves_lips());
+    kd::set_diagnostic_log(s, true);
+    s.corpus.enabled = true;
+    bool ok = false;
+    auto saved = round_trip(s, ok);
+    KD_REQUIRE(ok);
+    KD_CHECK(saved.corpus.dir == folder / "corpus");
+    KD_CHECK(saved.diagnostic_log().file == folder / "logs" / "kvit-dictate.log");
+    saved.set_storage_folder({});
+    saved.normalise();
+    KD_CHECK(saved.corpus.dir == base / "corpus");
+    KD_CHECK(saved.diagnostic_log().file == base / "logs" / "kvit-dictate.log");
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════════════════
@@ -281,7 +324,7 @@ KD_TEST(settings, a_hand_set_duration_is_offered_in_its_place_among_the_presets)
     KD_CHECK(has(kd::kStopListeningPresetsMs, fallback.session_silence_ms));
 }
 
-KD_TEST(settings, old_live_typing_settings_keep_the_insertion_method_and_preview_position) {
+KD_TEST(settings, old_live_typing_settings_keep_the_insertion_method_and_use_the_pill) {
     kd::Result<kd::Settings> parsed = kd::parse_settings(R"({
         "cadence": { "mode": "immediate", "ms": 0 },
         "inject":  { "method": "sendinput" },
@@ -292,7 +335,7 @@ KD_TEST(settings, old_live_typing_settings_keep_the_insertion_method_and_preview
     KD_CHECK(s.stability.cadence == kd::Cadence::EndOfSession);
     KD_CHECK(s.editing.enabled);
     KD_CHECK_EQ(static_cast<int>(s.inject.method), static_cast<int>(kd::InjectMethod::SendInput));
-    KD_CHECK_EQ(static_cast<int>(s.overlay_mode), static_cast<int>(kd::OverlayMode::Inline));
+    KD_CHECK(s.overlay_mode == kd::OverlayMode::FloatingPill);
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════════════════
@@ -1038,16 +1081,22 @@ KD_TEST(settings, recording_voice_does_not_turn_on_recording_lip_reading) {
         R"({"schema":1,"privacy":{"corpus":{"enabled":true,"dir":"C:\\recordings"}}})");
     KD_REQUIRE(static_cast<bool>(older));
     KD_CHECK(older->corpus.enabled);
-    KD_CHECK(!older->corpus.lips);
+    KD_CHECK(!older->corpus.saves_lips());
 
     kd::Settings s;
-    s.corpus.lips = true;
-    s.normalise();
-    KD_CHECK(!s.corpus.dir.empty());
-    const kd::Result<kd::Settings> back = kd::parse_settings(kd::serialize_settings(s));
-    KD_REQUIRE(static_cast<bool>(back));
-    KD_CHECK(back->corpus.lips);
-    KD_CHECK(!back->corpus.enabled);
+    for (const auto mode : {kd::LipRecording::Lips, kd::LipRecording::LipsAndFace, kd::LipRecording::Off}) {
+        s.corpus.lips = mode;
+        s.normalise();
+        KD_CHECK(!s.corpus.dir.empty());
+        const auto back = kd::parse_settings(kd::serialize_settings(s));
+        KD_REQUIRE(back);
+        KD_CHECK(back->corpus.lips == mode);
+        KD_CHECK(!back->corpus.enabled);
+    }
+    const auto both = kd::parse_settings(R"({"privacy":{"corpus":{"lips":true}}})");
+    KD_REQUIRE(both);
+    KD_CHECK(both->corpus.lips == kd::LipRecording::LipsAndFace);
+    KD_CHECK(!kd::parse_settings(R"({"privacy":{"corpus":{"lip_recording":"unknown"}}})"));
 }
 
 KD_TEST(settings, lip_and_voice_sentence_pauses_are_independent) {

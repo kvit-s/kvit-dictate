@@ -115,9 +115,8 @@ struct TranscriptPolicy {
     uint32_t max_age_days = 7;
 };
 
-// Process-wide initialisation. Safe to call once, early, from the UI thread before any other
-// thread is started. Calling it again reconfigures; records already queued are still written
-// under the old sinks, which is a deliberate simplification and is noted so nobody debugs it.
+// Call from the UI thread on startup and when applying settings. Records already
+// queued go to the previous destinations. The next record uses the new ones.
 void init(const Config& cfg);
 
 // Reconfigure the level at run time (settings dialog). Thread-safe.
