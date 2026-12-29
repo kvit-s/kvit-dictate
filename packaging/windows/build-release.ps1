@@ -271,7 +271,7 @@ foreach ($guide in @('README.md', 'docs\webcam-dictation.md')) {
     $content = [IO.File]::ReadAllText($path)
     $online = "https://github.com/kvit-s/kvit-dictate/blob/v$fullVersion/"
     $content = $content -replace '\]\(\.\./(tools|src|bench)/', ("](" + $online + '$1/')
-    $content = $content -replace '\]\((CONTRIBUTING\.md|docs/cla\.md)\)', ("](" + $online + '$1)')
+    $content = $content -replace '\]\((CONTRIBUTING\.md|docs/(?:cla|features)\.md)\)', ("](" + $online + '$1)')
     [IO.File]::WriteAllText($path, $content, [Text.UTF8Encoding]::new($false))
 }
 Copy-Item (Join-Path $PSScriptRoot 'disclosure.txt') (Join-Path $stageDir 'docs\what-this-does.txt')

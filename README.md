@@ -7,6 +7,9 @@ GPU, Python, an account or an API key.
 
 If you would rather not be heard, it can also [read your lips from a webcam](#dictating-by-lips).
 
+The [feature list](docs/features.md) shows what’s in the GitHub preview and
+which features require a newer build from source.
+
 ## Windows installation
 
 Use **x64 Windows 10 version 1809 or later, or Windows 11** and a microphone.
