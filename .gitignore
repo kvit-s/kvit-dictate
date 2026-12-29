@@ -86,7 +86,7 @@ desktop.ini
 *.swp
 
 # ── Local agent state ───────────────────────────────────────────────────────────────────────
-# Per-machine tool state, including .claude/settings.local.json. Each directory ignores itself
-# here, but a fresh clone would not have those inner rules, so the root says it too.
+# Only the shared project commands belong in version control.
 .claude/
-.kvit/
+/.kvit/*
+!/.kvit/runners.json

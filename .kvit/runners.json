@@ -1,0 +1,22 @@
+{
+  "runners": [
+    {
+      "id": "release-preview",
+      "label": "Preview release",
+      "command": "pwsh -NoProfile -File tools/release.ps1 preview",
+      "description": "Show both next versions and changes on main since the last release."
+    },
+    {
+      "id": "release-patch",
+      "label": "Release patch",
+      "command": "pwsh -NoProfile -File tools/release.ps1 patch",
+      "description": "Publish the next patch from Home. GitHub builds and tests it."
+    },
+    {
+      "id": "release-minor",
+      "label": "Release minor",
+      "command": "pwsh -NoProfile -File tools/release.ps1 minor",
+      "description": "Publish the next minor version from Home. GitHub builds and tests it."
+    }
+  ]
+}

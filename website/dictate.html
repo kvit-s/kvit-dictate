@@ -98,7 +98,7 @@
       white-space: nowrap;
       color: var(--text);
     }
-    .actions { flex-wrap: wrap; gap: 1rem 1.5rem; margin: 2rem 0 1rem; }
+    .actions { margin: 2rem 0 1rem; }
     .button {
       display: inline-flex;
       align-items: center;
@@ -110,7 +110,6 @@
       border-radius: .7rem;
     }
     .button:hover { background: #a1ffca; color: #06170f; }
-    .actions .link { font-weight: 550; padding-block: .65rem; }
     .fine { font-size: .875rem; color: var(--muted); }
 
     /* The example uses only sample text. The browser never opens a microphone. */
@@ -216,7 +215,7 @@
       .brand svg { width: 1.8rem; }
       nav { gap: 1rem; font-size: .875rem; }
       .hero { padding-block: 2.5rem; gap: 1.25rem; }
-      .actions { margin-block: 1.6rem .5rem; gap: .3rem 1.2rem; }
+      .actions { margin-block: 1.6rem .5rem; }
       .button { padding: .9rem 1.1rem; }
       .steps { margin-top: 1rem; gap: .15rem; }
       .steps label { padding-inline: .45rem; }
@@ -266,15 +265,13 @@
         <p class="intro">Press <kbd>Win + Y</kbd> and speak. Your words appear in your document, email or chat.
           English dictation works offline after setup.</p>
         <div class="actions">
-          <a class="button" href="https://github.com/kvit-s/kvit-dictate/releases/download/v1.0.0-rc5/kvit-dictate-1.0.0-setup.exe">
-            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
-            Download for Windows
-          </a>
-          <a class="link" href="https://github.com/kvit-s/kvit-dictate/releases/download/v1.0.0-rc5/kvit-dictate-1.0.0-win-x64.zip">Portable ZIP
-            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v17m-7-7 7 7 7-7"/></svg>
+          <a class="button" href="https://github.com/kvit-s/kvit-dictate/releases">
+            Windows downloads
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg>
           </a>
         </div>
-        <p class="fine"><a href="https://github.com/kvit-s/kvit-dictate/releases/tag/v1.0.0-rc5">Preview v1.0.0-rc5 on GitHub</a> · Windows 10 or 11 · x64</p>
+        <p class="fine">Get the installer or portable ZIP under <strong>Assets</strong> on GitHub.<br>
+          Windows 10 or 11 · x64</p>
       </div>
 
       <figure class="example">
@@ -375,7 +372,7 @@
       <div>
         <h2 id="setup-heading">Windows setup</h2>
         <p>You’ll need a microphone and an x64 PC running Windows&nbsp;11 or Windows&nbsp;10 version 1809 or later.</p>
-        <p class="fine">The preview is unsigned. Windows may warn you or block installation.</p>
+        <p class="fine">The app is unsigned. Windows may warn you or block installation.</p>
       </div>
       <div>
         <ol>

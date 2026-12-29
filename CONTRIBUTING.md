@@ -75,6 +75,34 @@ Both suites are merge gates. The conformance fixtures under `tests/fixtures/` ar
 two sides on purpose: a framing change that only satisfies one of them is not a framing change,
 it is a fork.
 
+## Windows releases
+
+Use PowerShell 7, Git and the GitHub CLI with write access to the repository.
+Run `pwsh -NoProfile -File tools/release.ps1 preview` from the project folder
+to see the next patch and minor versions without publishing. The preview lists
+commits on GitHub's `main` since the latest published release and links to the
+full comparison. It lists local commits awaiting a push separately.
+
+To publish, start on a clean `main` after pushing the changes you want to release
+to GitHub. Either command below starts the release immediately.
+
+| Command | Example starting at 1.0.1 |
+|---|---|
+| `pwsh -NoProfile -File tools/release.ps1 patch` | 1.0.2 |
+| `pwsh -NoProfile -File tools/release.ps1 minor` | 1.1.0 |
+
+Add `-DryRun` to preview the version without changing anything. The script reads
+the highest stable tag on GitHub, updates only the version in `CMakeLists.txt`
+and pushes that commit and its tag together. GitHub Actions builds the app, runs
+the tests and publishes the installer, portable ZIP and checksums. The command
+follows the run and checks that all three files appeared on the release.
+
+If the push or the connection to GitHub is interrupted, run the same command
+again. It resumes the pending push or checks the existing tag. If the build
+fails, open the run link to inspect the error and retry the job on GitHub.
+Run `pwsh -NoProfile -File tests/release.ps1` to test the script with simulated
+Git and GitHub responses.
+
 ## What gets merged
 
 * A change that makes a failure louder rather than rarer.
