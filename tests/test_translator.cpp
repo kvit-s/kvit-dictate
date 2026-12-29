@@ -167,6 +167,11 @@ KD_TEST(translator, finalize_only_is_explicit_in_both_directions) {
                       L"--finalize-only off"));
 }
 
+KD_TEST(translator, speech_service_uses_the_models_default_language) {
+    KD_CHECK(contains(command_line_for("http://h:1"), L"--language \"\""));
+    KD_CHECK(contains(command_line_for("http://h:1", "example-model"), L"--language \"\""));
+}
+
 KD_TEST(translator, an_empty_model_is_omitted_rather_than_passed_empty) {
     // Absent `--model` and `--model ""` mean different things: the first takes the translator's
     // default, the second would ask for a model called "". Same rule `hello.model` follows.
@@ -179,7 +184,8 @@ KD_TEST(translator, nothing_the_user_types_becomes_an_argument) {
     // Claim 2. The whole argument vector is enumerated here, so that a future flag added from a
     // settings field has to change this test — which is the point of writing it out.
     const std::wstring cmd = command_line_for("http://h:1", "some-model");
-    for (const wchar_t* flag : {L"--listen", L"--service", L"--model", L"--finalize-only",
+    for (const wchar_t* flag : {L"--listen", L"--service", L"--model", L"--language",
+                                L"--finalize-only",
                                 L"--endpoint-silence-ms", L"--parent-pid"}) {
         KD_CHECK(contains(cmd, flag));
     }
@@ -530,6 +536,7 @@ KD_TEST(translator, on_this_pc_the_command_line_names_the_backend_and_nothing_ty
     KD_CHECK(contains(cmd, L"--listen 127.0.0.1:10500"));
     KD_CHECK(contains(cmd, L"--parent-pid 4242"));
     KD_CHECK(!contains(cmd, L"--service"));
+    KD_CHECK(!contains(cmd, L"--language"));
     KD_CHECK(!contains(cmd, L"--model"));
     KD_CHECK(!contains(cmd, L"--api-key"));
     KD_CHECK(!contains(cmd, L"stale.lan"));

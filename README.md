@@ -1,7 +1,7 @@
 # Kvit Dictate
 
-Dictate English text into a Windows application. With the default settings, you can
-edit the words in a small preview near the cursor before inserting them. Local
+Dictate into a Windows application. You can edit the words in a small preview
+near the cursor before inserting them. Local English speech
 recognition runs on the CPU. It works offline after the model download, without a
 GPU, Python, an account or an API key.
 
@@ -56,13 +56,11 @@ The preview appears near the cursor.
   the editable preview.
 - Press **Esc** to discard the pending text. By default, two minutes of silence
   also ends the session and inserts the text.
-- Choose **Hold to talk** to finish when you release the shortcut. If you choose
-  **type it as I speak**, Win+Y toggles listening unless you hold to talk.
-  Esc cannot undo text already inserted.
+- Choose **Hold to talk** to finish when you release the shortcut.
 
-Upgrades preserve settings. Check **Hotkey**, **When I speak** and **Advanced settings**
-before the first dictation after upgrading. To launch at sign-in, select
-**Start kvit-dictate with Windows** in Settings.
+This build always shows an editable preview, even if you previously chose live
+typing, timed batches or a hidden preview. You can choose its position in
+**Advanced settings**. To launch at sign-in, select **Start with Windows**.
 
 ## Dictating by lips
 
@@ -91,7 +89,8 @@ about the model's licence.
 The desktop app starts `kvit-asrd.exe` for both speech options. With **On this PC**,
 the helper uses the local model and the app disables remote text cleanup.
 With **A speech service**, the app sends your audio and vocabulary to the service
-you choose. Live preview can send audio repeatedly and increase charges.
+you choose. Under **Update preview**, choose **after each pause** to avoid
+resending audio for intermediate results. This can reduce service charges.
 See the [speech service guide](docs/setup.md) for the address, model and key.
 
 With lip reading, the webcam opens when you press its shortcut and closes when you finish, and the

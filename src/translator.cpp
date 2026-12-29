@@ -183,6 +183,11 @@ std::wstring build_translator_command_line(const std::filesystem::path& image,
         append_quoted_arg(cmd, L"--service");
         append_quoted_arg(cmd, utf8::to_utf16_or_empty(spec.service_url));
 
+        // The standalone helper defaults to English. An empty value tells it to
+        // omit the language field so the selected service model decides.
+        append_quoted_arg(cmd, L"--language");
+        append_quoted_arg(cmd, L"");
+
         if (!spec.model.empty()) {
             append_quoted_arg(cmd, L"--model");
             append_quoted_arg(cmd, utf8::to_utf16_or_empty(spec.model));

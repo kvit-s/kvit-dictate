@@ -32,6 +32,7 @@
 #include "asrd/ws_server.h"
 #include "ipc_client.h"
 #include "protocol.h"
+#include "translator.h"
 #include "util/utf8.h"
 
 #include <atomic>
@@ -414,6 +415,8 @@ bool attach(kd::IpcClient& client, Observed& seen, const std::string& url,
 
     kd::ServerEndpoint endpoint;
     endpoint.url = kd::utf8::to_utf16_or_empty(url);
+    // A helper started by the desktop launcher may still be opening its socket.
+    endpoint.refused_retry_ms = kd::kTranslatorListenWaitMs;
     if (!client.connect(endpoint, cb).ok()) return false;
 
     kd::proto::HelloMsg hello;
@@ -432,7 +435,7 @@ bool attach(kd::IpcClient& client, Observed& seen, const std::string& url,
 // which is fine for a case that only needs *a* partial, and fatal for one that needs to watch the
 // tracker's behaviour across several. Pacing costs wall-clock time, so it is opt-in per case
 // rather than the default.
-bool run_session(TranslatorHarness& harness, Observed& seen, const std::vector<int16_t>& pcm,
+bool run_session(const auto& harness, Observed& seen, const std::vector<int16_t>& pcm,
                  bool cancel_instead_of_stop = false, int settle_ms = 6000, int pace_ms = 0,
                  const std::vector<std::string>& context = {}, bool ask_for_speech = false) {
     kd::IpcClient client;
@@ -543,6 +546,29 @@ KD_TEST(asrd_session, a_whole_dictation_through_the_real_client) {
     // And the audio really did arrive as a WAV of about the right length.
     KD_CHECK_GT(stub.last_body_bytes(), size_t{700 * 32});
     KD_CHECK(stub.last_content_type().find("multipart/form-data") != std::string::npos);
+}
+
+KD_TEST(asrd_session, desktop_sends_the_service_model_without_forcing_a_language) {
+    if (!kd::Translator::image_path()) {
+        KD_INFO("skipped: kvit-asrd.exe is not beside kd_tests.exe");
+        return;
+    }
+    StubSpeechService stub;
+    KD_REQUIRE(stub.start());
+    kd::TranslatorSpec spec;
+    spec.service_url = stub.base_url();
+    spec.model = "example-model";
+    spec.live_preview = false;
+    kd::Translator translator;
+    KD_REQUIRE(translator.start(spec).is_ok());
+
+    Observed seen;
+    KD_REQUIRE(run_session(translator, seen, one_utterance()));
+    KD_REQUIRE_EQ(seen.of<kd::proto::FinalMsg>().size(), size_t{1});
+    KD_CHECK_EQ(stub.transcribe_requests(), 1);
+    const auto request = stub.last_transcribe_request();
+    KD_CHECK(request.find("example-model") != std::string::npos);
+    KD_CHECK(request.find("name=\"language\"") == std::string::npos);
 }
 
 KD_TEST(asrd_session, two_utterances_get_two_finals_and_consecutive_ids) {

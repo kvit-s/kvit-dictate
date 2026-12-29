@@ -1,16 +1,15 @@
 # Kvit Dictate features
 
-Kvit Dictate is a free, open-source Windows app for writing in English by voice.
-Click where you would normally type, start dictation and speak. You can review a
-whole message before inserting it, or watch the words appear in the other app
-while you speak.
+Kvit Dictate is a free, open-source Windows app for writing by voice.
+Click where you would normally type, start dictation and speak. In the current
+source build, you can edit the message in a preview before inserting it.
 
 This list covers the Windows app, including options in the settings file and
 features that appear only after something goes wrong. The numbers identify
 features for discussion. They don't indicate priority.
 
 - **Both** means the feature is in the [GitHub preview, v1.0.0-rc5](https://github.com/kvit-s/kvit-dictate/releases/tag/v1.0.0-rc5)
-  and the newer Windows source at revision `60221b7`.
+  and the current Windows source.
 - **Source** means the feature requires a newer build than rc5.
 - **rc5** marks a choice specific to that download. Upgrades can keep older settings.
 
@@ -34,31 +33,24 @@ To find the settings file, right-click the icon by the clock and choose
 | Task | How to use Dictate | Items |
 |---|---|---|
 | Write into a remote desktop | If the remote app accepts keyboard input but has no shared clipboard, use simulated keys for the desktop viewer. Keep paste for local apps. If the preview is missing from a shared screen, check its capture setting. | 1, 4, 12, 52, 54 |
-| Dictate a prompt into a terminal | Pick the editable preview. Paste a filename into the draft, resume speaking and check the result. With paste selected, Dictate can use the terminal's Ctrl+Shift+V shortcut. Check the prompt before running it. | 3, 26, 37, 41, 45 |
+| Dictate a prompt into a terminal | Paste a filename into the draft, resume speaking and check the result. With paste selected, Dictate can use the terminal's Ctrl+Shift+V shortcut. Check the prompt before running it. | 3, 26, 37, 41, 45 |
 | Correct a name in a message | Click the name to pause the microphone, select it and type the correction. Press Enter to insert the draft. If you often dictate that name, a speech service may accept it as a vocabulary hint. | 26, 36–39, 63 |
 | Keep a screenshot on the clipboard | Choose keystrokes if you want to leave the clipboard untouched. In the newer build, even in paste mode, Dictate can switch to typing when it can't back up an image. | 1, 8–10 |
 | Recover a missing paragraph | Check the field first. If the app ignored the paste, try **Send another way**. If the window disappeared, look for **Copy unsent text** in the newer build. If you need a second copy later, use **Copy the last dictation** when enabled. | 11–22 |
-| Take notes without a network connection | Download the English model first. Choose a microphone, use a short pause between phrases and let Dictate keep listening while you think. | 27, 30–31, 55–59 |
+| Take notes without a network connection | Download the English model first. Choose a microphone, use a short pause between phrases and let Dictate keep listening while you think. | 26, 30–31, 55–59 |
 | Review speaking habits | In the newer build, opt in to voice recordings. Compare weekly counts and listen to the passage around a repeated phrase to see whether the transcript matches what you said. | 70–73, 78–80 |
 | Dictate without opening the microphone | In the newer build, set up lip reading, use the camera shortcut, mouth a sentence and pause. Correct the preview before you insert the result. | 81–92 |
 
 ## Text delivery
 
-**When the text goes in** and **how it goes in** are separate choices.
-For example, you can review a paragraph, correct a name, then have Dictate type
-the entire paragraph as keystrokes into a remote desktop. You can keep paste
-as the default for apps on your own PC.
+The current build keeps the text in an editable preview until you finish.
+Under **Advanced settings → Typing → How text goes in**, choose clipboard
+paste or simulated keystrokes. For example, you can use keystrokes to send a
+corrected paragraph to a remote desktop and keep paste for local apps.
 
-| Timing | Simulated keystrokes | Clipboard paste |
-|---|---|---|
-| After review | Press Enter and Dictate types the corrected draft without using the clipboard. | Press Enter and Dictate pastes the corrected draft in one operation. |
-| During speech | Dictate types groups of words as the recognizer settles on them. | Dictate pastes successive groups of words. The app may see several paste commands. |
-
-On a fresh installation, rc5 starts with **live typing and keystrokes**.
-The newer source starts with **an editable preview and paste**. In rc5, see
-**Settings → Injection** for the method and **Dictation** and **Compose buffer**
-for timing. In the newer build, see **Advanced settings → Typing → How text
-goes in** and **Settings → When I speak**.
+On a fresh installation, rc5 starts with live typing and keystrokes. In rc5,
+see **Settings → Injection** for the method and **Dictation** and
+**Compose buffer** for timing.
 
 | No. | Feature | Use and limits | Version |
 |---|---|---|---|
@@ -87,7 +79,7 @@ Check the destination before retrying, especially if only part of a draft appear
 | 15 | Original window and field | Dictate remembers the window, process, thread and focused control where Windows provides one. It checks again before sending text and between batches of keys. It can't always tell two fields apart inside the same browser window. | Both |
 | 16 | Brief interruptions | During a whole draft, Dictate tolerates a brief change of window. At insertion time it can wait up to five seconds for the original destination to return. If another window is in front, Dictate doesn't paste the draft there. | Source |
 | 17 | Insert now | If the original window still exists, **Insert now** tries to bring it back and insert the unsent text. You can also choose **Copy** or close the notice. | Source |
-| 18 | Copy unsent text | If insertion fails, the menu by the Windows clock can copy the latest unsent text. A failed live insertion can leave only the missing portion here. Closing the notice leaves this option available until the text is copied, cleared, replaced or the app closes. | Source |
+| 18 | Copy unsent text | If insertion fails, the menu by the Windows clock can copy the latest unsent text. Closing the notice leaves this option available until the text is copied, cleared, replaced or the app closes. | Source |
 | 19 | Earlier recovery behavior | If a whole draft can't be inserted or the app finds an interrupted draft on startup, rc5 can put it directly on the clipboard. The newer build offers a choice first. | rc5 |
 | 20 | Copy the last dictation | Keep the last submitted text on disk and copy it again from the menu by the clock, even after restarting. The next submission replaces it. This is separate from unsent text. | Both |
 | 21 | Interrupted draft | Save pending preview text periodically so it can be recovered after the app closes unexpectedly. The most recent words may be missing. This and the last dictation are plain-text files, on by default in rc5 and off on a fresh newer build. | Both |
@@ -99,14 +91,14 @@ Check the destination before retrying, especially if only part of a draft appear
 |---|---|---|---|
 | 23 | System-wide shortcut | Press **Win+Y** while the destination app has focus. Dictate runs by the clock, so you can start writing without opening a separate editor. | Both |
 | 24 | Shortcut choices | Choose Win+Y, Win+J, Win+O, Ctrl+Win+Space, F13 through F24, right Ctrl, right Alt or Caps Lock. You can use one finger or a programmable button. Assigning a single key can take over its usual function. | Both |
-| 25 | Push to talk | Hold the shortcut to speak. Releasing any key in the combination finishes the dictation. Recognition runs while you hold it. Live typing can insert words before you let go. | Both |
+| 25 | Push to talk | Hold the shortcut to speak. Releasing any key in the combination finishes the dictation. Recognition runs while you hold it. In rc5, live typing can insert words before you let go. | Both |
 | 26 | Editable draft | Press once to start. The words wait in a preview near the cursor. Press **Enter** to insert the draft. That Enter is consumed by Dictate. In chat, pressing Enter again may send the message. | Both |
-| 27 | Live typing | Press once to start and again to finish. Dictate inserts words as they settle and doesn't rewrite them if the recognizer revises the text later. You can set how many partial results must agree, how many characters to hold back and how long to wait. In the newer build, edit `stability` in `settings.json` to adjust these values. | Both |
-| 28 | Timed batches | You can also insert text at intervals or wait until the end without editing. In rc5 choose the timing under **Cadence**. The newer build preserves these choices in the settings file. | Both |
+| 27 | Live typing | Press once to start and again to finish. Dictate inserts words as they settle and leaves them in the document if the recognizer revises the text. | rc5 |
+| 28 | Timed batches | Under **Cadence**, choose to insert text at intervals or wait until the end without editing. | rc5 |
 | 29 | Cancel | Press **Esc** to discard pending words and stop. Text already inserted stays in the destination. Cancellation can't recall audio or text already sent to a service. | Both |
 | 30 | Sentence pause | Set the silence that ends one spoken phrase while listening continues. The default is 0.8 seconds. The newer Settings window offers 0.5, 0.8, 1, 1.5, 2 and 3 seconds. | Both |
 | 31 | End after silence | Independently choose when Dictate stops listening and finishes the draft. The default is two minutes. The newer presets range from 30 seconds to 30 minutes. Choose **Never** for long pauses. | Both |
-| 32 | Ordinary keyboard and mouse use | When Dictate types live, typing yourself can end dictation. Clicking outside the preview can finish either mode. Moving the pointer or scrolling alone doesn't end dictation. | Both |
+| 32 | Ordinary keyboard and mouse use | Clicking outside the preview can finish dictation. In rc5, typing while using live typing can also end dictation. Moving the pointer or scrolling alone doesn't end dictation. | Both |
 | 33 | Menu controls | Right-click the icon by the clock to start or stop. Double-click it to open Settings. Starting the app again also opens Settings. The newer menu lists voice and lip reading separately. | Both |
 | 34 | Long dictations | While a session is active, Dictate asks Windows to keep the display and PC awake. When dictation finishes it releases that request. | Both |
 | 35 | Waiting for the model | If the model is loading, Dictate can remember the shortcut until it is ready. In the newer build, a second press or Esc cancels the wait. Typing during a voice startup cancels the wait and goes to the active app. | Both |
@@ -130,7 +122,7 @@ Check the destination before retrying, especially if only part of a draft appear
 
 | No. | Feature | Use and limits | Version |
 |---|---|---|---|
-| 46 | Preview placement | Show words beside the cursor, at its estimated position in the text, as a small listening sign, or hide the preview. Windows doesn't always report the cursor position. Choose a visible text preview if you want to review edits. | Both |
+| 46 | Preview placement | Show words beside the cursor or at its estimated position in the text. In rc5 you can also hide the preview or show just a listening sign. | Both |
 | 47 | Provisional words | The editable preview dims words the recognizer may still change. You can scroll back through several sentences while your document stays in focus. | Both |
 | 48 | Shortcut reminders | The preview shows how to finish, cancel, edit or resume for the current mode. With mouse editing on, you can also click the microphone control to resume. | Both |
 | 49 | Input level | Watch the microphone level in the preview while dictating. The tray icon changes shape when the microphone opens. Its tooltip gives more detail about the app's state. | Both |
@@ -149,8 +141,8 @@ Check the destination before retrying, especially if only part of a draft appear
 | 57 | Cancel and retry | Click the progress bar to cancel. On retry, Dictate reuses complete files and restarts an interrupted speech file. | Source |
 | 58 | Input device | Follow the Windows default microphone or pick a particular headset, microphone or audio input. If the input disconnects, Dictate stops the session. | Both |
 | 59 | Microphone check | See a local level meter for up to 15 seconds, including before downloading a model. The check doesn't save or upload audio. You can stop early or open Windows microphone permissions. | Source |
-| 60 | First-use guidance | The newer Settings window starts with **On this PC** selected. Instructions reflect your shortcut, hold setting and choice of live typing or editing. If setup is incomplete the shortcut takes you to Settings. | Source |
-| 61 | Your own speech service | Connect to an OpenAI-compatible transcription service on your own computer, on another machine or with a provider. Specify an address and optionally a model and API key. The service receives your audio and may charge for use. | Both |
+| 60 | First-use guidance | The newer Settings window starts with **On this PC** selected. Instructions reflect your shortcut, hold setting and mouse editing preference. If setup is incomplete the shortcut takes you to Settings. | Source |
+| 61 | Your own speech service | Connect to an OpenAI-compatible transcription service on your own computer, on another machine or with a provider. Specify an address and optionally a model and API key. In the current build the service and its model determine the language. The service receives your audio and may charge for use. | Both |
 | 62 | Live service preview | See intermediate results or wait for the end of a phrase. Live preview can resend audio and increase service costs. This setting controls when results arrive, independently of when you insert them. | Both |
 | 63 | Vocabulary hints | Supply names, acronyms and technical terms, one per line, up to 256 terms. The service can use them as a prompt or ignore them. The offline English model doesn't use a custom vocabulary. | Both |
 | 64 | Test setup | **Test** loads the local model or checks the service connection without recording from the microphone. The newer check contacts the transcription address without audio and distinguishes address, authorization and connection errors. A response doesn't prove a complete dictation will work. | Both |
@@ -195,7 +187,7 @@ The notes also describe an unresolved question about the model licence.
 | 84 | Startup and memory | Keep the model ready in about 2.2 GB of memory or load it when you start. With loading on demand, Dictate releases it after ten idle minutes. | Source |
 | 85 | Sentence detection | Rest your lips to see each sentence. Under **Lip reading**, choose a pause from 0.5 to 3 seconds. The default is one second. The voice pause is separate. | Source |
 | 86 | Camera feedback | The preview can flag poor lighting, too much distance, a slow camera or a missing face. If too much of a sentence was out of view, Dictate can drop it and tell you. | Source |
-| 87 | Review before insertion | Lip reading uses an editable draft even if voice uses live typing. Editing closes the camera. Resume with the lip reading shortcut. If the last sentence is still being read, the first Enter closes the camera for review and the next inserts the text. | Source |
+| 87 | Review before insertion | Both lip reading and voice use an editable draft. Editing closes the camera. Resume with the lip reading shortcut. If the last sentence is still being read, the first Enter closes the camera for review and the next inserts the text. | Source |
 | 88 | Personal model | Record 80 guided sentences aloud, whispered or mouthed silently. Pause and continue another day. Dictate trains locally on 60 sentences and measures errors on the other 20 before and after training. | Source |
 | 89 | Model selection | Use the original model, choose a finished session by date or always use the newest one. Compare error rates and training counts. If the selected model is missing, the app warns you and uses the original. | Source |
 | 90 | Model backups | Export a chosen session with its model, sentences and results. Including the face and mouth pictures is optional. Import a backup from this PC or another one. | Source |

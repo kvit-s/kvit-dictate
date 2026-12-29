@@ -333,14 +333,8 @@ inline constexpr size_t kMaxAffixBytes = 512;
 
 // ─── What a fresh install gets (docs/settings-review.md §2) ─────────────────────────────────
 //
-// The modules' own defaults (commit_engine.h, injector.h) are the ones the bench and the unit
-// tests were written against, and they stay. A new user gets the combination the author
-// dictates with every day instead: what you say waits in the pill, where it can be edited, and
-// is pasted in once when you finish. The old first-run combination — typed as you speak, by
-// simulated keystrokes — was one nobody used daily, and simulated keystrokes garble Windows 11
-// Notepad (a policy note from 2026-08-17), which is the first place a new user tries.
-//
-// These are defaults only: a settings file that names a cadence or a method keeps it.
+// The app keeps both voice and lip reading text editable until the session ends.
+// The commit engine and the benchmarks have their own defaults.
 inline StabilityParams first_run_stability() {
     StabilityParams p;
     p.cadence = Cadence::EndOfSession;
@@ -412,18 +406,10 @@ struct Settings {
     // at all for as long as it existed — a checkbox that changed no behaviour.
     bool paste_ctrl_shift_v_default = false;
 
-    // docs/editing.md §12 — the pill as a compose buffer. `editing.enabled` is forced off by
-    // normalise() unless the cadence is `end-of-session`, because under Cadence::Immediate the
-    // text is already in the document as it is spoken and there is nothing in the pill to edit
-    // (docs/editing.md §6.1). Settings defaults to end-of-session (first_run_stability), so a
-    // fresh install has it on; a file that chose `immediate` gets it forced off.
+    // Both inputs use the editable preview, including when loading older settings.
     EditingConfig editing;
 
-    // The remote text rewriter (normalizer.h). Forced off by normalise() under any cadence but
-    // `end-of-session`, for the same reason `editing.enabled` is and with more at stake: a
-    // rewrite is not prefix-stable, so under Cadence::Immediate it would revise text that is
-    // already in the user's document. Seeded from `context_terms` there too, so the vocabulary
-    // the user maintains for the recogniser also protects them from the rewriter.
+    // Disabled for local recognition and for old files where cleanup was inactive.
     NormalizerConfig normalizer;
 
     // plan.md §1.5 / §1.3.
@@ -488,10 +474,6 @@ struct Settings {
         return kind == InputKind::Lips ? lips.hotkey : hotkey;
     }
 
-    // Lip reading makes more mistakes than speech recognition, so its text always waits in the
-    // pill for Enter, whichever way of typing is set for voice.
-    [[nodiscard]] StabilityParams stability_in_effect(InputKind kind) const;
-    [[nodiscard]] EditingConfig editing_in_effect(InputKind kind) const;
     [[nodiscard]] SessionConfig session_in_effect(InputKind kind) const;
 
     // Apply the derived fields (context into SessionConfig, etc.) after loading or editing.
@@ -559,37 +541,12 @@ std::vector<uint32_t> duration_choices(const uint32_t* presets, size_t count, ui
 
 // ─── What the one-page Settings window folds together (docs/settings-review.md §3–§5) ──────
 //
-// The window offers fewer controls than the file has keys. Each function below is one place
-// where a single control stands for several keys, written here rather than in the dialog so the
-// mapping is tested and the file format does not move: every key still loads, and a file holding
-// a combination the window has no words for is left exactly as it was.
-
-// "When I speak". Two answers on the page, and the cadence, its interval and the pill-editing
-// switch behind them.
-enum class SpeakChoice : uint8_t {
-    // `end-of-session` with editing on: what you say waits in the pill, where it can be edited,
-    // and is typed in when you finish.
-    InPillThenType,
-    // `immediate`: each word is typed into the document once it is final. There is nothing left
-    // in the pill to edit, so editing is off (normalise() forces that anyway).
-    TypeAsISpeak,
-    // Anything else the file holds: `periodic`, which the window no longer offers, or
-    // `end-of-session` with editing turned off. Shown as its own entry, so that opening Settings
-    // and pressing OK does not change it.
-    AsInFile,
-};
-
-SpeakChoice speak_choice_of(const Settings& s);
-
-// Set the keys `c` stands for. AsInFile changes nothing.
-void apply_speak_choice(Settings& s, SpeakChoice c);
-
 // "Keep a diagnostic log for bug reports": the one switch that replaced the log-level list and
 // the diagnostics-file box. It is the file switch. The level stays the file's, except that `off`
 // would make the switch write an empty file, so turning it on lifts `off` to `info`.
 void set_diagnostic_log(Settings& s, bool on);
 
-// "Your words": the list is the switch. Words in it are sent to a speech service, so saving a
+// "Vocabulary hints": the list is the switch. Words in it are sent to a speech service, so saving a
 // list with words in it turns `context.send` on; an empty list sends nothing whatever that key
 // says, and leaves it alone.
 void set_vocabulary(Settings& s, std::vector<std::string> terms);

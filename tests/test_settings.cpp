@@ -229,7 +229,7 @@ KD_TEST(settings, a_first_run_gets_the_pill_then_paste_setup) {
     const kd::Settings& s = parsed.value();
     KD_CHECK_EQ(static_cast<int>(s.stability.cadence),
                 static_cast<int>(kd::Cadence::EndOfSession));
-    KD_CHECK(s.editing.enabled);  // survives normalise() because the cadence allows it
+    KD_CHECK(s.editing.enabled);
     KD_CHECK_EQ(static_cast<int>(s.inject.method), static_cast<int>(kd::InjectMethod::Clipboard));
     KD_CHECK_EQ(static_cast<int>(s.overlay_mode),
                 static_cast<int>(kd::OverlayMode::FloatingPill));
@@ -281,9 +281,7 @@ KD_TEST(settings, a_hand_set_duration_is_offered_in_its_place_among_the_presets)
     KD_CHECK(has(kd::kStopListeningPresetsMs, fallback.session_silence_ms));
 }
 
-KD_TEST(settings, a_file_that_chose_the_old_defaults_keeps_them) {
-    // The new defaults are defaults: a settings file that names a cadence, a method and a
-    // presentation is read as written, so nobody's existing setup moves under them.
+KD_TEST(settings, old_live_typing_settings_keep_the_insertion_method_and_preview_position) {
     kd::Result<kd::Settings> parsed = kd::parse_settings(R"({
         "cadence": { "mode": "immediate", "ms": 0 },
         "inject":  { "method": "sendinput" },
@@ -291,8 +289,8 @@ KD_TEST(settings, a_file_that_chose_the_old_defaults_keeps_them) {
     })");
     KD_REQUIRE(parsed.is_ok());
     const kd::Settings& s = parsed.value();
-    KD_CHECK_EQ(static_cast<int>(s.stability.cadence), static_cast<int>(kd::Cadence::Immediate));
-    KD_CHECK(!s.editing.enabled);
+    KD_CHECK(s.stability.cadence == kd::Cadence::EndOfSession);
+    KD_CHECK(s.editing.enabled);
     KD_CHECK_EQ(static_cast<int>(s.inject.method), static_cast<int>(kd::InjectMethod::SendInput));
     KD_CHECK_EQ(static_cast<int>(s.overlay_mode), static_cast<int>(kd::OverlayMode::Inline));
 }
@@ -403,38 +401,22 @@ KD_TEST(settings, the_editing_block_round_trips) {
     KD_CHECK_EQ(out.editing.commit_vk, kd::vk::kReturn);
 }
 
-KD_TEST(settings, editing_is_forced_off_unless_the_cadence_is_end_of_session) {
-    // docs/editing.md §6.1 and §16's second bullet: this is the exact shape of the
-    // `min_confidence` bug — a setting that parses, validates and round-trips, and does nothing,
-    // because the code that would honour it is never reached. normalise() is where the answer is
-    // decided, so that no downstream reader has to re-derive it and disagree.
-    for (kd::Cadence c : {kd::Cadence::Immediate, kd::Cadence::Periodic}) {
-        kd::Settings s;
-        s.stability.cadence = c;
-        s.editing.enabled = true;
-        s.normalise();
-        KD_CHECK(!s.editing.enabled);
+KD_TEST(settings, old_settings_always_get_a_visible_editable_preview) {
+    for (const char* file : {
+            R"({"cadence":{"mode":"immediate"},"overlay":{"mode":"hidden"}})",
+            R"({"cadence":{"mode":"periodic","ms":750},"overlay":{"mode":"status-only"}})",
+            R"({"cadence":{"mode":"end-of-session"},"editing":{"enabled":false}})"}) {
+        const auto s = kd::parse_settings(file);
+        KD_REQUIRE(s.is_ok());
+        KD_CHECK(s->stability.cadence == kd::Cadence::EndOfSession);
+        KD_CHECK_EQ(s->stability.cadence_ms, 0u);
+        KD_CHECK(s->editing.enabled);
+        KD_CHECK(s->overlay_mode == kd::OverlayMode::FloatingPill);
+        bool ok = false;
+        const kd::Settings back = round_trip(*s, ok);
+        KD_REQUIRE(ok);
+        KD_CHECK_EQ(kd::serialize_settings(back), kd::serialize_settings(*s));
     }
-
-    kd::Settings s;
-    s.stability.cadence = kd::Cadence::EndOfSession;
-    s.editing.enabled = true;
-    s.normalise();
-    KD_CHECK(s.editing.enabled);
-}
-
-KD_TEST(settings, editing_forced_off_survives_a_round_trip) {
-    // The serialised file records `false`, so re-reading it cannot resurrect the feature under a
-    // cadence that has nothing for it to edit.
-    kd::Settings s;
-    s.stability.cadence = kd::Cadence::Immediate;
-    s.editing.enabled = true;
-    s.normalise();
-
-    bool ok = false;
-    const kd::Settings out = round_trip(s, ok);
-    KD_REQUIRE(ok);
-    KD_CHECK(!out.editing.enabled);
 }
 
 KD_TEST(settings, a_settings_file_that_names_a_cadence_can_still_turn_editing_on) {
@@ -566,10 +548,7 @@ KD_TEST(settings, every_theme_name_round_trips_and_an_unknown_one_is_refused) {
 //  The normalizer block (normalizer.h)
 // ═══════════════════════════════════════════════════════════════════════════════════════════
 
-KD_TEST(settings, the_normalizer_is_forced_off_unless_the_cadence_is_end_of_session) {
-    // The same forcing `editing.enabled` gets, for a harder reason: a rewrite is not
-    // prefix-stable, so under a cadence that has already typed the text, applying one would mean
-    // retracting bytes from the user's document (plan.md §1.4).
+KD_TEST(settings, switching_an_old_file_to_editable_preview_does_not_enable_remote_cleanup) {
     for (kd::Cadence c : {kd::Cadence::Immediate, kd::Cadence::Periodic}) {
         kd::Settings s;
         s.stability.cadence = c;
@@ -577,8 +556,9 @@ KD_TEST(settings, the_normalizer_is_forced_off_unless_the_cadence_is_end_of_sess
         s.normalizer.url = "http://your-gpu-box.lan:10301/v1/text/normalize";
         s.normalise();
         KD_CHECK(!s.normalizer.enabled);
-        // ...and forced, not rejected: a user who switches cadence back gets a working program,
-        // not a settings file that refuses to load.
+        KD_CHECK(s.stability.cadence == kd::Cadence::EndOfSession);
+        s.normalise();
+        KD_CHECK(!s.normalizer.enabled);
         KD_CHECK(s.validate().ok());
     }
 }
@@ -1070,17 +1050,6 @@ KD_TEST(settings, recording_voice_does_not_turn_on_recording_lip_reading) {
     KD_CHECK(!back->corpus.enabled);
 }
 
-KD_TEST(settings, lip_reading_always_shows_the_text_before_typing_it) {
-    using kd::InputKind;
-    kd::Settings s;
-    s.stability.cadence = kd::Cadence::Periodic;
-    s.editing.enabled = false;
-    KD_CHECK(s.stability_in_effect(InputKind::Voice).cadence == kd::Cadence::Periodic);
-    KD_CHECK(!s.editing_in_effect(InputKind::Voice).enabled);
-    KD_CHECK(s.stability_in_effect(InputKind::Lips).cadence == kd::Cadence::EndOfSession);
-    KD_CHECK(s.editing_in_effect(InputKind::Lips).enabled);
-}
-
 KD_TEST(settings, lip_and_voice_sentence_pauses_are_independent) {
     using kd::InputKind;
     const auto old = kd::parse_settings(
@@ -1134,10 +1103,6 @@ KD_TEST(settings, hiding_the_pill_from_capture_defaults_on_and_off_survives_the_
 //  The one-page Settings window (docs/settings-review.md §3–§5)
 // ═══════════════════════════════════════════════════════════════════════════════════════════
 //
-// The window has about eighteen inputs where the file has some sixty keys. These are the places
-// where one control stands for several keys, and the promise that goes with them: every key still
-// loads, and a file holding something the window has no words for comes back out unchanged.
-
 namespace {
 
 // A settings file that sets every key the one-page window no longer shows, each away from its
@@ -1194,7 +1159,6 @@ kd::Settings parsed_or_default(const char* text, bool& ok) {
 // for: each control is read back as it was loaded.
 kd::Settings through_the_window_untouched(const kd::Settings& in) {
     kd::Settings s = in;
-    kd::apply_speak_choice(s, kd::speak_choice_of(in));
     kd::set_diagnostic_log(s, in.diagnostics_file_enabled);
     s.normalise();
     return s;
@@ -1211,8 +1175,9 @@ KD_TEST(settings, every_key_the_window_no_longer_shows_still_loads) {
     KD_CHECK_EQ(s.stability.hypotheses_n, 3u);
     KD_CHECK_EQ(s.stability.retract_clusters_m, 5u);
     KD_CHECK_EQ(s.stability.hold_ms_t, 275u);
-    KD_CHECK(s.stability.cadence == kd::Cadence::Periodic);
-    KD_CHECK_EQ(s.stability.cadence_ms, 750u);
+    KD_CHECK(s.stability.cadence == kd::Cadence::EndOfSession);
+    KD_CHECK_EQ(s.stability.cadence_ms, 0u);
+    KD_CHECK(s.editing.enabled);
     KD_CHECK_EQ(s.inject.chars_per_batch, 17u);
     KD_CHECK_EQ(s.inject.inter_batch_delay_us, 2500u);
     KD_CHECK_EQ(s.inject.paste_settle_ms, 120u);
@@ -1234,9 +1199,6 @@ KD_TEST(settings, opening_the_window_and_pressing_ok_changes_none_of_those_keys)
     bool ok = false;
     const kd::Settings s = parsed_or_default(kEveryKeyFile, ok);
     KD_REQUIRE(ok);
-    // `periodic` and editing off: neither of the two "When I speak" answers, so it gets the
-    // third entry, which writes nothing; and the log switch reads back as it was.
-    KD_CHECK(kd::speak_choice_of(s) == kd::SpeakChoice::AsInFile);
     KD_CHECK_EQ(kd::serialize_settings(through_the_window_untouched(s)),
                 kd::serialize_settings(s));
 }
@@ -1266,75 +1228,6 @@ KD_TEST(settings, a_first_run_opens_on_this_pc) {
         parsed_or_default(R"({"schema":1,"server":{"mode":"protocol","url":"ws://box.lan:10402/"}})", ok);
     KD_REQUIRE(ok);
     KD_CHECK(kd::speech_choice_shown(old_ws.server) == kd::ServerMode::ThisPc);
-}
-
-KD_TEST(settings, when_i_speak_names_the_two_daily_combinations) {
-    bool ok = false;
-    // A first run: what you say waits in the pill, editable, and is typed when you finish.
-    const kd::Settings fresh = parsed_or_default("{}", ok);
-    KD_REQUIRE(ok);
-    KD_CHECK(kd::speak_choice_of(fresh) == kd::SpeakChoice::InPillThenType);
-
-    const kd::Settings immediate =
-        parsed_or_default(R"({"schema":1,"cadence":{"mode":"immediate"}})", ok);
-    KD_REQUIRE(ok);
-    KD_CHECK(kd::speak_choice_of(immediate) == kd::SpeakChoice::TypeAsISpeak);
-
-    // A file that asks for editing under `immediate` gets it forced off on load (normalise), and
-    // is still "type it as I speak" — the two cannot disagree.
-    const kd::Settings both = parsed_or_default(
-        R"({"schema":1,"cadence":{"mode":"immediate"},"editing":{"enabled":true}})", ok);
-    KD_REQUIRE(ok);
-    KD_CHECK(!both.editing.enabled);
-    KD_CHECK(kd::speak_choice_of(both) == kd::SpeakChoice::TypeAsISpeak);
-}
-
-KD_TEST(settings, when_i_speak_sets_the_cadence_and_pill_editing_together) {
-    bool ok = false;
-    kd::Settings s = parsed_or_default(R"({"schema":1,"cadence":{"mode":"immediate"}})", ok);
-    KD_REQUIRE(ok);
-
-    kd::apply_speak_choice(s, kd::SpeakChoice::InPillThenType);
-    s.normalise();
-    KD_CHECK(s.stability.cadence == kd::Cadence::EndOfSession);
-    KD_CHECK_EQ(s.stability.cadence_ms, 0u);
-    KD_CHECK(s.editing.enabled);  // survives normalise() because the cadence now allows it
-    KD_CHECK(s.validate().ok());
-    bool round = false;
-    const kd::Settings back = round_trip(s, round);
-    KD_REQUIRE(round);
-    KD_CHECK(kd::speak_choice_of(back) == kd::SpeakChoice::InPillThenType);
-
-    // And back. The rewriter goes off with it: under `immediate` a rewrite would revise text that
-    // is already in the document (normalizer.h).
-    s.normalizer.enabled = true;
-    kd::apply_speak_choice(s, kd::SpeakChoice::TypeAsISpeak);
-    s.normalise();
-    KD_CHECK(s.stability.cadence == kd::Cadence::Immediate);
-    KD_CHECK(!s.editing.enabled);
-    KD_CHECK(!s.normalizer.enabled);
-    KD_CHECK(kd::speak_choice_of(s) == kd::SpeakChoice::TypeAsISpeak);
-}
-
-KD_TEST(settings, a_combination_when_i_speak_does_not_name_is_left_as_the_file_has_it) {
-    bool ok = false;
-    // `periodic` is no longer offered, and still loads and still runs.
-    const kd::Settings periodic =
-        parsed_or_default(R"({"schema":1,"cadence":{"mode":"periodic","ms":750}})", ok);
-    KD_REQUIRE(ok);
-    KD_CHECK(kd::speak_choice_of(periodic) == kd::SpeakChoice::AsInFile);
-    kd::Settings p = periodic;
-    kd::apply_speak_choice(p, kd::SpeakChoice::AsInFile);
-    KD_CHECK_EQ(kd::serialize_settings(p), kd::serialize_settings(periodic));
-    KD_CHECK_EQ(p.stability.cadence_ms, 750u);
-
-    // Waits in the pill with editing turned off: neither answer, so also left alone.
-    const kd::Settings no_edit = parsed_or_default(
-        R"({"schema":1,"cadence":{"mode":"end-of-session"},"editing":{"enabled":false}})", ok);
-    KD_REQUIRE(ok);
-    KD_CHECK(kd::speak_choice_of(no_edit) == kd::SpeakChoice::AsInFile);
-    KD_CHECK_EQ(kd::serialize_settings(through_the_window_untouched(no_edit)),
-                kd::serialize_settings(no_edit));
 }
 
 KD_TEST(settings, the_diagnostic_log_switch_is_the_log_file) {

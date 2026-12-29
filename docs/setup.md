@@ -1,10 +1,11 @@
 # Speech recognition setup
 
 For local English dictation on Windows, choose **On this PC** in Settings and
-select **Download speech model**. The button becomes a progress bar. Click it to
-cancel or keep Settings open while the app downloads and checks 728 MB.
+select **Download speech model** for Nemotron Speech Streaming 0.6B. The button
+becomes a progress bar. Click it to cancel or keep Settings open while the app
+downloads and checks 728 MB.
 Choose **OK**, click in an empty document and press **Win+Y**
-once. Speak, then press **Enter** to insert the text. For other typing modes,
+once. Speak, then press **Enter** to insert the text. For keyboard shortcuts,
 privacy and removal, see the [Windows guide](../README.md). To dictate by lip reading
 from a webcam instead of voice, see [`lip-reading.md`](lip-reading.md).
 
@@ -22,14 +23,16 @@ for both choices. You don't need to run a separate program on the desktop.
    the address clears the key box. For a remote key, use HTTPS. HTTP without a key
    still exposes audio to anyone able to read the connection.
 3. Specify the **Model** your service accepts. A blank field requests
-   `Qwen/Qwen3-ASR-1.7B`. Dictation requests English (`en`). The provider may
-   require a different model identifier.
-4. Choose whether to **Show words as they are recognised**. This preview is on
-   by default. It resends audio as you speak and can increase charges. Turn it
-   off to wait for each phrase to finish. The app can also send audio to
-   `/v1/audio/vad` to check for speech.
-5. Under **Your words**, enter optional names and terms, one per line. The service
-   receives them as a prompt and may ignore them. Local recognition doesn't use them.
+   `Qwen/Qwen3-ASR-1.7B`. The desktop app leaves the language up to the service
+   and its model. The local model supports English only.
+4. Under **Update preview**, choose **as I speak** for intermediate results
+   or **after each pause** to wait for each phrase. The first option is the
+   default. It resends audio and may cost more if the provider charges by
+   request or audio duration. Both options keep the text editable until you
+   finish. The app can also send audio to `/v1/audio/vad` to check for speech.
+5. Under **Vocabulary hints**, enter optional names and terms, one per line.
+   The service receives them as a prompt and may ignore them. Local recognition
+   doesn't use them.
 6. Choose **Test**, then **OK** to save. Start with an empty document and avoid
    sensitive information. Your provider sets its own prices and retention policy.
 
@@ -72,8 +75,7 @@ key again. Review recording, text recovery and startup choices before applying i
 For service mode only, you can set `normalizer.enabled` to `true` in the settings
 file and supply a text cleanup URL. Quit the app before editing this file. This
 sends recognized text to the specified address while you dictate, potentially
-before you press Esc. Use a service you trust. This feature requires the
-`end-of-session` typing mode. Choosing **On this PC** disables it.
+before you press Esc. Use a service you trust. Choosing **On this PC** disables it.
 
 | Field | Default | What it is |
 |---|---|---|
@@ -104,7 +106,7 @@ Keep the listener on loopback. It has no authentication or TLS. Run
 | Flag | Default | What it is for |
 |---|---|---|
 | `--model NAME` | `Qwen/Qwen3-ASR-1.7B` | The model your service should use. |
-| `--language LANG` | `en` | Passed through. Empty means the service's default. |
+| `--language LANG` | `en` | The desktop app passes an empty value to use the service model’s default. |
 | `--finalize-only on\|off` | `on` | Off enables live preview. The desktop app requests this by default. |
 | `--vad-gate on\|off` | `on` | Ask the service's `/v1/audio/vad` route before transcribing. Fails open. |
 | `--api-key-stdin` | off | Read an API key from the first line of stdin and send it as a bearer token. Never an argument, because other processes can read a command line: `Get-Content key.txt \| kvit-asrd.exe --api-key-stdin ...` |

@@ -494,9 +494,7 @@ private:
 
     // ── The compose buffer (docs/editing.md) ────────────────────────────────────────────────
     //
-    // True when the pill owns the keyboard for this session: the setting is on, which
-    // Settings::normalise() only permits under Cadence::EndOfSession (§6.1). Read in one place
-    // so that nothing downstream re-derives it and disagrees — §16's `min_confidence` shape.
+    // The preview can accept editing keys once the session has a target.
     [[nodiscard]] bool composing() const noexcept;
 
     void apply_edit(const kd::EditPost& p);
@@ -1140,7 +1138,7 @@ bool App::startup() {
         engines_[static_cast<size_t>(kind)].session =
             std::make_unique<kd::SessionMachine>(clock_, settings_.session_in_effect(kind));
     }
-    commit_ = std::make_unique<kd::CommitEngine>(clock_, settings_.stability_in_effect(input_));
+    commit_ = std::make_unique<kd::CommitEngine>(clock_, settings_.stability);
     injector_ = std::make_unique<kd::Injector>(settings_.inject);
     ipc_ = std::make_unique<kd::IpcClient>();
     lips_ = std::make_unique<kd::lips::LipReader>(clock_);
@@ -1182,16 +1180,7 @@ bool App::startup() {
     // character stops the session that produced it.
     hotkey_->set_injection_mark(kd::injection_mark().extra_info);
 
-    // Said out loud at startup, because the way this feature disappears is silent.
-    // docs/editing.md §16: `editing.enabled` defaults to true and Cadence::Immediate is still the
-    // default in commit_engine.h, so a user who has changed nothing has a compose buffer that
-    // parses, validates, round-trips through settings.json — and is off. That is
-    // `min_confidence` and `is_usable()` verbatim, and one line in the log is the difference
-    // between "the pill will not let me edit" and an hour of looking for the bug.
-    KD_LOG_INFO("compose buffer: %s (cadence=%s, mouse=%d, on_foreign_key=%s)",
-                settings_.editing_in_effect(kd::InputKind::Voice).enabled ? "ENABLED"
-                                                      : "off - it needs cadence=end-of-session",
-                kd::to_string(settings_.stability.cadence), settings_.editing.mouse ? 1 : 0,
+    KD_LOG_INFO("editable preview: mouse=%d, on_foreign_key=%s", settings_.editing.mouse ? 1 : 0,
                 kd::to_string(settings_.editing.on_foreign_key));
 
     if (const kd::Status st = install_hotkeys(); !st.ok()) {
@@ -1430,12 +1419,9 @@ void App::show_other_hotkey_hint() {
 
 kd::Status App::install_hotkeys() {
     hotkey_->stop();
-    // docs/editing.md §12/§16. Before start(), so the very first chord is classified against the
-    // user's configuration rather than against EditingConfig's defaults — and unconditionally,
-    // because Settings::normalise() has already forced `enabled` off for any cadence but
-    // end-of-session and this is the one place that answer is consumed.
+    // Apply the same editing shortcuts to voice and lip reading before installing the hooks.
     for (const auto kind : {kd::InputKind::Voice, kd::InputKind::Lips}) {
-        hotkey_->set_editing(settings_.editing_in_effect(kind), kind);
+        hotkey_->set_editing(settings_.editing, kind);
     }
     hotkey_->set_hotkey(lips_hotkey(), kd::InputKind::Lips);
     return hotkey_->start(settings_.hotkey, reinterpret_cast<uintptr_t>(hwnd_), this);
@@ -2779,7 +2765,7 @@ void App::perform_commit(const kd::CommitEngine::Result& r) {
     // Never type into a new target or replace the user's clipboard.
     bool target_gone = false;
     if (!kd::validate_target(*target_)) {
-        if (settings_.stability_in_effect(input_).cadence == kd::Cadence::EndOfSession) {
+        if (settings_.stability.cadence == kd::Cadence::EndOfSession) {
             // Nothing is typed until the end, so a program that takes the foreground for a
             // moment costs nothing here. Only a window that stays away ends the session.
             target_absence_.observe(false, clock_.now_ms());
@@ -2802,7 +2788,7 @@ void App::perform_commit(const kd::CommitEngine::Result& r) {
     // differencing around the caret, and source A re-reads the caret "after each commit"; with
     // nothing injected the document has not changed and the caret has not moved, so submitting a
     // before/after frame pair would ask the estimator to find a change that does not exist.
-    if (settings_.stability_in_effect(input_).cadence == kd::Cadence::EndOfSession) {
+    if (settings_.stability.cadence == kd::Cadence::EndOfSession) {
         // §1's invariant: dictation only ever appends, at the end, never at the caret.
         //
         // Whether the caret goes with it is the one thing that depends on which half of the
@@ -2908,10 +2894,7 @@ void App::perform_commit(const kd::CommitEngine::Result& r) {
 // ─── The compose buffer (docs/editing.md) ───────────────────────────────────────────────────
 
 bool App::composing() const noexcept {
-    // One reader of one answer. `Settings::normalise()` has already forced `editing.enabled`
-    // false for any cadence but end-of-session (§6.1), so this does not re-derive that condition
-    // — re-deriving it is exactly how the two halves of a rule come to disagree.
-    return settings_.editing_in_effect(input_).enabled && target_.has_value();
+    return settings_.editing.enabled && target_.has_value();
 }
 
 // The virtual key a keystroke produced, as text, asked of the keyboard layout the *target* is
@@ -3341,7 +3324,6 @@ bool App::try_dictation(kd::InputKind kind) {
         no_foreground_since_ms_ = 0;
     }
     use(kind);
-    if (commit_ != nullptr) commit_->set_params(settings_.stability_in_effect(kind));
 
     // docs/protocol.md §10.6, and the four obligations it names: no microphone, words in the
     // tray, no pill, never silent. This is the first of them, and it comes before every other
@@ -3813,7 +3795,7 @@ void App::render_preview(std::string_view tail) {
     // accumulated is settled and merely waiting for a keystroke, while the tail of the current
     // utterance is still being revised. With Cadence::Immediate the settled half is in the
     // document rather than in the overlay, so there is nothing to put in it.
-    if (settings_.stability_in_effect(input_).cadence == kd::Cadence::EndOfSession) {
+    if (settings_.stability.cadence == kd::Cadence::EndOfSession) {
         if (edit_.empty() || tail.empty()) {
             overlay_->set_text(edit_.text(), tail);
             push_edit_view();
@@ -3856,7 +3838,7 @@ void App::pump_normalize() {
     // Belt and braces with Settings::normalise(), which already forces `enabled` off under any
     // other cadence. Stated here too because this is the line that would corrupt a document if
     // the forcing ever regressed: under Cadence::Immediate the text is already typed.
-    if (settings_.stability_in_effect(input_).cadence != kd::Cadence::EndOfSession) return;
+    if (settings_.stability.cadence != kd::Cadence::EndOfSession) return;
     if (editing_) return;
     // One at a time and in order. The alternative — every chunk in flight at once — would have
     // them answering out of order into a buffer addressed by byte offset, and would put several
@@ -4078,7 +4060,9 @@ void App::corpus_open() {
     h.set("model", kd::json::Value::string(engine().model.empty() ? settings_.server.model
                                                                  : engine().model));
     h.set("service", kd::json::Value::string(server_label()));
-    h.set("language", kd::json::Value::string(std::string("en")));
+    // Service requests omit the language. Only the on-device model is English-only.
+    if (settings_.server.mode == kd::ServerMode::ThisPc)
+        h.set("language", kd::json::Value::string(std::string("en")));
     h.set("target", kd::json::Value::string(target_.has_value() ? target_->process_name
                                                                 : std::string()));
     h.set("cadence", kd::json::Value::string(std::string(
@@ -5130,7 +5114,7 @@ void App::apply_settings(kd::Settings next) {
     if (injector_ != nullptr) injector_->set_config(settings_.inject);
     if (normalizer_ != nullptr) normalizer_->set_config(settings_.normalizer);
     note_rewriter_host();
-    if (commit_ != nullptr) commit_->set_params(settings_.stability_in_effect(input_));
+    if (commit_ != nullptr) commit_->set_params(settings_.stability);
     for (const auto kind : {kd::InputKind::Voice, kd::InputKind::Lips}) {
         engines_[static_cast<size_t>(kind)].session->set_config(settings_.session_in_effect(kind));
     }

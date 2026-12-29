@@ -21,9 +21,8 @@
 //
 // ─── What it does not do ────────────────────────────────────────────────────────────────────
 //
-// It never installs without being asked. The automatic daily check (Settings → "Check GitHub
-// for a new version once a day") only *announces* a release, with a tray notification; the
-// download starts after the user presses Install in the dialog that follows.
+// The automatic daily check announces a release with a tray notification.
+// Download starts after the user presses Install in the dialog that follows.
 //
 // It does not update a copy that the installer did not put there — the portable ZIP, or a
 // development build. Running the installer from one would install a *second* copy under
