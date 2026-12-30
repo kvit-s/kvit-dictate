@@ -263,10 +263,8 @@ KD_TEST(settings, defaults_round_trip_and_validate) {
 }
 
 KD_TEST(settings, a_first_run_gets_the_pill_then_paste_setup) {
-    // docs/settings-review.md §2: a fresh install gets the combination the author dictates with
-    // daily — the text waits in an editable floating pill and is pasted in once at the end —
-    // not the modules' own defaults (typed while speaking, by simulated keystrokes, at a guessed
-    // caret). Parsed from "{}" because that is what a first run reads.
+    // Parse an empty object as on first run. The draft stays editable in the
+    // preview until the session ends, then the app pastes the whole draft.
     kd::Result<kd::Settings> parsed = kd::parse_settings("{}");
     KD_REQUIRE(parsed.is_ok());
     const kd::Settings& s = parsed.value();
@@ -1149,13 +1147,13 @@ KD_TEST(settings, hiding_the_pill_from_capture_defaults_on_and_off_survives_the_
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════════════════
-//  The one-page Settings window (docs/settings-review.md §3–§5)
+//  Settings controls and saved values
 // ═══════════════════════════════════════════════════════════════════════════════════════════
 //
 namespace {
 
-// A settings file that sets every key the one-page window no longer shows, each away from its
-// default, in the spelling a hand-edited file would use.
+// Use non-default values to detect when opening Settings and pressing OK
+// changes an option that the window does not display.
 constexpr const char* kEveryKeyFile = R"({
   "schema": 1,
   "model_id": "parakeet-tdt-0.6b-v3",
@@ -1204,8 +1202,7 @@ kd::Settings parsed_or_default(const char* text, bool& ok) {
     return r.value();
 }
 
-// What OK does with the controls the user did not touch, for the keys a folded control stands
-// for: each control is read back as it was loaded.
+// Simulate accepting the displayed values without changing any controls.
 kd::Settings through_the_window_untouched(const kd::Settings& in) {
     kd::Settings s = in;
     kd::set_diagnostic_log(s, in.diagnostics_file_enabled);
@@ -1253,8 +1250,8 @@ KD_TEST(settings, opening_the_window_and_pressing_ok_changes_none_of_those_keys)
 }
 
 KD_TEST(settings, a_first_run_opens_on_this_pc) {
-    // docs/settings-review.md §5. Nothing chosen yet shows This PC, without changing the struct's
-    // default: an older file with an address and no `server.mode` is still a speech service.
+    // A fresh installation shows the local model. If a file has a service
+    // address but omits server.mode, keep the service selected.
     bool ok = false;
     const kd::Settings fresh = parsed_or_default("{}", ok);
     KD_REQUIRE(ok);

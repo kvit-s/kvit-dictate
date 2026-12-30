@@ -30,7 +30,7 @@ server/
 │  ├─ stability.py          `stable_bytes` (plan.md §1.4) — the same algorithm as the C++ engine
 │  ├─ vad.py                Silero ONNX with a stdlib energy fallback; utterance endpointing only
 │  └─ backends/             one module per model runtime; every heavy import is inside `_load()`
-└─ tests/                   stdlib unittest (§7)
+└─ tests/                   unittest and pytest (§7)
 ```
 
 ---
@@ -53,9 +53,8 @@ convenience of a dependency:
    that venv under an interpreter this package must not add anything to. That is only possible because
    importing `kvit_asr` pulls in nothing.
 
-Named-pipe I/O is therefore `ctypes` against `kernel32`, not `pywin32`, and the tests are stdlib
-`unittest`, not pytest — a test runner that had to be installed first would make claim 1 untestable
-in the one environment where it matters most.
+The server uses `ctypes` to call `kernel32` for named pipes. The mock backend
+and its tests run on the Python standard library. The full test suite uses pytest.
 
 ---
 
@@ -411,18 +410,22 @@ it the module falls back to a stdlib energy detector that is honestly worse and 
 
 ## 7. Tests
 
-```bat
-C:\Python312\python.exe -m unittest discover -s server\tests -t server
+Follow the [contribution guide](../CONTRIBUTING.md#testing) to run the full
+suite. Most tests use `unittest`. The [stability tests](tests/test_stability_fixtures.py)
+use pytest to run each recorded example. The C++ and Python suites share
+the examples in `tests/fixtures/`.
+
+To run only the mock backend tests with the standard library, use this
+command from the project root.
+
+```powershell
+py -3.12 -m unittest discover -s server/tests -t server -p test_backends_mock.py
 ```
 
-`-t server` makes `server\` the import root so `import kvit_asr` resolves without installing
-anything. The suite must also pass under `envs\mock\Scripts\python.exe`, which is the environment
-with nothing in it — that run is what keeps §1 honest.
-
-Some suites read `tests/fixtures/protocol/index.json`, which the **C++ suite consumes as well**.
-That is the point of them: a divergence between the two endpoints' framing, UTF-8 offset or
-grapheme-boundary behaviour shows up as a failing fixture on both sides rather than as garbled text
-in someone's document.
+For the three optional [Silero voice detection tests](tests/test_vad.py),
+set `KVIT_SILERO_MODEL` to the full path of a local `silero_vad.onnx` file.
+Use a test environment with `onnxruntime` and `numpy` installed. If you use
+the uv command, add `--with onnxruntime --with numpy` before `--python`.
 
 ---
 

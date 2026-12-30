@@ -19,7 +19,9 @@ The Hush files are unchanged copies from
 
 | Part | From | Licence |
 |---|---|---|
-| Nemotron speech model, by NVIDIA | Microsoft's model catalog | described in [`docs/copilot-speech-model.md`](docs/copilot-speech-model.md) |
+| Nemotron speech model, by NVIDIA | Microsoft's model catalog | See `LICENSE` and `NOTICES` in the downloaded model folder. |
+
+The model folder is `%LOCALAPPDATA%\kvit-dictate\models\nemotron-speech-streaming-en-0.6b-v3`.
 
 ## Downloaded when you ask for lip reading
 

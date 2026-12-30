@@ -1,13 +1,24 @@
-# Speech recognition setup
+# Kvit Dictate setup and troubleshooting
 
-For local English dictation on Windows, choose **On this PC** in Settings and
-select **Download speech model** for Nemotron Speech Streaming 0.6B. The button
-becomes a progress bar. Click it to cancel or keep Settings open while the app
-downloads and checks 728 MB.
-Choose **OK**, click in an empty document and press **Win+Y**
-once. Speak, then press **Enter** to insert the text. For keyboard shortcuts,
-privacy and removal, see the [Windows guide](../README.md). To dictate by lip reading
-from a webcam instead of voice, see [`lip-reading.md`](lip-reading.md).
+After [installing Kvit Dictate](../README.md), you can set up voice dictation,
+[lip reading](lip-reading.md) or both. To reopen Settings, start Kvit Dictate
+again or right-click its icon by the clock.
+
+## Offline voice dictation
+
+1. In Settings, choose **On this PC** and select **Download speech model**.
+   Keep Settings open while Dictate downloads and checks the English model
+   (Nemotron Speech Streaming 0.6B, 728 MB) from Microsoft's catalog.
+   To cancel, click the progress bar. When you retry, Dictate reuses complete
+   files and restarts any interrupted file.
+2. [Check your microphone](#microphone-check) and choose **OK**.
+3. Click in an empty document and press **Win+Y** once. Speak, then press
+   **Enter** to insert the text or **Esc** to discard it.
+
+Click the preview or press an arrow key to pause the microphone and edit.
+Press **Win+Y** to resume. By default, after two minutes of silence Dictate
+ends the session and inserts the text. If you enable **Hold to talk**, hold
+the shortcut while speaking and release it to finish.
 
 ## Optional speech service
 
@@ -91,6 +102,94 @@ before you press Esc. Use a service you trust. Choosing **On this PC** disables 
 In **Advanced settings → Wrap the dictated text**, set **Before** and **After**
 to insert a prefix and suffix. Both fields default to empty. For example,
 `[note: ` and `]` turn `Plan a meeting` into `[note: Plan a meeting]`.
+
+## Privacy
+
+With **On this PC**, Dictate processes speech locally and disables remote text
+cleanup. With **A speech service**, Dictate sends your audio and vocabulary
+to the [service you choose](#optional-speech-service).
+
+For lip reading, Dictate opens the webcam when you press the shortcut and
+closes it when you finish. The microphone stays off. Dictate processes the
+pictures on your PC and saves them only if you enable **Lip reading recordings**.
+If you fine-tune the model, Dictate saves small gray pictures of your face and
+mouth on your PC. You can delete them in Settings. See the
+[lip reading guide](lip-reading.md) for details.
+
+The app uses system-wide keyboard and mouse hooks to detect the shortcut, editing
+and focus changes. It doesn't log keystrokes. Avoid dictating secrets. The app can
+recognize standard Windows password controls but can miss browser, terminal and
+custom password prompts. It cannot type into apps running with higher privileges.
+
+By default, the app temporarily puts text on the clipboard, sends a paste shortcut
+and tries to restore the previous contents. It asks Windows to exclude temporary
+text from clipboard history and sync. Other clipboard tools can still see it.
+If it can't back up every format, it leaves the clipboard alone and tries to type
+single-line text without tabs. **Copy** deliberately replaces the clipboard.
+
+### Saved data
+
+By default, Dictate saves files under `%LOCALAPPDATA%\kvit-dictate`. Under
+**Advanced settings → Folder for logs and recordings**, choose a folder for new
+files. Dictate puts diagnostic logs in `logs` and voice and lip reading sessions
+in `corpus` inside that folder. Choose **Open** beside either path to see it in
+File Explorer. History shows sessions in the selected location.
+Existing files stay where they are. Settings, text recovery and fine-tuning
+files stay in their usual locations.
+
+**Recording limit** sets how much space voice and lip reading recordings share.
+It defaults to 8 GiB. When you start a new recording, Dictate checks the size
+of existing recordings and removes the oldest first if they exceed the limit.
+It keeps the most recent session and skips folders with unrelated files.
+The current session can go over the limit. **No size limit** turns off this
+cleanup without changing any age limit set in the settings file.
+
+On a fresh installation, all the options below are off.
+
+| Advanced settings | Files and removal |
+|---|---|
+| Save pending text | `recover.txt` holds the pending preview in plain text. After an interruption, choose **Copy** on the preview or **Copy unsent text** from the tray menu. The next session can replace the file. |
+| Keep the last dictation | `last-dictation.txt` holds one submission in plain text for copying from the tray. |
+| Voice recordings → Save audio and text | Dictate saves each session in a separate folder under `corpus`. |
+| Also save video from the lip reading camera | Dictate saves the full camera view alongside audio. See [webcam recordings](webcam-dictation.md). |
+| Lip reading recordings | Choose **Lips only** or **Lips and full face** to save small gray pictures and the corrected text. Both count toward the shared recording limit. |
+| Diagnostic log | `logs` can include timings, service addresses and application and window names. Review logs before sharing them. |
+
+Turning off a text recovery option deletes its file. When idle, choose **Clear
+unsent and last dictation text** in the tray menu to clear both copies. This leaves
+recordings, logs and clipboard history alone.
+
+With recordings enabled, **Esc** discards pending text and removes session video
+or lip reading pictures. Audio and transcripts can remain. Before finishing, choose
+**Do not record this session** in the tray menu to remove the current recording
+and skip both recovery files for this session. This cannot recall data already sent to a speech service.
+Turning recording off keeps past recordings, including any older `corpus\revisions`
+clips. Use **Open the recordings folder** while recording is enabled to find them.
+
+## Troubleshooting
+
+| Symptom | Action |
+|---|---|
+| Settings opens instead of dictation | Finish the download or enter a speech service address. **Test** loads the local model or checks the service address. It doesn't use the microphone. |
+| Typing goes into the dictation preview | Press **Esc** to discard the dictation and release the keyboard immediately. If needed, right-click the Dictate icon by the clock and choose **Quit**. |
+| The app asks where to type | Click a text field and press your shortcut again. While the speech model loads, typing cancels the wait and goes to the active window. For lip reading, the model continues to load while you type. |
+| The microphone level stays flat | Check mute, select a different input and choose **Check microphone** again. The meter detects sound, including background noise. |
+| The microphone won't open | Select a connected microphone. Choose **Windows permissions** and check access for desktop apps. |
+| The preview is missing on a remote desktop | Under **Advanced settings → Preview pill**, clear **Hide from screen sharing and screenshots**. |
+| The text didn't arrive | Check the target before retrying to avoid duplicates. If another window comes to the front, the app waits 5 seconds for yours to return. After that, choose **Copy** or **Insert now** on the preview, or **Copy unsent text** in the tray menu. For a failed insertion the app keeps the latest unsent text in memory until copied, cleared, replaced or closed. |
+| A service doesn't answer | Check the URL and service status. The app retries and stays on the selected service. See [test results](#test-results). |
+
+## Updates and removal
+
+The app checks GitHub once a day unless you turn off that option. It asks before
+installing an update. The ZIP version offers the release page. Finish dictating
+before running an installer, since setup can close a running copy.
+
+Uninstall through Windows Settings. The default keeps the data folder, including
+the downloaded models. If you choose to delete that folder, Windows also removes
+any other files in it. Recordings stored elsewhere remain. For the ZIP, turn off
+**Start with Windows**, quit the app and delete the extracted folder. Remove the data
+folder separately only if you no longer need it for another copy.
 
 ## Command line for developers
 

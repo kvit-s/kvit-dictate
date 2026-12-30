@@ -1,18 +1,13 @@
 # Contributing to kvit-dictate
 
-Thanks for considering a contribution. This page covers building, testing, what gets merged,
-and — the part that is unusual and that you should read before writing code — the terms
-contributions are accepted under.
+Before contributing code, read the [contributor agreement](docs/cla.md).
+For installation and configuration, see the [Windows instructions](README.md)
+and [setup guide](docs/setup.md).
 
-Before changing anything structural, read `plan.md`. It is the design document, and it holds
-several invariants that look arbitrary until you know what they defend: text that has been
-committed into the user's document is never revised, audio is never silently dropped to relieve
-backpressure, and the app never elevates. A change that crosses one of those is not necessarily
-wrong, but it has to argue with the record rather than around it.
-
-`release-plan.md` is the narrower, later document that covers what shipping to other people
-requires. If your change is about installation, configuration, packaging or the public protocol,
-that is the one to read.
+The Windows app runs without elevation and never revises text it has already
+inserted into another app. If the recognizer falls behind, the app reports
+the problem instead of silently dropping audio. See the
+[speech protocol](docs/protocol.md) for how the programs communicate.
 
 ---
 
@@ -61,21 +56,68 @@ win-build.bat Release          :: configure, build, run ctest
 win-build.bat Debug clean      :: wipe the binary directory first
 ```
 
-The reference server needs CPython 3.12 or newer and, for the `mock` backend, nothing else at
-all. That is load-bearing: the entire client can be exercised end to end on a bare interpreter.
+The reference server needs CPython 3.12 or newer. Its `mock` backend uses
+only the standard library.
 
 ## Testing
 
-```
+Run both suites before merging. The Windows client and Python server share
+the protocol examples in `tests/fixtures/` so a change must work on both sides.
+The full Python suite needs pytest for the [stability tests](server/tests/test_stability_fixtures.py).
+The command below uses uv to provide pytest separately from the server's
+runtime dependencies. After a Release build, run both commands from the project root.
+
+```powershell
 ctest --test-dir build-windows-msvc-release -C Release --output-on-failure
-py -3.12 -m unittest discover -s server/tests -t .
+uv run --no-project --with pytest --python 3.12 --directory server python -m pytest -q -rs tests
 ```
 
-Both suites are merge gates. The conformance fixtures under `tests/fixtures/` are shared by the
-two sides on purpose: a framing change that only satisfies one of them is not a framing change,
-it is a fork.
+If you already have pytest in a Python 3.12 or newer environment, you can
+run `python -m pytest -q -rs tests` from `server/`. See section 7 of the
+[server guide](server/README.md) for the mock and Silero tests.
+
+### Windows clipboard
+
+The [clipboard tests](tests/test_injector.cpp) use the Windows clipboard,
+including when `win-build.bat` runs them. Save anything important elsewhere
+first. Start with an empty clipboard or a short piece of plain text and
+avoid copying anything during the run.
+
+If a test fails at `scope.ok()`, it couldn't back up the clipboard before
+trying to paste. Another program may have it open. The backup also fails
+if the clipboard contains an unsupported format such as a bitmap or exceeds
+the 4 MiB limit. After checking the clipboard, rerun just that suite.
+
+```powershell
+ctest --test-dir build-windows-msvc-release -C Release -R '^kd_tests[.]injector$' --output-on-failure
+```
+
+### Optional speech and text tests
+
+Set these environment variables in the shell where you run the tests.
+If a prerequisite is missing, the affected tests print a note and can still
+count as passed. Use verbose output to see which cases ran.
+
+| Test | Prerequisites |
+|---|---|
+| [Local English model](tests/test_asrd_nemotron.cpp) | Set `KD_NEMOTRON_RUNTIME` to the `nemotron` folder beside the installed or extracted app. Download the speech model in Settings. Set `KD_NEMOTRON_MODEL` only if the model is in a different folder. |
+| Speech streaming | In addition to the runtime and model, set `KD_NEMOTRON_WAV` to a WAV file containing at least two seconds of speech in 16 kHz mono, 16-bit signed PCM. These tests run locally. |
+| [Speech service](tests/test_asrd_session.cpp) | Set `KD_ASRD_SERVICE` to the [service base address](docs/setup.md#optional-speech-service). Set `KD_ASRD_MODEL` and `KD_ASRD_API_KEY` if needed. The test sends a generated tone and silence. The [startup test](tests/test_translator.cpp) also needs `kvit-asrd.exe` beside `kd_tests.exe`. |
+| [Text cleanup](tests/test_normalizer.cpp) | Set `KD_NORMALIZER_URL` to the full cleanup URL, including the path. The test sends a fixed sample sentence. |
+
+Use trusted test services. Providers may charge for requests. To run the
+four relevant suites once each, use this PowerShell command.
+
+```powershell
+ctest --test-dir build-windows-msvc-release -C Release -R '^kd_tests[.](asrd_nemotron|asrd_session|translator|normalizer)$' -V
+```
 
 ## Windows releases
+
+To build a ZIP and installer locally, install Inno Setup and run
+`packaging\windows\build-release.ps1` in PowerShell. The script builds the
+programs, runs the tests, downloads and verifies the speech engine dependencies
+and checks the files before packaging them.
 
 Use PowerShell 7, Git and the GitHub CLI with write access to the repository.
 Run `pwsh -NoProfile -File tools/release.ps1 preview` from the project folder
@@ -120,7 +162,6 @@ Git and GitHub responses.
 
 ## Reporting a security issue
 
-Do not open a public issue. Mail the address in `README.md` with what you found and how to
-reproduce it. Note the security posture first: `release-plan.md` §2.4 states that audio crosses
-the network unencrypted and that only LAN and loopback endpoints are supported, so "the audio is
-readable on the wire" is documented, not a vulnerability.
+Please report security issues privately using the contact address on
+[kvit.app](https://kvit.app/). Include what you found and how to reproduce it.
+Do not open a public issue.

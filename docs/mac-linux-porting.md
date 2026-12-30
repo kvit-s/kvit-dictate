@@ -1,8 +1,7 @@
 # Kvit Dictate for macOS and Linux
 
-**Proposal · Desktop ports not built yet.** This plan extends
-[`plan.md`](../plan.md) §§1.1–1.9, 5.3 and 7 to two more desktops. It leaves the Windows
-release and the [speech protocol](protocol.md) unchanged.
+**Proposal · Desktop ports not built yet.** The proposed macOS and Linux apps
+would use the same [speech protocol](protocol.md) as the Windows app.
 
 Kvit lets you dictate into another app, correct the words in a small preview and press
 Enter to insert them. The main question for each desktop is whether Kvit can do that
@@ -14,20 +13,12 @@ using GNOME and Wayland**. These are proposed test targets. Each needs a real de
 session with a microphone, a browser, a native editor and a code editor. A Linux
 command-line build can exercise the shared code but cannot establish desktop support.
 
-## Existing platform decisions
+## Desktop clients
 
-The proposal would change the scope of future releases in three places.
-
-- The [README](../README.md#why-there-is-no-macos-version) limits the project to a
-  Windows client. Keep that native client and the idea of separate desktop clients
-  using the same protocol. Allow the new clients to share its platform-independent C++.
-- The [Windows release plan](../release-plan.md) §0 excludes macOS from version 1.0.
-  That scope still applies to the Windows release. The proposed Mac and Ubuntu packages
-  would be separate releases in this project.
-- The [speech helper design](../openai-translator.md) §1.2 assumes a Mac client will
-  connect to an existing server without using the bundled helper. Milestone 4 replaces
-  that assumption. Both ports would build and launch a native copy of `kvit-asrd` so
-  offline dictation works without Python. Neither would run the Windows executable.
+The [Windows app](../README.md) would keep its native interface. The Mac and
+Ubuntu apps would share its platform-independent C++ code and ship separately.
+For offline dictation, each app would launch a native build of `kvit-asrd`
+without requiring Python.
 
 ## Scope and effort
 

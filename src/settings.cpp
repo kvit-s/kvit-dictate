@@ -1256,7 +1256,7 @@ std::vector<uint32_t> duration_choices(const uint32_t* presets, size_t count, ui
     return out;
 }
 
-// ─── What the one-page window folds together (settings.h) ──────────────────────────────────
+// ─── Diagnostic logging, vocabulary and speech selection ───────────────────────────────────
 
 void set_diagnostic_log(Settings& s, bool on) {
     s.diagnostics_file_enabled = on;
@@ -2006,16 +2006,11 @@ namespace {
 
 constexpr wchar_t kDialogClass[] = L"kvit-dictate.settings";
 
-// ─── The two pages (docs/settings-review.md §3) ─────────────────────────────────────────────
+// ─── Settings pages ─────────────────────────────────────────────────────────────────────────
 //
-// One page of about eighteen inputs, which is also what a first run opens on, and an Advanced
-// page with the rest, reached by a button at the bottom of the first. Both are in this one
-// window and share its OK and Cancel, so there is one working copy and one read-back. The keys
-// with no control on either page are still read from settings.json and still written back
-// unchanged: `read_controls` starts from the working copy and only overwrites what a control
-// stands for.
-//
-// Until 2026-12-03 this was five tabs and 56 inputs; the review's §4 says where each one went.
+// Settings, Advanced settings and Lip reading share one window, one working copy and
+// the same OK and Cancel buttons. Switching pages changes which controls are visible.
+// OK reads the controls on all three pages.
 enum : int {
     kIdOk = IDOK,
     kIdCancel = IDCANCEL,
@@ -2221,10 +2216,8 @@ struct DialogState {
     // tracked here — one HWND, because the pointer is only ever over one of them.
     HWND hot_button = nullptr;
 
-    // The button Enter presses and the one drawn as the default. OK, except on a first run with
-    // no model yet, when it is "Download speech model": docs/settings-review.md §5 wants the
-    // download to be the obvious next press, and a default button that is not the one Enter
-    // presses would be a lie in one direction or the other. Back to OK once the download starts.
+    // Use the same ID for the default button's appearance and the Enter key.
+    // Starting the speech model download switches the default back to OK.
     int default_id = IDOK;
     // Given the keyboard focus once the window is on screen; 0 for none.
     int initial_focus_id = 0;
@@ -2243,10 +2236,6 @@ std::wstring get_text(HWND h) {
     s.resize(copied > 0 ? static_cast<size_t>(copied) : 0u);
     return s;
 }
-
-// The numeric boxes that used to be here — the three stability numbers, the typing batch, its
-// delay and the paste wait, the pill's font size and three #AARRGGBB colours — went to the
-// settings file with the one-page layout (docs/settings-review.md §4), and so did their readers.
 
 // Store the value with each item since some lists include extra values from the file.
 LRESULT combo_add_value(HWND combo, const wchar_t* text, LPARAM value) {
@@ -2308,11 +2297,8 @@ struct Cursor {
     HWND add(const wchar_t* cls, const wchar_t* text, DWORD style, int logical_height, int id,
              DWORD ex = 0) {
         const int h = px(*st, logical_height);
-        // WS_CLIPSIBLINGS because the two pages are stacked in the same rectangle: without it,
-        // painting or erasing one page's control is free to scribble over the identically-placed
-        // control of the other page, and a hidden page's erase can blank a visible one. Created
-        // without WS_VISIBLE — `show_page` owns visibility, and a control that flashed up before
-        // its page was shown would be visible on the wrong page.
+        // Controls from different pages overlap. WS_CLIPSIBLINGS prevents one control
+        // from painting over another. Leave them hidden until show_page selects a page.
         HWND c = CreateWindowExW(ex, cls, text, WS_CHILD | WS_CLIPSIBLINGS | style, x, y, w, h,
                                  dlg, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), inst,
                                  nullptr);
@@ -2479,9 +2465,8 @@ void combo_add(HWND combo, const wchar_t* text) {
 
 // ─── The vocabulary list as text ────────────────────────────────────────────────────────────
 //
-// (The per-app rules had a text box here too, one `name.exe = method` per line. They went to the
-// settings file with the one-page layout: the pill already learns them — "learned from the pill"
-// in a policy's note — and nobody should have to write one by hand to get started.)
+// The vocabulary field stores one term per line. Per-app typing preferences are
+// separate entries in settings.json, which "Send another way" can update.
 
 std::wstring terms_to_text(const std::vector<std::string>& terms) {
     std::wstring out;
@@ -3809,11 +3794,8 @@ void set_default_button(HWND dlg, DialogState& st, int id) {
 // Repaint the dialog itself in `dark` (or out of it). Called when the window is created, when
 // the colour-scheme combo moves, and when Windows changes scheme while the dialog is open.
 //
-// Two separate mechanisms, neither of which covers the other, and both are needed for the window
-// not to end up half-dark: theme.h's per-window and per-control theming (the title bar, the
-// frames Windows draws), and the two brushes below (everything this file paints — the face and
-// the WM_CTLCOLOR* replies). There was a third, for the tab strip, which is the one common
-// control with no dark theme class; the one-page layout has no tabs.
+// Apply the theme to the title bar and control frames drawn by Windows. The dialog
+// uses its own brushes for the background and the WM_CTLCOLOR* replies.
 void apply_dialog_theme(HWND dlg, DialogState& st, bool dark) {
     st.dark = dark;
 
@@ -3963,8 +3945,7 @@ void load_controls(HWND dlg, DialogState& st) {
     combo_select_value(im, static_cast<LPARAM>(s.inject.method));
     CheckDlgButton(dlg, kIdPasteChord, s.paste_ctrl_shift_v_default ? BST_CHECKED : BST_UNCHECKED);
 
-    // Speech recognition. A first run — nothing chosen yet — opens on This PC
-    // (speech_choice_shown, docs/settings-review.md §5); a file that chose either keeps it.
+    // Show the saved speech mode, or "On this PC" until the user configures one.
     const ServerMode shown_mode = speech_choice_shown(s.server);
     CheckDlgButton(dlg, kIdServerModeLocal,
                    shown_mode == ServerMode::Local ? BST_CHECKED : BST_UNCHECKED);
@@ -4001,10 +3982,8 @@ void load_controls(HWND dlg, DialogState& st) {
                    s.overlay_hide_from_capture ? BST_CHECKED : BST_UNCHECKED);
     HWND th = GetDlgItem(dlg, kIdTheme);
     SendMessageW(th, CB_RESETCONTENT, 0, 0);
-    // Prose, not the enum's spelling: "system" in a settings file is unambiguous, and "system"
-    // in a combo box is a word the user has to guess the meaning of. Hand-picked colours are a
-    // settings-file matter now (docs/settings-review.md §4), offered here only to a file that
-    // already chose them, so that OK does not quietly throw them away.
+    // If the file selects custom colours, include that choice in the list so
+    // pressing OK preserves the theme.
     combo_add_value(th, L"follow Windows", static_cast<LPARAM>(ThemeMode::System));
     combo_add_value(th, L"light", static_cast<LPARAM>(ThemeMode::Light));
     combo_add_value(th, L"dark", static_cast<LPARAM>(ThemeMode::Dark));
@@ -4061,9 +4040,8 @@ void load_controls(HWND dlg, DialogState& st) {
 // Read every control back. Returns false with the offending control focused and a message box
 // already shown; the dialog then stays open.
 bool read_controls(HWND dlg, DialogState& st, Settings& out) {
-    // Start from the working copy, so every key with no control on either page — and there are
-    // many since the one-page layout (docs/settings-review.md §4) — goes back to the file as it
-    // came out of it.
+    // Start from the working copy to preserve settings without controls, including
+    // typing speed, clipboard restore delay, preview font and custom colours.
     Settings s = st.settings;
 
     // Snapshot export can include an unfinished configuration. OK checks readiness first.
@@ -4383,12 +4361,10 @@ void build_controls(HWND dlg, DialogState& st) {
     // How far the fields that belong to one of the two speech radios sit in from it.
     constexpr int kUnderRadio = 20;
 
-    // ── The Settings page (docs/settings-review.md §3) ──────────────────────────────────────
+    // ── The Settings page ───────────────────────────────────────────────────────────────────
     //
-    // Speech recognition first, because it is the one decision a new install cannot work
-    // without; everything else on the page tunes behaviour, and this decides whether there is
-    // any. This PC comes first and is what a first run selects (§5): someone who has just
-    // installed a dictation app has no speech service, and This PC needs only the download.
+    // The speech choice switches between first-use instructions for the local
+    // model and the service address, model, API key and preview timing.
     {
         Cursor c{dlg, inst, &st, kPageMain, col1_x, top, top, col_w};
         c.section(L"Speech recognition");
@@ -4488,8 +4464,8 @@ void build_controls(HWND dlg, DialogState& st) {
 
     // ── The Advanced page ───────────────────────────────────────────────────────────────────
     //
-    // docs/settings-review.md §4's "Advanced": unchanged controls, moved off the first page
-    // because the defaults are right for nearly everyone.
+    // Voice and lip reading have separate recording controls but share the storage
+    // folder selection and size limit.
     {
         Cursor c{dlg, inst, &st, kPageAdvanced, col1_x, top, top, col_w};
         c.section(L"Voice dictation");
@@ -4705,9 +4681,8 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 build_controls(hwnd, *st);
                 load_controls(hwnd, *st);
                 show_page(hwnd, *st, st->first_page);
-                // docs/settings-review.md §5. A first run has opened on This PC (load_controls);
-                // with no model yet, the download is the next press — focused, and the button
-                // Enter presses.
+                // If the local speech model is missing, focus the download button
+                // and let Enter start the download when the main page opens.
                 if (st->first_page == kPageMain && mode_of(hwnd) == ServerMode::ThisPc &&
                     IsWindowEnabled(GetDlgItem(hwnd, kIdModelDownload))) {
                     set_default_button(hwnd, *st, kIdModelDownload);

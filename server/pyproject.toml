@@ -59,13 +59,5 @@ silero = ["onnxruntime", "numpy"]
 [tool.setuptools]
 packages = ["kvit_asr"]
 
-# ─────────────────────────────────────────────────────────────────────────────────────────────
-# Tests are stdlib `unittest`, run as:
-#
-#     py -3.12 -m unittest discover -s server/tests -t server
-#
-# There is no pytest dependency and no [tool.pytest] section. The suite must be runnable in the
-# `mock` environment, which by construction has nothing installed, and a test runner that has to
-# be installed first would make the zero-dependency claim above untestable in the one
-# environment where it matters most.
-# ─────────────────────────────────────────────────────────────────────────────────────────────
+# The mock backend tests run with the standard library. The full suite uses
+# pytest for the stability fixtures. See server/README.md, section 7.

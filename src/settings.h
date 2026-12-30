@@ -257,10 +257,9 @@ struct ServerSettings {
     // This PC needs no address: the model is on the machine, so choosing it *is* configuring it.
     [[nodiscard]] bool configured() const { return mode == ServerMode::ThisPc || !url.empty(); }
 
-    // Whether the translator is asked for a live preview. On this PC, always: it costs nothing
-    // there, so the window offers the switch under a speech service only, where every preview
-    // sends the audio again (docs/settings-review.md §4). `live_preview` itself is kept as the
-    // choice for a service, so switching back finds it as it was.
+    // Local speech always updates the preview as the user speaks. A service can
+    // charge for repeated uploads, so preserve its preview preference even while
+    // the user dictates locally.
     [[nodiscard]] bool live_preview_in_effect() const {
         return mode == ServerMode::ThisPc || live_preview;
     }
@@ -331,10 +330,10 @@ struct TextAffix {
 // settings file that carried a megabyte of it would type a megabyte.
 inline constexpr size_t kMaxAffixBytes = 512;
 
-// ─── What a fresh install gets (docs/settings-review.md §2) ─────────────────────────────────
+// ─── First-run defaults ─────────────────────────────────────────────────────────────────────
 //
-// The app keeps both voice and lip reading text editable until the session ends.
-// The commit engine and the benchmarks have their own defaults.
+// The app keeps both voice and lip reading text editable until the session ends,
+// then pastes the draft. The commit engine and benchmarks have their own defaults.
 inline StabilityParams first_run_stability() {
     StabilityParams p;
     p.cadence = Cadence::EndOfSession;
@@ -526,9 +525,8 @@ std::string suggested_settings_file_name(const Settings& s);
 
 // ─── Sentence pauses and the session timeout in Settings ────────────────────────────────────
 //
-// The window offers a short list of durations rather than a box for milliseconds, which is not
-// a unit anyone thinks in (docs/settings-review.md §4). The file still holds milliseconds, and
-// any value it holds is offered too, so a hand-set 1200 survives a visit to the window.
+// Settings adds the saved duration to the presets if needed. For example, a custom
+// pause of 1200 ms remains selected when the user opens Settings and presses OK.
 inline constexpr uint32_t kSentencePausePresetsMs[] = {500, 800, 1000, 1500, 2000, 3000};
 inline constexpr uint32_t kStopListeningPresetsMs[] = {30000,  60000,  120000,
                                                        300000, 600000, 1800000};
@@ -541,21 +539,18 @@ std::string describe_duration_ms(uint32_t ms);
 // `presets` with `current` added in order when it is not already one of them.
 std::vector<uint32_t> duration_choices(const uint32_t* presets, size_t count, uint32_t current);
 
-// ─── What the one-page Settings window folds together (docs/settings-review.md §3–§5) ──────
+// ─── Diagnostic logging, vocabulary and speech selection ───────────────────────────────────
 //
-// "Keep a diagnostic log for bug reports": the one switch that replaced the log-level list and
-// the diagnostics-file box. It is the file switch. The level stays the file's, except that `off`
-// would make the switch write an empty file, so turning it on lifts `off` to `info`.
+// Enabling the log keeps the saved level unless it is off. In that case use info
+// so the log contains entries.
 void set_diagnostic_log(Settings& s, bool on);
 
-// "Vocabulary hints": the list is the switch. Words in it are sent to a speech service, so saving a
-// list with words in it turns `context.send` on; an empty list sends nothing whatever that key
-// says, and leaves it alone.
+// Saving vocabulary hints enables context.send. Clearing the list leaves the
+// flag unchanged because there are no terms to send.
 void set_vocabulary(Settings& s, std::vector<std::string> terms);
 
-// Which of the two speech choices the window shows selected when it opens. Whatever the file
-// chose — except that nothing chosen yet, which is a first run, shows This PC: a new install has
-// no speech service, and This PC needs nothing but the model download (§5).
+// Show "On this PC" for an unconfigured installation without changing how the
+// parser interprets older files that specify only a service address.
 ServerMode speech_choice_shown(const ServerSettings& server);
 
 // ─── The settings dialog ────────────────────────────────────────────────────────────────────

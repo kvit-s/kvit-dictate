@@ -1,8 +1,6 @@
 # Contributor agreement
 
-**This is not legal advice, and it has not been reviewed by a lawyer.** `release-plan.md` §5
-says a dual-licensing plan is worth twenty minutes of a real lawyer's time before the first
-binary ships; this file is the draft that conversation should start from, not its conclusion.
+**This draft is not legal advice, and it has not been reviewed by a lawyer.**
 
 By submitting a contribution to kvit-dictate — a pull request, a patch, a suggested edit, in
 any form and through any channel — you agree to the following.

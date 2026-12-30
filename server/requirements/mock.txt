@@ -18,8 +18,8 @@
 # CREATE IT (from the repository root):
 #   set UV_CACHE_DIR=D:\example\cache
 #   uv venv --python 3.12 envs\mock
-#   (nothing else — do not `uv pip install` anything here; an empty environment is what proves
-#    the zero-dependency claim, and the unittest suite must pass inside it)
+#   Keep this environment free of third-party packages to test the mock backend.
 #
-# RUN THE TESTS IN IT (-t makes server\ the import root, so `import kvit_asr` resolves):
-#   envs\mock\Scripts\python.exe -m unittest discover -s server\tests -t server
+# Run the mock backend tests from the repository root.
+#   envs\mock\Scripts\python.exe -m unittest discover -s server\tests -t server -p test_backends_mock.py
+# For the full suite, see server/README.md, section 7.
