@@ -34,20 +34,29 @@ $proc.StartInfo.CreateNoWindow = $true
 $proc.StartInfo.RedirectStandardInput = $true
 $proc.StartInfo.RedirectStandardOutput = $true
 try {
+    # On a UTF-8 console, as on GitHub Actions, Windows PowerShell writes a byte order mark
+    # to the helper before the first command. The helper reads it as a packet length.
+    if ([Console]::InputEncoding.GetPreamble().Length) {
+        [Console]::InputEncoding = [Text.UTF8Encoding]::new($false)
+    }
     if (!$proc.Start()) { throw 'Could not start the helper.' }
     $response = $proc.StandardOutput.ReadToEndAsync()
     $writer = [IO.BinaryWriter]::new($proc.StandardInput.BaseStream)
-    Send-CommandPacket @{do='load'; face=$Face}
-    Send-CommandPacket @{do='open'; folder=$folder; mode='Mouth silently'}
-    Send-CommandPacket @{do='take'; line=0}
-    Send-BlankFrames 0 5
-    Send-CommandPacket @{do='discard'}
-    Send-CommandPacket @{do='take'; line=0}
-    Send-BlankFrames 5 30
-    Send-CommandPacket @{do='keep'}
-    Send-BlankFrames 35 10
-    Send-CommandPacket @{do='halt'}
-    $writer.Close()
+    try {
+        Send-CommandPacket @{do='load'; face=$Face}
+        Send-CommandPacket @{do='open'; folder=$folder; mode='Mouth silently'}
+        Send-CommandPacket @{do='take'; line=0}
+        Send-BlankFrames 0 5
+        Send-CommandPacket @{do='discard'}
+        Send-CommandPacket @{do='take'; line=0}
+        Send-BlankFrames 5 30
+        Send-CommandPacket @{do='keep'}
+        Send-BlankFrames 35 10
+        Send-CommandPacket @{do='halt'}
+        $writer.Close()
+    } catch [IO.IOException] {
+        throw "The helper stopped early. $($response.Result)"
+    }
     if (!$proc.WaitForExit(15000)) { throw 'Timed out waiting for the helper.' }
     $events = @($response.Result.Split([char]10) | Where-Object { $_.Trim() } | ForEach-Object { $_ | ConvertFrom-Json })
     if ($proc.ExitCode -ne 0) { throw "Helper failed. $($events[-1].text)" }
