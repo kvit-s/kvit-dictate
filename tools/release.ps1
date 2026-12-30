@@ -16,6 +16,7 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $repo = 'kvit-s/kvit-dictate'
+$versionLine = 'project\(kvit-dictate VERSION (\d+\.\d+\.\d+) LANGUAGES CXX RC\)'
 $syncMessage = 'Cannot confirm that local main includes GitHub main. Sync main with GitHub before releasing.'
 
 function Invoke-ReleaseGit {
@@ -36,6 +37,53 @@ function Find-ReleaseRun($tag, $sha) {
     $runs | Where-Object { $_ -and $_.headBranch -ceq $tag } | Select-Object -First 1
 }
 
+function Find-BuildRuns($sha) {
+    # Builds started by this command or from the Actions page. They test without publishing.
+    $runs = Invoke-ReleaseHub run list --workflow release.yml --event workflow_dispatch --commit $sha `
+        --json 'databaseId,status,conclusion,url'
+    $runs | Where-Object { $_ }
+}
+
+function Watch-Run($run, $failure, $advice) {
+    & gh run watch $run.databaseId --repo $repo --interval 15 --compact --exit-status
+    if (!$LASTEXITCODE) { return }
+    # The watch also stops with an error when the connection drops.
+    $result = Invoke-ReleaseHub run view $run.databaseId --json 'status,conclusion,jobs'
+    if ($result.status -ne 'completed') {
+        throw "Lost contact with GitHub while following $($run.url). Run the same command again to keep following it."
+    }
+    if ($result.conclusion -eq 'success') { return }
+    $where = ''
+    foreach ($job in $result.jobs) {
+        foreach ($step in $job.steps) {
+            if (!$where -and $step.conclusion -in 'failure','cancelled','timed_out') { $where = " It stopped at '$($step.name)'." }
+        }
+    }
+    throw "$failure$where $advice See $($run.url)"
+}
+
+function Invoke-ReleaseBuild($tag, $sha) {
+    # Follow a build in progress and accept one that passed. Otherwise build this commit again.
+    $runs = @(Find-BuildRuns $sha)
+    $run = $runs | Where-Object { $_.status -ne 'completed' -or $_.conclusion -eq 'success' } | Select-Object -First 1
+    if (!$run) {
+        $known = @($runs | ForEach-Object { $_.databaseId })
+        & gh workflow run release.yml --ref main --repo $repo | Out-Null
+        if ($LASTEXITCODE) { throw "Could not start the GitHub build of $tag. No tag was created. Run Release $Kind again." }
+        for ($i = 0; $i -lt 30; $i++) {
+            $run = Find-BuildRuns $sha | Where-Object { $_.databaseId -notin $known } | Select-Object -First 1
+            if ($run) { break }
+            Start-Sleep -Seconds 4
+        }
+        if (!$run) {
+            throw "GitHub has not listed the build of $tag yet. Check https://github.com/$repo/actions/workflows/release.yml and run Release $Kind again."
+        }
+    }
+    Write-Host "GitHub builds and tests $tag before it is tagged  $($run.url)"
+    Watch-Run $run "$tag did not pass on GitHub." `
+        "No tag was created, so the version is still available. Commit a fix, or run Release $Kind again to retry the same commit."
+}
+
 function Watch-Release($tag, $sha) {
     # A tag can be visible before Actions lists its run.
     for ($i = 0; $i -lt 30; $i++) {
@@ -45,8 +93,8 @@ function Watch-Release($tag, $sha) {
     }
     if (!$run) { throw "$tag is on GitHub. Check https://github.com/$repo/actions/workflows/release.yml for the run." }
     Write-Host "GitHub Actions for $tag  $($run.url)"
-    & gh run watch $run.databaseId --repo $repo --interval 15 --compact --exit-status
-    if ($LASTEXITCODE) { throw "Check $($run.url) for the result. The tag is already on GitHub." }
+    Watch-Run $run "$tag is tagged, but its GitHub run failed, so it is not published." `
+        'A tag stays on its commit, so running this again cannot include a fix. Commit the fix on main and run it again for the next version. To retry the same commit, re-run the job on GitHub.'
     Confirm-ReleaseFiles $tag
 }
 
@@ -69,7 +117,7 @@ function Test-ReleaseHistory($main, $local) {
     $LASTEXITCODE -eq 0
 }
 
-function Assert-VersionCommit($parent, $head, $subject, $marker, $updated) {
+function Assert-VersionCommit($parent, $head, $subject, $updated) {
     # Check the exact change before pushing, including when resuming a failed push.
     if ((Invoke-ReleaseGit log -1 --format=%P $head) -ne $parent -or
         (Invoke-ReleaseGit log -1 --format=%s $head) -cne $subject -or
@@ -77,8 +125,8 @@ function Assert-VersionCommit($parent, $head, $subject, $marker, $updated) {
         throw 'Expected a single release commit changing only CMakeLists.txt.'
     }
     $diff = Invoke-ReleaseGit diff --no-ext-diff --unified=0 $parent $head '--' CMakeLists.txt
-    $changes = $diff | Where-Object { $_ -cmatch '^[-+]' } | Select-Object -Skip 2
-    if (($changes -join "`n") -cne "-$marker`n+$updated") {
+    $changes = @($diff | Where-Object { $_ -cmatch '^[-+]' } | Select-Object -Skip 2)
+    if ($changes.Count -ne 2 -or $changes[0] -cnotmatch "^-$versionLine$" -or $changes[1] -cne "+$updated") {
         throw 'The release commit must change only the version in CMakeLists.txt.'
     }
 }
@@ -163,7 +211,15 @@ function Show-ReleasePreview {
     if ($published -cnotmatch '^v\d+\.\d+\.\d+$') { throw 'Expected a stable release on GitHub.' }
     Write-Output "Published           $published"
     if ($published -ne "v$($versions.Base)") {
-        Write-Output "GitHub also has tag v$($versions.Base). Check its build before starting another release."
+        $run = Find-ReleaseRun "v$($versions.Base)" $versions.PreviousSha
+        if ($run -and $run.conclusion -in 'failure','cancelled','timed_out') {
+            Write-Output "v$($versions.Base) is tagged, but its GitHub run failed, so it is not published. $($run.url)"
+            if ((Invoke-ReleaseGit rev-parse refs/heads/main) -eq $versions.PreviousSha) {
+                Write-Output 'Commit a fix on main before starting the next release.'
+            }
+        } else {
+            Write-Output "GitHub also has tag v$($versions.Base). Check its build before starting another release."
+        }
     }
     Write-Output "Release patch       v$($versions.Patch)"
     Write-Output "Release minor       v$($versions.Minor)"
@@ -220,25 +276,28 @@ function Start-DictateRelease {
     $subject = "Release Kvit Dictate $tag"
     $file = Join-Path $PWD 'CMakeLists.txt'
     $original = [IO.File]::ReadAllText($file)
-    $marker = "project(kvit-dictate VERSION $base LANGUAGES CXX RC)"
     $updated = "project(kvit-dictate VERSION $next LANGUAGES CXX RC)"
     Write-Host "$previous -> $tag  ($Kind)"
 
-    # A failed atomic push leaves the version commit on top of the local changes.
+    # After a failed build, main already has the version it was trying to release.
+    $current = if ($original -cmatch "(?m)^$versionLine") { $Matches[1] }
+    if ($current -cnotin "$base", $versions.Patch, $versions.Minor) {
+        throw "Expected version $base in CMakeLists.txt. Check the project version before releasing."
+    }
+
+    # A failed push leaves the version commit on top of the local changes.
     # Validate just that commit against its parent, even when GitHub is further behind.
     $source = $head
     $resume = $head -ne $main -and (Invoke-ReleaseGit log -1 --format=%s $head) -ceq $subject
     if ($resume) {
         $source = Invoke-ReleaseGit rev-parse "$head^"
-        Assert-VersionCommit $source $head $subject $marker $updated
+        Assert-VersionCommit $source $head $subject $updated
         Write-Host "Resuming the push for $tag."
-    } elseif (!$original.Contains($marker)) {
-        throw "Expected version $base in CMakeLists.txt. Check the project version before releasing."
     }
     Show-LocalReleaseChanges $main $source
     if ($DryRun) {
         Show-UncommittedFiles $dirty
-        Write-Host "Dry run. GitHub Actions would build and publish $tag. Nothing was changed."
+        Write-Host "Dry run. GitHub Actions would build and test $tag, then publish it. Nothing was changed."
         return
     }
 
@@ -247,8 +306,8 @@ function Start-DictateRelease {
         (Get-UncommittedFiles) -or [IO.File]::ReadAllText($file) -cne $original) {
         throw 'The working tree changed during the release check. Run the command again.'
     }
-    if (!$resume) {
-        $contents = $original.Replace($marker, $updated)
+    if ($current -cne $next) {
+        $contents = $original.Replace($updated.Replace($next, $current), $updated)
         [IO.File]::WriteAllText($file, $contents)
         try {
             Invoke-ReleaseGit commit --only -m $subject '--' CMakeLists.txt
@@ -259,13 +318,19 @@ function Start-DictateRelease {
             throw
         }
         $head = Invoke-ReleaseGit rev-parse HEAD
-        Assert-VersionCommit $source $head $subject $marker $updated
+        Assert-VersionCommit $source $head $subject $updated
     }
-    # Both refs advance together, or neither does. Never replace an existing tag.
+    if ($head -ne $main) {
+        try { Invoke-ReleaseGit push --no-follow-tags origin "${head}:refs/heads/main" }
+        catch { throw "Could not confirm the push of main. Run Release $Kind again to resume. $_" }
+    }
+    Invoke-ReleaseBuild $tag $head
+    # The tag starts a second run, which publishes the files the first one tested.
+    # Never replace an existing tag.
     try {
-        Invoke-ReleaseGit push --atomic --no-follow-tags origin "${head}:refs/heads/main" "${head}:refs/tags/$tag"
+        Invoke-ReleaseGit push --no-follow-tags origin "${head}:refs/tags/$tag"
     } catch {
-        throw "Could not confirm the push of $tag. Run Release $Kind again to resume. $_"
+        throw "$tag passed, but its tag could not be pushed. Run Release $Kind again to resume. $_"
     }
     Watch-Release $tag $head
 }

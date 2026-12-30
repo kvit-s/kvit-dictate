@@ -7,6 +7,10 @@
 #   Actions → Release → Run workflow             build and test only; the files are kept as the
 #                                                run's artifact, and nothing is published
 #
+# tools/release.ps1 uses both. It starts a build of main without a tag, and pushes the tag only
+# when that build passes. The tag's run then publishes the files from that build instead of
+# building the same commit again.
+#
 # The tag must match the version in CMakeLists.txt's project() line (a suffix after `-` is
 # allowed), because that version is what the installer and both binaries are stamped with.
 name: Release
@@ -18,6 +22,7 @@ on:
 
 permissions:
   contents: write
+  actions: read      # fetch the files of an earlier run of this workflow
 
 concurrency:
   group: release-${{ github.ref }}
@@ -58,7 +63,44 @@ jobs:
           }
           Write-Host "version $version, ref $env:GITHUB_REF_NAME"
 
+      # Only a stable tag: a pre-release is stamped with its suffix, which an untagged build lacks.
+      - name: Use the files already tested for this commit
+        id: tested
+        if: github.ref_type == 'tag' && steps.version.outputs.pre == ''
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KD_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $v = $env:KD_VERSION
+          $id = gh run list --workflow release.yml --event workflow_dispatch --commit $env:GITHUB_SHA `
+            --status success --limit 1 --json databaseId --jq '.[].databaseId'
+          if ($LASTEXITCODE -ne 0 -or -not $id) {
+            Write-Host 'No tested build of this commit. Building it here.'
+            exit 0
+          }
+          gh run download $id --name "kvit-dictate-$v" --dir dist
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "The files of run $id are not available. Building the commit here."
+            if (Test-Path dist) { Remove-Item -Recurse -Force dist }
+            exit 0
+          }
+          $sums = @{}
+          foreach ($line in Get-Content dist/SHA256SUMS.txt) {
+            $hash, $name = $line -split '\s+', 2
+            $sums[$name] = $hash
+          }
+          foreach ($name in "kvit-dictate-$v-setup.exe", "kvit-dictate-$v-win-x64.zip", "kvit-dictate-$v-lips-x64.zip") {
+            if ((Get-FileHash -Algorithm SHA256 "dist/$name").Hash -ne $sums[$name]) {
+              throw "$name from run $id does not match its checksum"
+            }
+          }
+          Write-Host "Publishing the files tested in run $id."
+          "reused=true" >> $env:GITHUB_OUTPUT
+          exit 0
+
       - name: Tool versions
+        if: steps.tested.outputs.reused != 'true'
         shell: pwsh
         run: |
           (cmake --version)[0]
@@ -68,6 +110,7 @@ jobs:
       # Configure, build, test (a red build is never packaged), stage, check the static CRT and
       # the compiled-out spawn path, publish the on-device speech helper, then ZIP and installer.
       - name: Build, test and package
+        if: steps.tested.outputs.reused != 'true'
         shell: pwsh
         # Through the environment rather than spliced into the command, so a tag name is data.
         env:
@@ -77,6 +120,7 @@ jobs:
       # The script only warns when Inno Setup is missing, which is right on a developer machine
       # and wrong here: a release without its installer is not the release.
       - name: Check the three packages and write checksums
+        if: steps.tested.outputs.reused != 'true'
         shell: pwsh
         run: |
           $v = '${{ steps.version.outputs.version }}'
@@ -94,6 +138,7 @@ jobs:
           Get-ChildItem dist | Format-Table Name, Length
 
       - uses: actions/upload-artifact@v7
+        if: steps.tested.outputs.reused != 'true'
         with:
           name: kvit-dictate-${{ steps.version.outputs.version }}
           path: |

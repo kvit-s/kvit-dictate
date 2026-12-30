@@ -23,7 +23,7 @@ function Reset-ReleaseTest {
         origin = 'git@github.com:kvit-s/kvit-dictate.git'; files = @()
         tagged = $false; commits = 0; pushes = 0; watches = 0; fail = ''
         next = '1.9.10'; parent = 'source'; polls = 0; changes = @()
-        ancestry = 0
+        ancestry = 0; builds = @(); tag = 'release'; from = '1.9.9'; prior = ''
     }
     [IO.File]::WriteAllText($file, "# Example`r`n$fixtureLine`r`n")
 }
@@ -53,7 +53,7 @@ function git {
             "preview`trefs/tags/v2.0.0-rc1"
             if ($state.tagged) {
                 "object`trefs/tags/v$($state.next)"
-                "release`trefs/tags/v$($state.next)^{}"
+                "$($state.tag)`trefs/tags/v$($state.next)^{}"
             }
         }
         'commit' {
@@ -65,7 +65,8 @@ function git {
         }
         'log' {
             if ($args[1] -eq '--reverse') {
-                Assert-ReleaseTest (($args -join ' ') -ceq 'log --reverse --format=%H%x09%s source..local --') 'Wrong local log range or tab separator'
+                $last = $state.head -eq 'release' ? $state.parent : $state.head
+                Assert-ReleaseTest (($args -join ' ') -ceq "log --reverse --format=%H%x09%s $($state.remote)..$last --") 'Wrong local log range or tab separator'
                 if ($state.fail -eq 'dirty') { $state.files = @(' M README.md') }
                 "$('c' * 40)`tImprove microphone selection"
                 "$('d' * 40)`tFix settings"
@@ -80,15 +81,23 @@ function git {
             if ($args[1] -eq '--name-only') { 'CMakeLists.txt' }
             else {
                 '--- a/CMakeLists.txt'; '+++ b/CMakeLists.txt'; '@@ -2 +2 @@'
-                "-$fixtureLine"; "+$($fixtureLine.Replace('1.9.9', $state.next))"
+                "-$($fixtureLine.Replace('1.9.9', $state.from))"; "+$($fixtureLine.Replace('1.9.9', $state.next))"
                 if ($state.fail -eq 'edited') { '+unrelated change' }
             }
         }
         'push' {
-            Assert-ReleaseTest (($args -join ' ') -ceq "push --atomic --no-follow-tags origin release:refs/heads/main release:refs/tags/v$($state.next)") 'Unexpected push'
-            $state.pushes++
-            if ($state.fail -eq 'push') { $global:LASTEXITCODE = 1 }
-            else { $state.remote = 'release'; $state.tagged = $true }
+            $target = $args[-1]
+            Assert-ReleaseTest (($args -join ' ') -ceq "push --no-follow-tags origin $target") 'Unexpected push'
+            if ($target -ceq "$($state.head):refs/heads/main") {
+                $state.pushes++
+                if ($state.fail -eq 'push') { $global:LASTEXITCODE = 1 } else { $state.remote = $state.head }
+            } else {
+                Assert-ReleaseTest ($target -ceq "$($state.head):refs/tags/v$($state.next)") 'Unexpected push target'
+                Assert-ReleaseTest ($state.builds.Count -and $state.builds[0].conclusion -eq 'success' -and
+                    $state.builds[0].sha -eq $state.head) 'Tagged a commit that has not passed'
+                if ($state.fail -eq 'tag') { $global:LASTEXITCODE = 1 }
+                else { $state.tagged = $true; $state.tag = $state.head }
+            }
         }
         default { throw "Unexpected git call $args" }
     }
@@ -112,13 +121,42 @@ function gh {
             @{ url = 'https://example.org/release'; isDraft = $false; isPrerelease = $false
                assets = @($names | ForEach-Object { @{ name = $_ } }) } | ConvertTo-Json
         }
+        'workflow run' {
+            Assert-ReleaseTest (($args -join ' ') -ceq 'workflow run release.yml --ref main --repo kvit-s/kvit-dictate' -and
+                $state.remote -eq $state.head) 'Wrong build request'
+            if ($state.fail -eq 'dispatch') { $global:LASTEXITCODE = 1; return }
+            $state.builds = @(@{ databaseId = 100 + $state.builds.Count; status = 'queued'; conclusion = ''
+                url = 'https://example.org/build'; sha = $state.head }) + $state.builds
+        }
+        'run view' {
+            $id = $args[2]
+            $build = $state.builds | Where-Object { $_.databaseId -eq $id }
+            $run = $build ?? @{ status = 'completed'; conclusion = 'failure' }
+            @{ status = $run.status; conclusion = $run.conclusion; jobs = @(@{ steps = @(
+                @{ name = 'Tool versions'; conclusion = 'success' }
+                @{ name = 'Build, test and package'; conclusion = $run.conclusion }
+                @{ name = 'Publish the release'; conclusion = 'skipped' }) }) } | ConvertTo-Json -Depth 5
+        }
         'run list' {
+            if ($args -contains 'workflow_dispatch') {
+                $sha = $args[[array]::IndexOf($args, '--commit') + 1]
+                return (ConvertTo-Json @($state.builds | Where-Object { $_.sha -eq $sha }))
+            }
             $state.polls++
             if ($state.polls -eq 1) { return '[]' }
-            "[{`"headBranch`":`"v$($state.next)`",`"databaseId`":42,`"url`":`"https://example.org/run`",`"conclusion`":`"`"}]"
+            "[{`"headBranch`":`"v$($state.next)`",`"databaseId`":42,`"url`":`"https://example.org/run`",`"conclusion`":`"$($state.prior)`"}]"
         }
         'run watch' {
-            Assert-ReleaseTest ($args[2] -eq 42 -and $args -contains '--exit-status') 'Wrong workflow'
+            $id = $args[2]
+            $build = $state.builds | Where-Object { $_.databaseId -eq $id }
+            Assert-ReleaseTest (($build -or $args[2] -eq 42) -and $args -contains '--exit-status') 'Wrong workflow'
+            if ($build) {
+                if ($state.fail -eq 'offline') { $build.status = 'in_progress'; $global:LASTEXITCODE = 1; return }
+                $build.status = 'completed'
+                $build.conclusion = if ($state.fail -eq 'build') { 'failure' } else { 'success' }
+                if ($state.fail -eq 'build') { $global:LASTEXITCODE = 1 }
+                return
+            }
             $state.watches++
             if ($state.fail -eq 'ci') { $global:LASTEXITCODE = 1 } else { $state.latest = "v$($state.next)" }
         }
@@ -229,14 +267,57 @@ try {
     $state.fail = 'commit'
     Assert-ReleaseFailure 'commit failed'
     Assert-ReleaseTest ([IO.File]::ReadAllText($file).Contains($fixtureLine) -and !$state.pushes) 'Failed commit changed the version'
+    # A failed build leaves no tag. Another click builds the same commit again.
+    Reset-ReleaseTest
+    $state.fail = 'build'
+    Assert-ReleaseFailure "did not pass on GitHub. It stopped at 'Build, test and package'. No tag was created"
+    Assert-ReleaseFailure 'retry the same commit'
+    Assert-ReleaseTest (!$state.tagged -and $state.commits -eq 1 -and $state.pushes -eq 1 -and
+        $state.builds.Count -eq 2) 'Failed build was tagged or not retried'
+    # A fix committed on top keeps the version that is already in CMakeLists.txt.
+    $state.head = 'fix'; $state.fail = ''
+    Invoke-TestRelease patch
+    Assert-ReleaseTest ($state.tag -eq 'fix' -and $state.commits -eq 1 -and $state.pushes -eq 2 -and
+        $state.latest -eq 'v1.9.10') 'Fix after a failed build took another version'
+    # Switch from the failed patch to a minor version.
+    Reset-ReleaseTest
+    $state.fail = 'build'
+    Assert-ReleaseFailure 'did not pass'
+    $state.head = 'fix'; $state.fail = ''; $state.next = '1.10.0'; $state.from = '1.9.10'
+    Invoke-TestRelease minor
+    Assert-ReleaseTest ([IO.File]::ReadAllText($file) -cmatch 'VERSION 1\.10\.0 ') 'Minor version was not written after a failed patch'
+    # Interrupted commands pick up the same build and never start a duplicate.
+    foreach ($fail in 'offline', 'tag') {
+        Reset-ReleaseTest
+        $state.fail = $fail
+        Assert-ReleaseFailure ($fail -eq 'tag' ? 'tag could not be pushed' : 'Lost contact')
+        Assert-ReleaseTest (!$state.tagged) 'Tagged after an interruption'
+        $state.fail = ''
+        Invoke-TestRelease patch
+        Assert-ReleaseTest ($state.tagged -and $state.builds.Count -eq 1 -and $state.commits -eq 1 -and
+            $state.pushes -eq 1) 'Resuming repeated a step'
+    }
+    Reset-ReleaseTest
+    $state.fail = 'dispatch'
+    Assert-ReleaseFailure 'Could not start the GitHub build'
+    $state.fail = ''
+    Invoke-TestRelease patch
+    Assert-ReleaseTest ($state.tagged -and $state.commits -eq 1) 'Build request was not retried'
+    # The preview names a tag that failed and says when a fix is still missing.
+    Reset-ReleaseTest
+    $state.tagged = $true; $state.tag = 'source'; $state.polls = 1; $state.prior = 'failure'
+    $output = (Invoke-TestRelease preview) -join "`n"
+    Assert-ReleaseTest ($output -match 'v1\.9\.10 is tagged, but its GitHub run failed' -and
+        $output -match 'Commit a fix on main') 'Preview did not explain the failed tag'
     Reset-ReleaseTest
     $state.fail = 'ci'
-    Assert-ReleaseFailure 'already on GitHub'
+    Assert-ReleaseFailure 'is tagged, but its GitHub run failed'
+    Assert-ReleaseFailure 'Commit the fix on main'
     $state.fail = 'assets'
     Assert-ReleaseFailure 'SHA256SUMS.txt'
     $state.fail = 'reader'
     Assert-ReleaseFailure 'lips-x64.zip'
-    Assert-ReleaseTest ($state.pushes -eq 1 -and $state.watches -eq 2) 'Retry of tagged build pushed or watched again'
+    Assert-ReleaseTest ($state.pushes -eq 1 -and $state.watches -eq 3) 'Retry of tagged build pushed or watched again'
     Reset-ReleaseTest
     $state.branch = 'work'
     Assert-ReleaseFailure 'from main'

@@ -141,14 +141,18 @@ the command stops before changing the version. Sync `main` and try again.
 
 Add `-DryRun` to preview the version without changing anything. The script reads
 the highest stable tag on GitHub, updates only the version in `CMakeLists.txt`
-and pushes the local commits, the version commit and its tag together. GitHub
-Actions builds the app, runs the tests and publishes the installer, portable ZIP,
-lip reader ZIP and checksums. The command follows the run and checks that all
-four files appeared on the release.
+and pushes the local commits and the version commit. GitHub Actions then builds,
+tests and packages the app. When that passes, the command pushes the tag. The
+tag starts a second, short run, which publishes the installer, portable ZIP, lip
+reader ZIP and checksums from the first. The command follows both runs and
+checks that all four files appeared on the release.
 
 If the push or the connection to GitHub is interrupted, run the same command
-again. It resumes the pending push or checks the existing tag. If the build
-fails, open the run link to inspect the error and retry the job on GitHub.
+again. It continues from the step that was interrupted.
+
+If the build fails, no tag is created and the version stays available. Open the
+run link to inspect the error. Commit a fix and run the same command again, or
+run it without a new commit to build the same one again.
 Run `pwsh -NoProfile -File tests/release.ps1` to test the script with simulated
 Git and GitHub responses.
 

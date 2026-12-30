@@ -10,13 +10,13 @@
       "id": "release-patch",
       "label": "Release patch",
       "command": "pwsh -NoProfile -File tools/release.ps1 patch",
-      "description": "Publish the next patch, including unpushed commits on main. GitHub builds and tests it."
+      "description": "Publish the next patch, including unpushed commits on main, once GitHub has built and tested it."
     },
     {
       "id": "release-minor",
       "label": "Release minor",
       "command": "pwsh -NoProfile -File tools/release.ps1 minor",
-      "description": "Publish the next minor version, including unpushed commits on main. GitHub builds and tests it."
+      "description": "Publish the next minor version, including unpushed commits on main, once GitHub has built and tested it."
     }
   ]
 }
