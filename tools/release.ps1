@@ -16,6 +16,7 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $repo = 'kvit-s/kvit-dictate'
+$syncMessage = 'Cannot confirm that local main includes GitHub main. Sync main with GitHub before releasing.'
 
 function Invoke-ReleaseGit {
     $result = & git @args
@@ -46,24 +47,36 @@ function Watch-Release($tag, $sha) {
     Write-Host "GitHub Actions for $tag  $($run.url)"
     & gh run watch $run.databaseId --repo $repo --interval 15 --compact --exit-status
     if ($LASTEXITCODE) { throw "Check $($run.url) for the result. The tag is already on GitHub." }
+    Confirm-ReleaseFiles $tag
+}
 
+function Confirm-ReleaseFiles($tag) {
     $release = Invoke-ReleaseHub release view $tag --json 'url,assets,isDraft,isPrerelease'
     if ($release.isDraft -or $release.isPrerelease) { throw "$tag is not a public stable release." }
     $version = $tag.Substring(1)
-    foreach ($file in "kvit-dictate-$version-setup.exe", "kvit-dictate-$version-win-x64.zip", 'SHA256SUMS.txt') {
-        if ($release.assets.name -cnotcontains $file) { throw "$file is missing from $($release.url)" }
+    $names = @($release.assets | ForEach-Object { $_.name })
+    foreach ($file in "kvit-dictate-$version-setup.exe", "kvit-dictate-$version-win-x64.zip",
+            "kvit-dictate-$version-lips-x64.zip", 'SHA256SUMS.txt') {
+        if ($names -cnotcontains $file) { throw "$file is missing from $($release.url)" }
     }
-    Write-Host "Published $tag  $($release.url)"
+    Write-Host "$tag is published. $($release.url)"
 }
 
-function Assert-VersionCommit($main, $head, $subject, $marker, $updated) {
+function Test-ReleaseHistory($main, $local) {
+    if ($main -eq $local) { return $true }
+    # Use the live GitHub commit. A stale origin/main can't establish a fast-forward.
+    & git merge-base --is-ancestor $main $local 2>$null
+    $LASTEXITCODE -eq 0
+}
+
+function Assert-VersionCommit($parent, $head, $subject, $marker, $updated) {
     # Check the exact change before pushing, including when resuming a failed push.
-    if ((Invoke-ReleaseGit log -1 --format=%P $head) -ne $main -or
+    if ((Invoke-ReleaseGit log -1 --format=%P $head) -ne $parent -or
         (Invoke-ReleaseGit log -1 --format=%s $head) -cne $subject -or
-        ((Invoke-ReleaseGit diff --name-only $main $head) -join ',') -cne 'CMakeLists.txt') {
-        throw 'Local main differs from GitHub. Sync main first, then run the release again.'
+        ((Invoke-ReleaseGit diff --name-only $parent $head) -join ',') -cne 'CMakeLists.txt') {
+        throw 'Expected a single release commit changing only CMakeLists.txt.'
     }
-    $diff = Invoke-ReleaseGit diff --no-ext-diff --unified=0 $main $head '--' CMakeLists.txt
+    $diff = Invoke-ReleaseGit diff --no-ext-diff --unified=0 $parent $head '--' CMakeLists.txt
     $changes = $diff | Where-Object { $_ -cmatch '^[-+]' } | Select-Object -Skip 2
     if (($changes -join "`n") -cne "-$marker`n+$updated") {
         throw 'The release commit must change only the version in CMakeLists.txt.'
@@ -100,8 +113,8 @@ function Format-ReleaseChange([string]$entry) {
     if ($sha -cnotmatch '^[0-9a-f]{40}$') { throw 'Invalid commit in the release comparison.' }
     if (!$title -or $title -match '^kvit-agent\(') {
         # Automatic commit titles describe the session, not the changed files.
-        $paths = @(& git show --format= --name-only $sha '--' 2>$null)
-        if ($LASTEXITCODE -or !$paths.Count) {
+        $paths = @(& git show --first-parent --format= --name-only $sha '--' 2>$null)
+        if ($LASTEXITCODE) {
             $paths = @(& gh api "repos/$repo/commits/$sha" --jq '.files[].filename')
             if ($LASTEXITCODE) { throw "Could not list the files in $sha." }
         }
@@ -110,6 +123,38 @@ function Format-ReleaseChange([string]$entry) {
         if (!$title) { $title = 'No files changed' }
     }
     "  - $title ($($sha.Substring(0, 7)))"
+}
+
+function Show-LocalReleaseChanges($main, $local) {
+    if ($main -eq $local) { return }
+    Write-Output "`nLocal commits to publish with the release"
+    foreach ($entry in (Invoke-ReleaseGit log --reverse '--format=%H%x09%s' "$main..$local" '--')) {
+        Format-ReleaseChange $entry
+    }
+}
+
+function Get-UncommittedFiles {
+    # Show individual files in new folders and keep non-ASCII paths readable.
+    Invoke-ReleaseGit -c core.quotePath=false status --porcelain --untracked-files=all
+}
+
+function Show-UncommittedFiles($files) {
+    if (!$files) { return }
+    $branch = Invoke-ReleaseGit rev-parse --abbrev-ref HEAD
+    Write-Output "`nUncommitted files on $branch"
+    if ($branch -ceq 'main') { Write-Output 'Commit or set aside these changes before releasing.' }
+    else { Write-Output 'These files are in the current checkout. Releases run from main.' }
+
+    foreach ($entry in $files) {
+        # Git reports the staged change first and the unstaged change second.
+        $code = $entry.Substring(0, 2)
+        $label = if ($code -eq '??') { 'untracked' }
+            elseif ($code -match 'U|AA|DD') { 'conflict' }
+            elseif ($code[0] -eq ' ') { 'unstaged' }
+            elseif ($code[1] -eq ' ') { 'staged' }
+            else { 'staged and unstaged' }
+        Write-Output "  - $($entry.Substring(3)) ($label)"
+    }
 }
 
 function Show-ReleasePreview {
@@ -138,32 +183,27 @@ function Show-ReleasePreview {
     }
 
     $local = Invoke-ReleaseGit rev-parse refs/heads/main
-    if ($local -ne $versions.Main) {
-        $pending = @(& git log --reverse '--format=%H%09%s' "$($versions.Main)..$local" '--' 2>$null)
-        if (!$LASTEXITCODE -and $pending.Count) {
-            Write-Output "`nLocal changes to push before releasing"
-            foreach ($entry in $pending) { Format-ReleaseChange $entry }
-        } else {
-            Write-Output 'Local main differs from GitHub. Sync main before publishing.'
-        }
-    }
+    if (Test-ReleaseHistory $versions.Main $local) { Show-LocalReleaseChanges $versions.Main $local }
+    else { Write-Output $syncMessage }
+    Show-UncommittedFiles (Get-UncommittedFiles)
 }
 
 function Start-DictateRelease {
     if ((Invoke-ReleaseGit rev-parse --abbrev-ref HEAD) -cne 'main') {
-        throw 'Run a release from Home on main.'
+        throw 'Run the release from main.'
     }
-    $dirty = Invoke-ReleaseGit status --porcelain
-    if ($dirty -and !$DryRun) { throw 'Save the pending changes on main before releasing.' }
+    $dirty = Get-UncommittedFiles
+    if ($dirty -and !$DryRun) { throw 'Commit or set aside the pending changes on main. Preview release lists the files.' }
     $head = Invoke-ReleaseGit rev-parse HEAD
     $versions = Get-ReleaseVersions
     $main = $versions.Main
+    if (!(Test-ReleaseHistory $main $head)) { throw $syncMessage }
     $base = $versions.Base
     $previous = "v$base"
     $previousSha = $versions.PreviousSha
     $latest = (Invoke-ReleaseHub release view --json tagName).tagName
     if ($head -eq $previousSha) {
-        if ($latest -eq $previous) { Write-Host "$previous is published. Nothing has changed since then." }
+        if ($latest -eq $previous) { Confirm-ReleaseFiles $previous }
         elseif ($DryRun) { Write-Host "$previous is already tagged. The command would follow its GitHub run." }
         else { Watch-Release $previous $head }
         return
@@ -184,24 +224,30 @@ function Start-DictateRelease {
     $updated = "project(kvit-dictate VERSION $next LANGUAGES CXX RC)"
     Write-Host "$previous -> $tag  ($Kind)"
 
-    if ($head -ne $main) {
-        Assert-VersionCommit $main $head $subject $marker $updated
+    # A failed atomic push leaves the version commit on top of the local changes.
+    # Validate just that commit against its parent, even when GitHub is further behind.
+    $source = $head
+    $resume = $head -ne $main -and (Invoke-ReleaseGit log -1 --format=%s $head) -ceq $subject
+    if ($resume) {
+        $source = Invoke-ReleaseGit rev-parse "$head^"
+        Assert-VersionCommit $source $head $subject $marker $updated
         Write-Host "Resuming the push for $tag."
     } elseif (!$original.Contains($marker)) {
         throw "Expected version $base in CMakeLists.txt. Check the project version before releasing."
     }
+    Show-LocalReleaseChanges $main $source
     if ($DryRun) {
-        if ($dirty) { Write-Warning 'A release will require a clean working tree.' }
+        Show-UncommittedFiles $dirty
         Write-Host "Dry run. GitHub Actions would build and publish $tag. Nothing was changed."
         return
     }
 
-    if ($head -eq $main) {
-        if ((Invoke-ReleaseGit rev-parse --abbrev-ref HEAD) -cne 'main' -or
-            (Invoke-ReleaseGit rev-parse HEAD) -ne $head -or
-            (Invoke-ReleaseGit status --porcelain) -or [IO.File]::ReadAllText($file) -cne $original) {
-            throw 'The working tree changed during the release check. Run the command again.'
-        }
+    if ((Invoke-ReleaseGit rev-parse --abbrev-ref HEAD) -cne 'main' -or
+        (Invoke-ReleaseGit rev-parse HEAD) -ne $head -or
+        (Get-UncommittedFiles) -or [IO.File]::ReadAllText($file) -cne $original) {
+        throw 'The working tree changed during the release check. Run the command again.'
+    }
+    if (!$resume) {
         $contents = $original.Replace($marker, $updated)
         [IO.File]::WriteAllText($file, $contents)
         try {
@@ -213,7 +259,7 @@ function Start-DictateRelease {
             throw
         }
         $head = Invoke-ReleaseGit rev-parse HEAD
-        Assert-VersionCommit $main $head $subject $marker $updated
+        Assert-VersionCommit $source $head $subject $marker $updated
     }
     # Both refs advance together, or neither does. Never replace an existing tag.
     try {
@@ -231,13 +277,17 @@ Push-Location (Join-Path $PSScriptRoot '..')
 try {
     if ($Kind -eq 'preview') {
         Show-ReleasePreview
-        return
+        exit 0
     }
     try { $acquired = $lock.WaitOne(0) }
     catch [Threading.AbandonedMutexException] { $acquired = $true }
     if (!$acquired) { throw 'A Kvit Dictate release command is already running.' }
     try { Start-DictateRelease }
     finally { $lock.ReleaseMutex() }
+} catch {
+    # The command panel displays PowerShell's colour escapes and stack trace literally.
+    [Console]::Error.WriteLine("Release stopped. $($_.Exception.Message)")
+    exit 1
 } finally {
     Pop-Location
     $lock.Dispose()

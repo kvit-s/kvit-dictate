@@ -125,10 +125,14 @@ Use PowerShell 7, Git and the GitHub CLI with write access to the repository.
 Run `pwsh -NoProfile -File tools/release.ps1 preview` from the project folder
 to see the next patch and minor versions without publishing. The preview lists
 commits on GitHub's `main` since the latest published release and links to the
-full comparison. It lists local commits awaiting a push separately.
+full comparison. It lists local commits awaiting a push separately. If there
+are uncommitted files in your checkout, the preview shows the branch and each
+file's status. Commit or set aside those changes on `main` before releasing.
 
-To publish, start on a clean `main` after pushing the changes you want to release
-to GitHub. Either command below starts the release immediately.
+Start on a clean `main`. Both commands below publish **all local commits on
+`main`**, including any you haven't pushed to GitHub. Check the preview first.
+If Git can't verify that local `main` includes every commit on GitHub's `main`,
+the command stops before changing the version. Sync `main` and try again.
 
 | Command | Example starting at 1.0.1 |
 |---|---|
@@ -137,9 +141,10 @@ to GitHub. Either command below starts the release immediately.
 
 Add `-DryRun` to preview the version without changing anything. The script reads
 the highest stable tag on GitHub, updates only the version in `CMakeLists.txt`
-and pushes that commit and its tag together. GitHub Actions builds the app, runs
-the tests and publishes the installer, portable ZIP and checksums. The command
-follows the run and checks that all three files appeared on the release.
+and pushes the local commits, the version commit and its tag together. GitHub
+Actions builds the app, runs the tests and publishes the installer, portable ZIP,
+lip reader ZIP and checksums. The command follows the run and checks that all
+four files appeared on the release.
 
 If the push or the connection to GitHub is interrupted, run the same command
 again. It resumes the pending push or checks the existing tag. If the build
