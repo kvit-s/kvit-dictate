@@ -97,6 +97,30 @@ before you press Esc. Use a service you trust. Choosing **On this PC** disables 
 | `timeout_ms` | `3000` | Maximum wait for a reply. |
 | `max_bytes` | `4000` | Larger chunks stay unchanged. |
 
+## Typing and pasting
+
+Open **Settings → Advanced settings → Typing** to choose how Dictate sends
+text by default. **Paste** uses the clipboard. **Type with keys** simulates
+keystrokes, which can help on a remote desktop without a shared clipboard.
+
+Open **Rules for particular apps** to set a different method for a program.
+Under **Add an app**, use **Choose an open window** to find it by title.
+Dictate selects the existing rule or adds one using the current default.
+If the program isn't open, type its filename (for example, `writer.exe`)
+or use **Browse**, then click **Add**.
+
+Select a program in the list to choose **Paste from the clipboard**,
+**Type using simulated keys** or **Turn off dictation in this app**.
+Click **OK** to save your changes.
+
+Dictate saves the program's filename and discards the window titles when
+you close the picker. The rule applies to every program window with that
+filename, including every tab in a browser.
+
+The list also includes rules Dictate saves when you use **Send another way**.
+To return a program to the default, select it, click **Remove rule** and
+click **OK**.
+
 ## Text before and after dictation
 
 In **Advanced settings → Wrap the dictated text**, set **Before** and **After**

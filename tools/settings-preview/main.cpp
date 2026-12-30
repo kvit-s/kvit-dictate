@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 // kd_settings_preview — a picture of the Settings window, from a settings file you name.
 //
-//     kd_settings_preview --settings C:\temp\try.json --page main|advanced --out shot.png
+//     kd_settings_preview --settings C:\temp\try.json --page main|advanced|rules|lips --out shot.png
 //     kd_settings_preview --recordings FIXTURE_FOLDER --out shot.png
 //
 // Opens the real dialog (show_settings_dialog) on the file given, never on the user's own
@@ -49,6 +49,7 @@ constexpr wchar_t kDialogClass[] = L"kvit-dictate.settings";
 constexpr UINT kTickMs = 400;
 
 const wchar_t* g_page_button = nullptr;  // how the button to the page begins, null for the first page
+bool g_rules = false;
 std::wstring g_out;
 int g_tick = 0;
 bool g_saved = false;
@@ -146,7 +147,8 @@ void CALLBACK on_tick(HWND, UINT, UINT_PTR, DWORD) {
     HWND dlg = reinterpret_cast<HWND>(kd::open_settings_dialog_window());
     if (dlg == nullptr) return;
     ++g_tick;
-    if (g_tick == 1 && g_page_button != nullptr) {
+    if (g_tick == 2 && g_rules) g_page_button = L"Rules for particular apps";
+    if ((g_tick == 1 && g_page_button) || (g_tick == 2 && g_rules)) {
         HWND button = nullptr;
         EnumChildWindows(dlg, find_page_button, reinterpret_cast<LPARAM>(&button));
         if (button != nullptr) {
@@ -182,7 +184,8 @@ int wmain(int argc, wchar_t** argv) {
         else if (key == L"--out") g_out = argv[i + 1];
         else if (key == L"--page") {
             const std::wstring page = argv[i + 1];
-            if (page == L"advanced") g_page_button = L"Advanced settings";
+            g_rules = page == L"rules";
+            if (page == L"advanced" || g_rules) g_page_button = L"Advanced settings";
             if (page == L"lips") g_page_button = L"Lip reading \x203A";
         } else if (key == L"--lip-session") scene = argv[i + 1];
         else if (key == L"--colours") dark = std::wstring(argv[i + 1]) == L"dark";
@@ -207,7 +210,7 @@ int wmain(int argc, wchar_t** argv) {
     if (settings_path.empty() || g_out.empty()) {
         std::fwprintf(stderr,
                       L"usage: kd_settings_preview --settings FILE --out FILE.png "
-                      L"[--page main|advanced|lips]\n"
+                      L"[--page main|advanced|rules|lips]\n"
                       L"       kd_settings_preview --lip-session SCENE --colours light|dark --out FILE.png\n");
         return 2;
     }

@@ -1345,9 +1345,7 @@ bool TargetIdentity::same_as(const TargetIdentity& other) const noexcept {
            process_id == other.process_id;
 }
 
-namespace {
-
-std::string process_name_of(DWORD pid, uint32_t* os_error) {
+std::string process_name_of(uint32_t pid, uint32_t* os_error) {
     HANDLE raw = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     if (raw == nullptr) {
         if (os_error != nullptr) *os_error = GetLastError();
@@ -1365,8 +1363,6 @@ std::string process_name_of(DWORD pid, uint32_t* os_error) {
     const std::wstring_view base = (slash == std::wstring_view::npos) ? full : full.substr(slash + 1);
     return ascii_lower(utf8::from_utf16_or_empty(base));
 }
-
-}  // namespace
 
 Result<TargetIdentity> capture_foreground_target() {
     HWND fg = GetForegroundWindow();

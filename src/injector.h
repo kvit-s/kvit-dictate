@@ -141,6 +141,10 @@ struct TargetIdentity {
     [[nodiscard]] bool same_as(const TargetIdentity& other) const noexcept;
 };
 
+// Both the open-window picker and dictation match rules by the executable filename.
+// Returns an empty string if the process has exited or Windows denies the query.
+std::string process_name_of(uint32_t pid, uint32_t* os_error = nullptr);
+
 // Capture the current foreground target. Called once at hotkey press.
 Result<TargetIdentity> capture_foreground_target();
 

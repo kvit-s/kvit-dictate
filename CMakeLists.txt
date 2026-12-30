@@ -550,6 +550,7 @@ if(KD_BUILD_TESTS)
         tests/test_overlay.cpp
         tests/test_tray_icon.cpp
         tests/test_settings.cpp
+        tests/test_app_rules.cpp
         tests/test_corpus.cpp
         tests/test_webcam.cpp
         tests/test_recordings.cpp

@@ -51,6 +51,7 @@
 // out of windows.h by WIN32_LEAN_AND_MEAN.
 #include <commdlg.h>
 #include <commctrl.h>
+#include <dwmapi.h>
 #include <shlobj.h>
 #include <uxtheme.h>
 #include <wrl/client.h>
@@ -674,6 +675,13 @@ std::filesystem::path known_folder(REFKNOWNFOLDERID id) {
     if (SUCCEEDED(hr) && raw) result = raw;
     if (raw) CoTaskMemFree(raw);
     return result;
+}
+
+// Match the executable name reported by the injector. Leave non-ASCII UTF-8 bytes intact.
+void lowercase_app_name(std::string& name) {
+    for (char& c : name) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
 }
 
 }  // namespace
@@ -1742,8 +1750,7 @@ Result<Settings> parse_settings(std::string_view json_text) {
             }
             // Keyed on the executable name, lowercased (injector.h): not the window title, which
             // changes with the document, and not the window class, which Electron apps share.
-            std::transform(p.process_name.begin(), p.process_name.end(), p.process_name.begin(),
-                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            lowercase_app_name(p.process_name);
             s.app_policies.push_back(std::move(p));
         }
     }
@@ -2008,9 +2015,8 @@ constexpr wchar_t kDialogClass[] = L"kvit-dictate.settings";
 
 // ─── Settings pages ─────────────────────────────────────────────────────────────────────────
 //
-// Settings, Advanced settings and Lip reading share one window, one working copy and
-// the same OK and Cancel buttons. Switching pages changes which controls are visible.
-// OK reads the controls on all three pages.
+// All pages share one window, one working copy and the same OK and Cancel buttons.
+// Switching pages changes which controls are visible.
 enum : int {
     kIdOk = IDOK,
     kIdCancel = IDCANCEL,
@@ -2096,6 +2102,22 @@ enum : int {
     kIdMicCheck,
     kIdMicMeter,
     kIdMicStatus,
+    kIdAppRules,
+    kIdRulesBack,
+    kIdRuleList,
+    kIdRemoveRule,
+    kIdRuleDefault,
+    kIdOpenApps,
+    kIdAppName,
+    kIdBrowseApp,
+    kIdAddApp,
+    kIdAppHint,
+    kIdSelectedApp,
+    kIdRulePaste,
+    kIdRuleType,
+    kIdRuleOff,
+    kIdRuleShift,
+    kIdShiftHint,
     // The line under each section heading. They share the id: WM_CTLCOLORSTATIC colours them all.
     kIdRule,
     // Explanations with a fixed text. They share the id for the same reason.
@@ -2105,7 +2127,8 @@ enum : int {
 constexpr int kPageMain = 0;
 constexpr int kPageAdvanced = 1;
 constexpr int kPageLips = 2;
-constexpr int kPageCount = 3;
+constexpr int kPageRules = 3;
+constexpr int kPageCount = 4;
 
 // Posted by the Test worker when it has an answer. wParam is the generation the request was
 // issued under, so a reply for a URL the user has since edited is discarded instead of
@@ -2158,6 +2181,7 @@ struct DialogState {
     const ModelManifest* manifest = nullptr;
     std::vector<audio::DeviceInfo> devices;  // parallel to the audio combo's items, minus item 0
     std::vector<webcam::Device> cameras;
+    std::vector<std::string> open_apps;  // filenames in drop-down order, excluding the prompt
     std::unique_ptr<MicrophoneCheck> mic;
     std::vector<HWND> page_controls[kPageCount];
     std::vector<HWND> service_controls;
@@ -2464,9 +2488,6 @@ void combo_add(HWND combo, const wchar_t* text) {
 }
 
 // ─── The vocabulary list as text ────────────────────────────────────────────────────────────
-//
-// The vocabulary field stores one term per line. Per-app typing preferences are
-// separate entries in settings.json, which "Send another way" can update.
 
 std::wstring terms_to_text(const std::vector<std::string>& terms) {
     std::wstring out;
@@ -3501,7 +3522,7 @@ void frame_rect(HDC dc, const RECT& rc, uint32_t colour) {
     FrameRect(dc, &rc, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
 }
 
-void paint_edit_border(HWND hwnd) {
+void paint_field_border(HWND hwnd) {
     const theme::DialogPalette& p = theme::dialog_palette(true);
     RECT window{};
     GetWindowRect(hwnd, &window);
@@ -3582,7 +3603,7 @@ LRESULT CALLBACK edit_subclass(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_P
             if (st->dark && GetWindowTextLengthW(hwnd) == 0) InvalidateRect(hwnd, nullptr, FALSE);
             [[fallthrough]];
         case WM_NCPAINT:
-            if (st->dark) paint_edit_border(hwnd);
+            if (st->dark) paint_field_border(hwnd);
             break;
         // Everything that can change the text of a box. EN_CHANGE would be shorter, but a
         // multi-line edit does not send it for WM_SETTEXT.
@@ -3605,6 +3626,17 @@ LRESULT CALLBACK edit_subclass(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_P
             break;
     }
     return r;
+}
+
+LRESULT CALLBACK list_border_subclass(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id,
+                                      DWORD_PTR ref) {
+    if (msg == WM_NCDESTROY) RemoveWindowSubclass(hwnd, list_border_subclass, id);
+    const LRESULT result = DefSubclassProc(hwnd, msg, wp, lp);
+    if ((msg == WM_NCPAINT || msg == WM_SETFOCUS || msg == WM_KILLFOCUS) &&
+        reinterpret_cast<DialogState*>(ref)->dark) {
+        paint_field_border(hwnd);
+    }
+    return result;
 }
 
 // Windows paints the list into a bitmap, the border is drawn over it there, and the result goes
@@ -3773,7 +3805,9 @@ void restyle_push_buttons(HWND dlg, DialogState& st) {
                                 kIdLipsDownload, kIdLipsTune,        kIdLipsForget,
                                 kIdLipsImport,   kIdLipsExport,      kIdMicrophonePrivacy,
                                 kIdMicCheck,      kIdChooseFolder,    kIdDefaultFolder,
-                                kIdOpenLogs,      kIdOpenRecordings};
+                                kIdOpenLogs,      kIdOpenRecordings,  kIdAppRules,
+                                kIdRulesBack,     kIdRemoveRule,      kIdBrowseApp,
+                                kIdAddApp};
     for (const int id : push_buttons) {
         HWND h = GetDlgItem(dlg, id);
         if (h == nullptr) continue;
@@ -3835,6 +3869,9 @@ void apply_dialog_theme(HWND dlg, DialogState& st, bool dark) {
                 RedrawWindow(child, nullptr, nullptr, RDW_FRAME | RDW_INVALIDATE);
             } else if (_wcsicmp(cls, L"ComboBox") == 0) {
                 SetWindowSubclass(child, combo_subclass, 1, state);
+            } else if (GetDlgCtrlID(child) == kIdRuleList) {
+                SetWindowSubclass(child, list_border_subclass, 1, state);
+                RedrawWindow(child, nullptr, nullptr, RDW_FRAME | RDW_INVALIDATE);
             } else if (_wcsicmp(cls, PROGRESS_CLASSW) == 0) {
                 SetWindowSubclass(child, meter_subclass, 1, state);
             }
@@ -3871,6 +3908,222 @@ void refresh_dialog_theme(HWND dlg, DialogState& st) {
     const auto chosen = static_cast<ThemeMode>(combo_selected_value(
         GetDlgItem(dlg, kIdTheme), static_cast<LPARAM>(ThemeMode::System)));
     apply_dialog_theme(dlg, st, theme_paints_dark(chosen, theme::system_prefers_dark()));
+}
+
+// ─── Rules for particular apps ──────────────────────────────────────────────────────────────
+//
+// Keep the list in file order. Edit the dialog's copy of each AppPolicy directly so notes
+// (including those from "Send another way") and inactive options survive a change of method.
+InjectMethod selected_method(HWND dlg) {
+    return static_cast<InjectMethod>(combo_selected_value(
+        GetDlgItem(dlg, kIdInjectMethod), static_cast<LPARAM>(InjectMethod::Clipboard)));
+}
+
+const wchar_t* rule_method(const AppPolicy& rule) {
+    if (!rule.supported) return L"Off";
+    return rule.method == InjectMethod::Clipboard ? L"Paste" : L"Type";
+}
+
+void draw_app_rule(const DialogState& st, const DRAWITEMSTRUCT& item) {
+    if (item.itemID >= st.settings.app_policies.size()) return;
+    const AppPolicy& rule = st.settings.app_policies[item.itemID];
+    const bool selected = (item.itemState & ODS_SELECTED) != 0;
+    const auto& colors = theme::dialog_palette(st.dark);
+    HDC dc = item.hDC;
+    const int saved = SaveDC(dc);
+    SetDCBrushColor(dc, selected ? GetSysColor(COLOR_HIGHLIGHT) : colors.field);
+    FillRect(dc, &item.rcItem, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, selected ? GetSysColor(COLOR_HIGHLIGHTTEXT) : colors.field_text);
+    SelectObject(dc, st.font);
+    RECT r = item.rcItem;
+    InflateRect(&r, -px(st, 8), 0);
+    constexpr UINT style = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX;
+    DrawTextW(dc, rule_method(rule), -1, &r, style | DT_RIGHT);
+    r.right -= px(st, 54);
+    DrawTextW(dc, wide(rule.process_name).c_str(), -1, &r, style | DT_END_ELLIPSIS);
+    if (item.itemState & ODS_FOCUS) DrawFocusRect(dc, &item.rcItem);
+    RestoreDC(dc, saved);
+}
+
+size_t selected_rule(HWND dlg) {
+    return static_cast<size_t>(SendDlgItemMessageW(dlg, kIdRuleList, LB_GETCURSEL, 0, 0));
+}
+
+void show_selected_rule(HWND dlg, const DialogState& st) {
+    const auto& rules = st.settings.app_policies;
+    const size_t index = selected_rule(dlg);
+    const AppPolicy* rule = index < rules.size() ? &rules[index] : nullptr;
+    SetDlgItemTextW(dlg, kIdSelectedApp, rule ? wide(rule->process_name).c_str()
+                                             : L"Add an app to choose how it receives text.");
+    EnableWindow(GetDlgItem(dlg, kIdSelectedApp), rule != nullptr);
+    for (int id : {kIdRemoveRule, kIdRulePaste, kIdRuleType, kIdRuleOff}) {
+        EnableWindow(GetDlgItem(dlg, id), rule != nullptr);
+    }
+    int checked = 0;
+    if (rule) {
+        checked = rule->method == InjectMethod::Clipboard ? kIdRulePaste : kIdRuleType;
+        if (!rule->supported) checked = kIdRuleOff;
+    }
+    CheckRadioButton(dlg, kIdRulePaste, kIdRuleOff, checked);
+    const bool paste = checked == kIdRulePaste;
+    const bool all = IsDlgButtonChecked(dlg, kIdPasteChord) == BST_CHECKED;
+    EnableWindow(GetDlgItem(dlg, kIdRuleShift), paste && !all);
+    const bool shift = paste && (all || rule->use_ctrl_shift_v);
+    CheckDlgButton(dlg, kIdRuleShift, shift ? BST_CHECKED : BST_UNCHECKED);
+    const wchar_t* hint = all ? L"You chose Ctrl+Shift+V for every app under Typing."
+                              : L"Dictate already uses Ctrl+Shift+V in recognized terminals.";
+    SetDlgItemTextW(dlg, kIdShiftHint, paste ? hint : L"");
+}
+
+void refresh_rules(HWND dlg, const DialogState& st, size_t index) {
+    const auto& rules = st.settings.app_policies;
+    const auto caption = L"Rules for particular apps (" + std::to_wstring(rules.size()) + L") \x203A";
+    SetDlgItemTextW(dlg, kIdAppRules, caption.c_str());
+    HWND list = GetDlgItem(dlg, kIdRuleList);
+    const auto top = SendMessageW(list, LB_GETTOPINDEX, 0, 0);
+    SendMessageW(list, LB_RESETCONTENT, 0, 0);
+    for (const auto& rule : rules) {
+        // Also expose the method to screen readers and keep type-to-select by filename.
+        const auto text = wide(rule.process_name) + L" — " + rule_method(rule);
+        SendMessageW(list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text.c_str()));
+    }
+    if (!rules.empty()) {
+        SendMessageW(list, LB_SETTOPINDEX, top, 0);
+        SendMessageW(list, LB_SETCURSEL, std::min(index, rules.size() - 1), 0);
+    }
+    show_selected_rule(dlg, st);
+}
+
+// A pasted path (including Explorer's quoted "Copy as path") and Browse both identify
+// the same program as a bare filename. Only the filename is available at dictation time.
+std::string app_filename(HWND dlg) {
+    auto name = get_text(GetDlgItem(dlg, kIdAppName));
+    const auto start = name.find_first_not_of(L" \t");
+    if (start == std::wstring::npos) return {};
+    name = name.substr(start, name.find_last_not_of(L" \t") - start + 1);
+    if (name.size() >= 2 && name.front() == L'"' && name.back() == L'"') {
+        name = name.substr(1, name.size() - 2);
+    }
+    name = std::filesystem::path(name).filename().wstring();
+    if (name.size() <= 4 || name.size() > 255 ||
+        name.find_first_of(L"<>:\"|?*") != std::wstring::npos ||
+        std::any_of(name.begin(), name.end(), [](wchar_t c) { return c < L' '; })) return {};
+    std::string exe = narrow(name);
+    lowercase_app_name(exe);
+    if (!exe.ends_with(".exe")) return {};
+    return exe;
+}
+
+void update_app_hint(HWND dlg) {
+    const bool valid = !app_filename(dlg).empty();
+    EnableWindow(GetDlgItem(dlg, kIdAddApp), valid);
+    const wchar_t* hint = L"The rule applies to every window of the program, including all tabs in a browser.";
+    if (valid) hint = L"Choose Add, then select how to send text to this app.";
+    else if (GetWindowTextLengthW(GetDlgItem(dlg, kIdAppName)))
+        hint = L"Enter a filename ending in .exe, such as example.exe.";
+    SetDlgItemTextW(dlg, kIdAppHint, hint);
+}
+
+void browse_for_app(HWND dlg) {
+    std::vector<wchar_t> file(32768);
+    OPENFILENAMEW ofn{sizeof(ofn)};
+    ofn.hwndOwner = dlg;
+    ofn.lpstrFilter = L"Applications (*.exe)\0*.exe\0";
+    ofn.lpstrFile = file.data();
+    ofn.nMaxFile = static_cast<DWORD>(file.size());
+    ofn.lpstrTitle = L"Choose an app";
+    ofn.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetOpenFileNameW(&ofn)) return;
+    SetDlgItemTextW(dlg, kIdAppName, file.data() + ofn.nFileOffset);
+    SetFocus(GetDlgItem(dlg, kIdAddApp));
+}
+
+void add_app_rule(HWND dlg, DialogState& st, const std::string& exe) {
+    if (exe.empty()) return;
+    auto& rules = st.settings.app_policies;
+    const AppPolicy* existing = find_app_policy(rules, exe);
+    const size_t index = existing ? static_cast<size_t>(existing - rules.data()) : rules.size();
+    if (!existing) {
+        AppPolicy rule;
+        rule.process_name = exe;
+        rule.method = selected_method(dlg);
+        rules.push_back(std::move(rule));
+    }
+    SetDlgItemTextW(dlg, kIdAppName, L"");
+    refresh_rules(dlg, st, index);
+    SetFocus(GetDlgItem(dlg, kIdRuleList));
+}
+
+// Enumerate only when the user opens the picker. Keep window titles in the control
+// until it closes. Never derive a filename by parsing a title.
+void reset_open_apps(HWND combo, DialogState& st) {
+    st.open_apps.clear();
+    SendMessageW(combo, CB_RESETCONTENT, 0, 0);
+    combo_add(combo, L"Choose an open window…");
+    SendMessageW(combo, CB_SETCURSEL, 0, 0);
+}
+
+BOOL CALLBACK list_open_app(HWND window, LPARAM param) {
+    if (!IsWindowVisible(window) || window == GetShellWindow()) return TRUE;
+    DWORD pid = 0;
+    if (!GetWindowThreadProcessId(window, &pid) || pid == GetCurrentProcessId()) return TRUE;
+    const auto style = GetWindowLongPtrW(window, GWL_EXSTYLE);
+    if (style & WS_EX_TOOLWINDOW) return TRUE;
+    DWORD cloaked = 0;
+    if (SUCCEEDED(DwmGetWindowAttribute(window, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) &&
+        cloaked) return TRUE;
+    wchar_t title[512]{};
+    if (!GetWindowTextW(window, title, static_cast<int>(std::size(title)))) return TRUE;
+    const auto exe = process_name_of(pid);
+    if (exe.empty()) return TRUE;
+    for (auto& c : title) {
+        if (!c) break;
+        if (c < L' ') c = L' ';
+    }
+    const auto label = wide(exe) + L" — " + title;
+    HWND combo = reinterpret_cast<HWND>(param);
+    auto& st = *reinterpret_cast<DialogState*>(GetWindowLongPtrW(GetParent(combo), GWLP_USERDATA));
+    if (SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str())) >= 0) {
+        st.open_apps.push_back(exe);
+    }
+    return TRUE;
+}
+
+void open_app_picker(HWND dlg, DialogState& st, int code) {
+    HWND combo = GetDlgItem(dlg, kIdOpenApps);
+    if (code == CBN_DROPDOWN) {
+        reset_open_apps(combo, st);
+        EnumWindows(list_open_app, reinterpret_cast<LPARAM>(combo));
+        if (st.open_apps.empty()) combo_add(combo, L"No other open windows found");
+    } else if (code == CBN_SELENDOK) {
+        const auto i = SendMessageW(combo, CB_GETCURSEL, 0, 0);
+        if (i > 0 && static_cast<size_t>(i) <= st.open_apps.size()) {
+            add_app_rule(dlg, st, st.open_apps[static_cast<size_t>(i) - 1]);
+        }
+    } else if (code == CBN_CLOSEUP) {
+        reset_open_apps(combo, st);
+    }
+}
+
+void change_app_rule(HWND dlg, DialogState& st, int id) {
+    auto& rules = st.settings.app_policies;
+    const size_t index = selected_rule(dlg);
+    if (index >= rules.size()) return;
+    AppPolicy& rule = rules[index];
+    if (id == kIdRemoveRule) {
+        rules.erase(rules.begin() + index);
+        SetFocus(GetDlgItem(dlg, rules.empty() ? kIdAppName : kIdRuleList));
+    } else if (id == kIdRuleShift) {
+        rule.use_ctrl_shift_v = IsDlgButtonChecked(dlg, id) == BST_CHECKED;
+        return;
+    } else {
+        rule.supported = id != kIdRuleOff;
+        if (rule.supported) {
+            rule.method = id == kIdRulePaste ? InjectMethod::Clipboard : InjectMethod::SendInput;
+        }
+    }
+    refresh_rules(dlg, st, index);
 }
 
 void load_controls(HWND dlg, DialogState& st) {
@@ -3939,11 +4192,14 @@ void load_controls(HWND dlg, DialogState& st) {
     // first_run_inject), and simulated keys garble Windows 11 Notepad.
     HWND im = GetDlgItem(dlg, kIdInjectMethod);
     SendMessageW(im, CB_RESETCONTENT, 0, 0);
-    combo_add_value(im, L"paste (fast)", static_cast<LPARAM>(InjectMethod::Clipboard));
-    combo_add_value(im, L"simulated keys (works everywhere)",
-                    static_cast<LPARAM>(InjectMethod::SendInput));
+    combo_add_value(im, L"Paste", static_cast<LPARAM>(InjectMethod::Clipboard));
+    combo_add_value(im, L"Type with keys", static_cast<LPARAM>(InjectMethod::SendInput));
     combo_select_value(im, static_cast<LPARAM>(s.inject.method));
     CheckDlgButton(dlg, kIdPasteChord, s.paste_ctrl_shift_v_default ? BST_CHECKED : BST_UNCHECKED);
+    reset_open_apps(GetDlgItem(dlg, kIdOpenApps), st);
+    SetDlgItemTextW(dlg, kIdAppName, L"");
+    update_app_hint(dlg);
+    refresh_rules(dlg, st, 0);
 
     // Show the saved speech mode, or "On this PC" until the user configures one.
     const ServerMode shown_mode = speech_choice_shown(s.server);
@@ -4122,10 +4378,8 @@ bool read_controls(HWND dlg, DialogState& st, Settings& out) {
             ? ForeignKeyAction::EndSession
             : ForeignKeyAction::Ignore;
 
-    // The method only. The batch size, its delay, the paste wait and the per-app rules are
-    // settings-file keys now and keep what the file said.
-    s.inject.method = static_cast<InjectMethod>(
-        combo_selected_value(GetDlgItem(dlg, kIdInjectMethod), static_cast<LPARAM>(s.inject.method)));
+    // Per-app edits are already in the working copy.
+    s.inject.method = selected_method(dlg);
     s.paste_ctrl_shift_v_default = IsDlgButtonChecked(dlg, kIdPasteChord) == BST_CHECKED;
 
     s.audio_device_id = selected_microphone(dlg, st);
@@ -4295,10 +4549,11 @@ constexpr int kMargin = 12;
 constexpr int kTop = kMargin - 10;
 constexpr int kButtonRow = 26;
 
-// Main and Advanced share a height. Lip reading needs only its own two columns.
+// Only Main and Advanced share a height.
 int page_height(const DialogState& st, int page) {
-    const int content = page == kPageLips ? st.content_h[kPageLips]
-                                          : std::max(st.content_h[kPageMain], st.content_h[kPageAdvanced]);
+    const int content = page == kPageMain || page == kPageAdvanced
+                            ? std::max(st.content_h[kPageMain], st.content_h[kPageAdvanced])
+                            : st.content_h[page];
     return std::max(content, kPageHeightMin);
 }
 
@@ -4513,7 +4768,14 @@ void build_controls(HWND dlg, DialogState& st) {
     {
         Cursor c{dlg, inst, &st, kPageAdvanced, col2_x, top, top, col_w};
         c.section(L"Typing");
-        c.label_combo(L"How text gets sent", kIdInjectMethod);
+        c.label(L"How text gets sent by default");
+        Cursor method = c, rules = c;
+        rules.w = px(st, 190);
+        rules.x = c.x + c.w - rules.w;
+        method.w -= rules.w + px(st, 8);
+        method.combo(kIdInjectMethod);
+        rules.add(L"BUTTON", L"", WS_TABSTOP | BS_PUSHBUTTON, 24, kIdAppRules);
+        c.below(method);
         c.check(L"Use Ctrl+Shift+V to paste in every app", kIdPasteChord);
 
         c.section(L"Wrap the dictated text");
@@ -4537,6 +4799,55 @@ void build_controls(HWND dlg, DialogState& st) {
         c.section(L"Diagnostics");
         c.check(L"Keep a diagnostic log for bug reports", kIdDiagFile);
         c.note(L"Review before sharing.");
+    }
+
+    // ── Rules for particular apps ───────────────────────────────────────────────────────────
+    {
+        Cursor c{dlg, inst, &st, kPageRules, col1_x, top, top, col_w};
+        c.section(L"Rules for particular apps");
+        c.add(L"LISTBOX", L"", WS_TABSTOP | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT |
+                                  LBS_OWNERDRAWFIXED | LBS_HASSTRINGS,
+              8 * (st.line_h + 10) + 4, kIdRuleList, WS_EX_CLIENTEDGE);
+        c.gap(8);
+        c.add(L"BUTTON", L"Remove rule", WS_TABSTOP | BS_PUSHBUTTON, 26, kIdRemoveRule);
+        c.gap(6);
+        c.add(L"STATIC", L"", SS_NOPREFIX, st.line_h, kIdRuleDefault);
+        c.gap(3);
+        c.note(L"“Send another way” also saves rules here.");
+    }
+    {
+        Cursor c{dlg, inst, &st, kPageRules, col2_x, top, top, col_w};
+        c.section(L"Add an app");
+        HWND picker = c.combo(kIdOpenApps);
+        SendMessageW(picker, CB_SETDROPPEDWIDTH, px(st, 520), 0);
+        c.label(L"Or enter the app filename (.exe)");
+        Cursor file = c, browse = c, add = c;
+        add.w = px(st, 56);
+        add.x += c.w - add.w;
+        browse.w = px(st, 78);
+        browse.x = add.x - px(st, 6) - browse.w;
+        file.w = browse.x - c.x - px(st, 6);
+        set_cue(file.add(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, 23, kIdAppName,
+                         WS_EX_CLIENTEDGE), L"example.exe");
+        browse.add(L"BUTTON", L"Browse…", WS_TABSTOP | BS_PUSHBUTTON, 24, kIdBrowseApp);
+        add.add(L"BUTTON", L"Add", WS_TABSTOP | BS_PUSHBUTTON, 24, kIdAddApp);
+        c.below(add);
+        c.gap(5);
+        c.add(L"STATIC", L"", SS_NOPREFIX, st.line_h * 2, kIdAppHint);
+
+        c.section(L"Selected app");
+        // The list shortens long filenames. Allow scrolling and copying the full name here.
+        c.add(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL | ES_READONLY, st.line_h + 2,
+              kIdSelectedApp);
+        c.gap(6);
+        c.radio(L"Paste from the clipboard", kIdRulePaste, true);
+        c.radio(L"Type using simulated keys", kIdRuleType, false);
+        c.radio(L"Turn off dictation in this app", kIdRuleOff, false);
+        c.gap(5);
+        c.add(L"BUTTON", L"Use Ctrl+Shift+V to paste in this app",
+              WS_GROUP | WS_TABSTOP | BS_AUTOCHECKBOX, 19, kIdRuleShift);
+        c.gap(3);
+        c.add(L"STATIC", L"", SS_NOPREFIX, st.line_h * 2, kIdShiftHint);
     }
 
     // ── The Lip reading page ────────────────────────────────────────────────────────────────
@@ -4621,6 +4932,8 @@ void build_controls(HWND dlg, DialogState& st) {
                     button_y, px(st, 110));
     add_page_button(dlg, inst, st, kPageLips, L"\x2039 Back", kIdLipsBack, left,
                     button_row_y(st, kPageLips), px(st, 80));
+    add_page_button(dlg, inst, st, kPageRules, L"\x2039 Back", kIdRulesBack, left,
+                    button_row_y(st, kPageRules), px(st, 80));
 
     struct Left {
         const wchar_t* text;
@@ -4638,7 +4951,7 @@ void build_controls(HWND dlg, DialogState& st) {
     }
 }
 
-// Every page's controls occupy the same rectangle, so the three pages are stacked overlapping
+// Every page's controls occupy the same rectangle, so the pages are stacked overlapping
 // siblings and only one is ever visible. That makes the *order* of the show/hide calls, and the
 // repaint afterwards, load-bearing rather than incidental — see the two comments below. Both were
 // wrong, and the symptom was a tab page that rendered completely blank while every one of its
@@ -4860,6 +5173,42 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     // where it lands, in the same corner.
                     SetFocus(GetDlgItem(hwnd, kIdBack));
                     return 0;
+                case kIdAppRules:
+                    SetDlgItemTextW(hwnd, kIdRuleDefault,
+                        selected_method(hwnd) == InjectMethod::Clipboard
+                            ? L"Without a rule, Dictate pastes text."
+                            : L"Without a rule, Dictate types text.");
+                    show_selected_rule(hwnd, *st);
+                    show_page(hwnd, *st, kPageRules);
+                    SetFocus(GetDlgItem(hwnd, st->settings.app_policies.empty() ? kIdAppName
+                                                                                : kIdRuleList));
+                    return 0;
+                case kIdRulesBack:
+                    show_page(hwnd, *st, kPageAdvanced);
+                    SetFocus(GetDlgItem(hwnd, kIdAppRules));
+                    return 0;
+                case kIdRuleList:
+                    if (code == LBN_SELCHANGE) show_selected_rule(hwnd, *st);
+                    return 0;
+                case kIdAppName:
+                    if (code == EN_CHANGE) update_app_hint(hwnd);
+                    return 0;
+                case kIdOpenApps:
+                    open_app_picker(hwnd, *st, code);
+                    return 0;
+                case kIdBrowseApp:
+                    browse_for_app(hwnd);
+                    return 0;
+                case kIdAddApp:
+                    add_app_rule(hwnd, *st, app_filename(hwnd));
+                    return 0;
+                case kIdRemoveRule:
+                case kIdRulePaste:
+                case kIdRuleType:
+                case kIdRuleOff:
+                case kIdRuleShift:
+                    if (code == BN_CLICKED) change_app_rule(hwnd, *st, id);
+                    return 0;
                 case kIdSaveRecordings:
                 case kIdSaveVideo:
                 case kIdSaveLips:
@@ -5036,9 +5385,23 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             // BS_DEFPUSHBUTTON style — and in dark mode there is no such style on any of them,
             // because BS_OWNERDRAW replaced it. Answered here so the answer does not depend on
             // the colour scheme: Enter is the same button in both.
+            if (st && st->page == kPageRules && GetFocus() == GetDlgItem(hwnd, kIdAppName)) {
+                return MAKELRESULT(kIdAddApp, DC_HASDEFID);
+            }
             return MAKELRESULT(st != nullptr ? st->default_id : kIdOk, DC_HASDEFID);
 
+        case WM_MEASUREITEM:
+            if (st && wp == kIdRuleList) {
+                reinterpret_cast<MEASUREITEMSTRUCT*>(lp)->itemHeight = px(*st, st->line_h + 10);
+                return TRUE;
+            }
+            break;
+
         case WM_DRAWITEM:
+            if (st && wp == kIdRuleList) {
+                draw_app_rule(*st, *reinterpret_cast<const DRAWITEMSTRUCT*>(lp));
+                return TRUE;
+            }
             if (st && (st->dark || active_download(*st, static_cast<int>(wp)))) {
                 draw_dialog_button(*st, reinterpret_cast<const DRAWITEMSTRUCT*>(lp));
                 return TRUE;
@@ -5072,6 +5435,9 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             SetBkMode(reinterpret_cast<HDC>(wp), TRANSPARENT);
             if (st && (GetDlgCtrlID(reinterpret_cast<HWND>(lp)) == kIdNote ||
+                       GetDlgCtrlID(reinterpret_cast<HWND>(lp)) == kIdRuleDefault ||
+                       GetDlgCtrlID(reinterpret_cast<HWND>(lp)) == kIdAppHint ||
+                       GetDlgCtrlID(reinterpret_cast<HWND>(lp)) == kIdShiftHint ||
                        GetDlgCtrlID(reinterpret_cast<HWND>(lp)) == kIdVoiceSize ||
                        GetDlgCtrlID(reinterpret_cast<HWND>(lp)) == kIdLipsSize ||
                        GetDlgCtrlID(reinterpret_cast<HWND>(lp)) == kIdLimitNote)) {

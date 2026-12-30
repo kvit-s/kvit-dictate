@@ -72,17 +72,19 @@ quit Dictate before editing the file.
 
 ## Text delivery
 
-Under **Advanced settings → Typing → How text gets sent**, choose how
-Dictate inserts the finished draft. You can paste into a local editor and
-use simulated keys for a remote desktop without a shared clipboard.
+Under **Advanced settings → Typing**, choose **Paste** or **Type with keys**
+as the default. Open **Rules for particular apps** beside that choice to
+[set a different method for one program](setup.md#typing-and-pasting).
+For example, you can paste into a local editor and use simulated keys
+for a remote desktop without a shared clipboard.
 
 | No. | Feature | How it works |
 |---|---|---|
 | 31 | Simulated keys | Dictate sends Unicode characters through Windows keyboard input. This works if the receiving app accepts simulated input. |
 | 32 | Clipboard paste | By default, Dictate temporarily puts the draft on the clipboard and presses **Ctrl+V**. This sends a paragraph in one step. |
-| 33 | Terminal paste | Dictate uses **Ctrl+Shift+V** in recognized terminals. You can select **Use Ctrl+Shift+V to paste in every app** or set it for one program in `settings.json`. |
-| 34 | Per-app methods | Under `app_policies` in `settings.json`, choose the method by executable name. The choice applies to all windows of that program, including different sites in one browser. |
-| 35 | App exclusions | To prevent dictation in a program, set `supported` to `false` in its `app_policies` entry. |
+| 33 | Terminal paste | Dictate uses **Ctrl+Shift+V** in recognized terminals. You can select **Use Ctrl+Shift+V to paste in every app** or enable it for one program under **Rules for particular apps**. |
+| 34 | Per-app methods | Under **Rules for particular apps**, select an open window by title or add a program by filename. Choose **Paste from the clipboard** or **Type using simulated keys**. The rule applies to all windows of the program, including different sites in one browser. |
+| 35 | App exclusions | Select the program and choose **Turn off dictation in this app**. To use the default again, select **Remove rule**. |
 | 36 | Typing speed | If a program misses characters, adjust `chars_per_batch` and `inter_batch_delay_us` under `inject` in `settings.json`. The defaults are 32 characters and 1,000 microseconds (1 millisecond). |
 | 37 | Line breaks and tabs | With simulated keys, a line break sends an Enter keypress, which may submit a message or run a command. A tab goes in as a Unicode character. Consider paste for multiline drafts. |
 | 38 | Clipboard restoration | After pasting, Dictate tries to restore the previous contents unless you copied something else. The default wait is 1.2 seconds. The backup limit is 4 MiB. |
