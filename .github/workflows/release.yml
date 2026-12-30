@@ -35,6 +35,13 @@ jobs:
     # tool list. CMake fetches the pinned libraries for the optional lip reader.
     runs-on: windows-2022
     timeout-minutes: 60
+    env:
+      LIP_ARCHIVES: |
+        build-release/lip-reader/_deps/*-subbuild/*-populate-prefix/src/*.zip
+        build-release/lip-reader/camera-deps/mediapipe.zip
+        build-release/lip-reader/camera-deps/headers.tar.gz
+        build-release/lip-reader/camera-deps/opencv.exe
+        build-release/lip-reader/camera-deps/face_landmarker.task
     steps:
       - uses: actions/checkout@v7
 
@@ -107,6 +114,25 @@ jobs:
           dotnet --version
           $PSVersionTable.PSVersion.ToString()
 
+      # Keep the downloaded archives between runs. The build checks every one against a pinned
+      # SHA-256 before using it, so a wrong or damaged copy cannot reach a release.
+      - name: Find the lip reader libraries from an earlier run
+        id: lip-libraries
+        if: steps.tested.outputs.reused != 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.LIP_ARCHIVES }}
+          key: lip-libraries-${{ hashFiles('tools/lip-reader/CMakeLists.txt', 'tools/lip-reader/camera.cmake') }}
+
+      - name: Keep the packaging downloads between runs
+        if: steps.tested.outputs.reused != 'true'
+        uses: actions/cache@v6
+        with:
+          path: |
+            build-release/nuget/*.nupkg
+            build-release/torch-*-notices.zip
+          key: packaging-${{ hashFiles('packaging/windows/build-release.ps1') }}
+
       # Configure, build, test (a red build is never packaged), stage, check the static CRT and
       # the compiled-out spawn path, publish the on-device speech helper, then ZIP and installer.
       - name: Build, test and package
@@ -116,6 +142,18 @@ jobs:
         env:
           KD_VERSION_PRE: ${{ steps.version.outputs.pre }}
         run: ./packaging/windows/build-release.ps1 -VersionPre "$env:KD_VERSION_PRE"
+
+      # Also after a failed test, so that the build of the fix has them. The face model is the
+      # last download.
+      - name: Keep the lip reader libraries for the next run
+        if: >-
+          !cancelled() && steps.tested.outputs.reused != 'true' &&
+          steps.lip-libraries.outputs.cache-hit != 'true' &&
+          hashFiles('build-release/lip-reader/camera-deps/face_landmarker.task') != ''
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.LIP_ARCHIVES }}
+          key: ${{ steps.lip-libraries.outputs.cache-primary-key }}
 
       # The script only warns when Inno Setup is missing, which is right on a developer machine
       # and wrong here: a release without its installer is not the release.

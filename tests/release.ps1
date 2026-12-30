@@ -23,7 +23,7 @@ function Reset-ReleaseTest {
         origin = 'git@github.com:kvit-s/kvit-dictate.git'; files = @()
         tagged = $false; commits = 0; pushes = 0; watches = 0; fail = ''
         next = '1.9.10'; parent = 'source'; polls = 0; changes = @()
-        ancestry = 0; builds = @(); tag = 'release'; from = '1.9.9'; prior = ''
+        ancestry = 0; log = @(); builds = @(); tag = 'release'; from = '1.9.9'; prior = ''
     }
     [IO.File]::WriteAllText($file, "# Example`r`n$fixtureLine`r`n")
 }
@@ -129,6 +129,10 @@ function gh {
                 url = 'https://example.org/build'; sha = $state.head }) + $state.builds
         }
         'run view' {
+            if ($args -contains '--log-failed') {
+                if ($state.fail -eq 'nolog') { $global:LASTEXITCODE = 1; return }
+                return $state.log | ForEach-Object { "release`tBuild, test and package`t2026-01-02T03:04:05.0000000Z $_" }
+            }
             $id = $args[2]
             $build = $state.builds | Where-Object { $_.databaseId -eq $id }
             $run = $build ?? @{ status = 'completed'; conclusion = 'failure' }
@@ -153,8 +157,8 @@ function gh {
             if ($build) {
                 if ($state.fail -eq 'offline') { $build.status = 'in_progress'; $global:LASTEXITCODE = 1; return }
                 $build.status = 'completed'
-                $build.conclusion = if ($state.fail -eq 'build') { 'failure' } else { 'success' }
-                if ($state.fail -eq 'build') { $global:LASTEXITCODE = 1 }
+                $build.conclusion = if ($state.fail -in 'build', 'nolog') { 'failure' } else { 'success' }
+                if ($build.conclusion -eq 'failure') { $global:LASTEXITCODE = 1 }
                 return
             }
             $state.watches++
@@ -279,6 +283,37 @@ try {
     Invoke-TestRelease patch
     Assert-ReleaseTest ($state.tag -eq 'fix' -and $state.commits -eq 1 -and $state.pushes -eq 2 -and
         $state.latest -eq 'v1.9.10') 'Fix after a failed build took another version'
+    # Name each failed test once, with its output. Leave out entries that contain other tests.
+    Reset-ReleaseTest
+    $state.fail = 'build'
+    $state.log = @(
+        ' 1/3 Test  #1: kd_tests.all ............***Failed   43.65 sec'
+        '  note: skipped'
+        '[     FAIL ] overlay.can_be_hidden'
+        '  D:\a\tests\test_overlay.cpp:661: visible(o)'
+        ''
+        '744 test(s), 39716 check(s), 1 failed, 43628 ms'
+        'failed:'
+        '  overlay.can_be_hidden'
+        '      Start  2: kd_tests.lip_reader'
+        ' 2/3 Test  #2: kd_tests.lip_reader ......***Failed    6.50 sec'
+        'Internal ctest changing into directory: D:/a/lip-reader'
+        '    Start 3: lip_reader.helper'
+        '3/4 Test #3: lip_reader.helper ..........***Failed    4.97 sec'
+        "`e[31;1mThe helper stopped early.`e[0m"
+        '    Start 4: lip_reader.reader'
+        '4/4 Test #4: lip_reader.reader ..........   Passed    0.40 sec'
+        ' 3/3 Test  #3: kd_tests.overlay .........***Failed    0.01 sec'
+        '[     FAIL ] overlay.can_be_hidden'
+        '  D:\a\tests\test_overlay.cpp:661: visible(o)')
+    $output = (Assert-ReleaseFailure 'Failed tests: overlay.can_be_hidden, lip_reader.helper. No tag' 6>&1) -join "`n"
+    Assert-ReleaseTest ($output -match 'Failed test  lip_reader\.helper\n  The helper stopped early\.' -and
+        ([regex]::Matches($output, 'test_overlay\.cpp:661')).Count -eq 1 -and $output -notmatch 'note:') 'Wrong test output'
+    $state.log = @('x.cpp(3,1): error C2065: undeclared identifier', '##[error]Process completed with exit code 1.')
+    $output = (Assert-ReleaseFailure "'Build, test and package'. No tag" 6>&1) -join "`n"
+    Assert-ReleaseTest ($output -match 'Errors\n  x\.cpp\(3,1\): error C2065') 'Compiler error is missing'
+    $state.fail = 'nolog'
+    Assert-ReleaseFailure "'Build, test and package'. No tag"
     # Switch from the failed patch to a minor version.
     Reset-ReleaseTest
     $state.fail = 'build'

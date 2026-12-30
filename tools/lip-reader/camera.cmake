@@ -81,14 +81,14 @@ if(BUILD_TESTING)
     add_executable(camera_test camera_test.cpp)
     target_link_libraries(camera_test PRIVATE camera)
     add_dependencies(camera_test kd_lip_camera)
-    add_test(NAME camera COMMAND camera_test WORKING_DIRECTORY "$<TARGET_FILE_DIR:kd_lip_camera>")
+    add_test(NAME lip_reader.camera COMMAND camera_test WORKING_DIRECTORY "$<TARGET_FILE_DIR:kd_lip_camera>")
     add_executable(training_test training_test.cpp)
     target_link_libraries(training_test PRIVATE training)
     add_dependencies(training_test kvit-lips)
-    add_test(NAME training COMMAND training_test)
-    add_test(NAME helper COMMAND powershell.exe -NoProfile -NonInteractive
+    add_test(NAME lip_reader.training COMMAND training_test)
+    add_test(NAME lip_reader.helper COMMAND powershell.exe -NoProfile -NonInteractive
         -File "${CMAKE_CURRENT_SOURCE_DIR}/protocol-test.ps1" "$<TARGET_FILE:kvit-lips>"
         "${deps}/face_landmarker.task")
-    set_tests_properties(helper PROPERTIES TIMEOUT 30)
+    set_tests_properties(lip_reader.helper PROPERTIES TIMEOUT 30)
     add_dependencies(app_files camera_test training_test)
 endif()

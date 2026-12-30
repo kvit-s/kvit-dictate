@@ -150,8 +150,8 @@ checks that all four files appeared on the release.
 If the push or the connection to GitHub is interrupted, run the same command
 again. It continues from the step that was interrupted.
 
-If the build fails, no tag is created and the version stays available. Open the
-run link to inspect the error. Commit a fix and run the same command again, or
+If the build fails, no tag is created and the version stays available. The command
+shows the failed tests with their output, or the compiler errors. Commit a fix and run the same command again, or
 run it without a new commit to build the same one again.
 Run `pwsh -NoProfile -File tests/release.ps1` to test the script with simulated
 Git and GitHub responses.

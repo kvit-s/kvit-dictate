@@ -44,6 +44,55 @@ function Find-BuildRuns($sha) {
     $runs | Where-Object { $_ }
 }
 
+function Read-FailedTests($log) {
+    # A failed CTest entry is followed by its output. kd_tests names each failed case in there,
+    # and the lip reader entry contains a second CTest run.
+    $tests = [ordered]@{}
+    $name = $null
+    foreach ($line in $log) {
+        if ($line -cmatch '^\s*\d+/\d+ Test\s+#\d+: (\S+) [ .]*\*\*\*' -or $line -cmatch '^\[ +FAIL \] (\S+)') {
+            $name = $Matches[1]
+            # The complete suite and its own entry both report the same case.
+            if ($tests.Contains($name)) { $name = $null } else { $tests[$name] = [Collections.Generic.List[string]]::new() }
+        } elseif ($line -cmatch '^\s*Start +\d+: |^\d+% tests passed|^\d+ test\(s\), ') { $name = $null }
+        elseif ($name -and $line.Trim() -and $line -cnotmatch '^  note: |^Internal ctest |^Test project ') {
+            $tests[$name].Add($line.TrimEnd())
+        }
+    }
+    # Leave out entries that only contain other tests.
+    $detailed = @($tests.Keys | Where-Object { $tests[$_].Count })
+    foreach ($key in $detailed ? $detailed : @($tests.Keys)) {
+        [pscustomobject]@{ Name = $key; Lines = $tests[$key] }
+    }
+}
+
+function Show-RunErrors($id) {
+    # Print the errors and return the names of the failed tests. The log can take a moment to
+    # appear. Without it, the release message still names the step and links to the run.
+    for ($i = 0; $i -lt 3; $i++) {
+        $log = @(& gh run view $id --repo $repo --log-failed 2>$null)
+        if (!$LASTEXITCODE -and $log.Count) { break }
+        Start-Sleep -Seconds 4
+    }
+    # Each line starts with the job, the step and a timestamp.
+    $log = @($log | ForEach-Object { $_ -replace '^[^\t]*\t[^\t]*\t\S+ ?' -replace '\x1b\[[\d;]*m' })
+    $tests = @(Read-FailedTests $log)
+    foreach ($test in $tests | Select-Object -First 5) {
+        Write-Host "`nFailed test  $($test.Name)"
+        $test.Lines | Select-Object -First 8 | ForEach-Object { Write-Host "  $_" }
+    }
+    if ($tests) {
+        $names = ($tests | Select-Object -First 5 | ForEach-Object { $_.Name }) -join ', '
+        if ($tests.Count -gt 5) { $names += " and $($tests.Count - 5) more" }
+        return $names
+    }
+    $errors = @($log | Where-Object { $_ -cmatch '\berror [A-Z]+\d+ ?:|CMake Error' } | Select-Object -Unique -First 5)
+    # PowerShell prints the message of a failed script last, after a bar.
+    if (!$errors) { $errors = @($log | Where-Object { $_ -cmatch '^\s+\| +[^\s~]' } | Select-Object -Last 1) }
+    if ($errors) { Write-Host "`nErrors" }
+    foreach ($line in $errors) { Write-Host "  $($line.Trim(' |'))" }
+}
+
 function Watch-Run($run, $failure, $advice) {
     & gh run watch $run.databaseId --repo $repo --interval 15 --compact --exit-status
     if (!$LASTEXITCODE) { return }
@@ -59,6 +108,8 @@ function Watch-Run($run, $failure, $advice) {
             if (!$where -and $step.conclusion -in 'failure','cancelled','timed_out') { $where = " It stopped at '$($step.name)'." }
         }
     }
+    $names = Show-RunErrors $run.databaseId
+    if ($names) { $where += " Failed tests: $names." }
     throw "$failure$where $advice See $($run.url)"
 }
 
