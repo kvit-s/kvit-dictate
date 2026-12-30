@@ -48,8 +48,10 @@ always welcome and needs no agreement at all.
 ## Building
 
 Requirements: Windows 10 1809+ or 11 (x64), Visual Studio 2022 with the C++ workload, and
-CMake 3.24+. There are no third-party C++ dependencies and there must not be any — there is no
-`find_package()` in `CMakeLists.txt` and adding one is a design change, not a build change.
+CMake 3.24+. Keep the client and speech translator independent of third-party C++ libraries.
+The [lip reader](tools/lip-reader/README.md) builds as a separate executable, always in
+Release mode. Its first build needs network access to download the pinned native dependencies.
+CTest includes its tests. The Windows build and the installed app do not need Python.
 
 ```
 win-build.bat Release          :: configure, build, run ctest

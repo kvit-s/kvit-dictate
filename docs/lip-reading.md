@@ -9,19 +9,29 @@ when you make no sound. [Accuracy](#accuracy) has the numbers.
 
 ## Setup
 
-1. Open **Settings → Lip reading** and press **Download lip reading (2025 MB)**. The button
+1. Open **Settings → Lip reading** and press **Download lip reading**. The button
    becomes a progress bar. Click the bar to cancel and press Download again to resume.
-   Once installed, the model and program take up 1.5 GB. The button changes to **Delete download…**.
+   Dictate checks the reader and both models before the button changes to **Delete download…**.
 2. Choose the webcam on the same page.
 3. Press **OK**.
+
+The first download is about 1.77 GB. If you already have the two models, you need
+only the reader (about 113 MB). After upgrading from a version that used Python,
+press **Download lip reading** once to enable the shortcut again. Dictate keeps
+your recordings and fine-tuned models. Later app updates reuse the reader while
+its source and libraries are unchanged.
+
+During a per-user upgrade the installer offers to remove Dictate's private Python
+installation. Clear the checkbox to keep it. Silent updates remove that copy after
+installation succeeds. Neither option changes a system installation of Python.
 
 The hotkey is **Win+J**, or **Win+Y** if you use Win+J for voice. You can choose another one under
 **Hotkey for lip reading** on the first page of Settings. Until lip reading is downloaded and has a
 webcam, the app leaves that key alone. The tray icon's menu starts either kind of dictation too.
 
-The model stays in memory, so that lip reading starts at once. That takes about 2.2 GB. If you clear
+The model stays in memory so that lip reading starts at once. If you clear
 **Keep the model loaded, so that it starts at once** on the Lip reading page, the app loads the model
-when you press the hotkey, which takes about 6 seconds on a fast desktop PC, and frees the memory
+when you press the hotkey and frees the memory
 after ten minutes without lip reading.
 
 ## Dictation
@@ -76,8 +86,8 @@ other 20. It reads them before and after, and the window ends with both numbers 
 Choose the way you will really dictate: **Read aloud**, **Whisper** or **Mouth silently**. Lips move
 differently in each, so a model that learned from one is not measured for another.
 
-Fine-tuning took 10 minutes on a 20-core Intel desktop processor and used up to 6.4 GB of memory.
-Expect longer on a laptop, or when other programs keep the processor busy.
+Allow about 6.5 GB of free memory for training. The window estimates the remaining time
+once the first few sentences have been processed.
 
 Under **Fine-tuning**, Settings shows the word error rate before and after fine-tuning on the
 same test sentences. It lists the number of sentences and words used for training separately.
@@ -90,6 +100,9 @@ Choose **Always use the newest** to switch automatically as you finish new sessi
 chosen session is missing, Settings shows a warning and dictation uses the original model.
 
 ### Session backups
+
+You can use a personal model trained by an earlier version of Dictate. To open a
+newly trained model on another PC, use a version with the C++ lip reader there too.
 
 Choose **Export fine-tuned model…** and select a destination folder. Under **Fine-tuning session**,
 choose a date and time. The newest finished session is selected by default. Exporting an older
@@ -169,18 +182,17 @@ against 72.2% silently for the original model. Poor light makes the result much 
 
 ## The parts
 
-`src/lip_setup.cpp` lists every file with its size and SHA-256.
+Settings downloads the reader and two models. Dictate checks the size and SHA-256 of the reader ZIP, the face model
+and each downloaded part of FLARE Large. See `src/lip_setup.cpp` and `src/lip_model_ranges.inc`.
 
 | Part | From | Licence |
 |---|---|---|
 | FLARE Large, the lip reading model | [its authors' page](https://huggingface.co/Anony94/FLARE-checkpoints) | see below |
-| Python 3.12 for embedding, a private copy | python.org | PSF |
-| PyTorch, MediaPipe, OpenCV, NumPy, SentencePiece and what they need | pypi.org | BSD, Apache-2.0, MIT, PSF |
 | The model that finds a face | Google's MediaPipe storage | Apache-2.0 |
 
-The code that runs FLARE is part of [Hush](https://github.com/sam-siavoshian/hush) (MIT) and comes
-with the app, in `third_party/hush`. [`THIRD-PARTY-NOTICES.md`](../THIRD-PARTY-NOTICES.md) has the
-full list.
+The [C++ lip reader](../tools/lip-reader/README.md) and its libraries come from
+the matching GitHub release. Voice dictation doesn't download them.
+It runs FLARE on the CPU through LibTorch. See [third-party notices](../THIRD-PARTY-NOTICES.md).
 
 **The model's licence is not entirely clear.** Its authors' page says MIT since December 2026. An
 earlier release with the same file said CC BY-NC 4.0, which forbids commercial use, and part of the
@@ -190,9 +202,9 @@ the terms yourself.
 
 ## How it works
 
-The app opens the camera and sends the pictures through a pipe to `lips\worker.py`, which runs in the
-private Python. The worker opens no camera, no microphone and no network connection. For each
-picture it finds 68 points on the face and cuts out the mouth and the face.
+Dictate opens the camera and sends pictures through a pipe to `lips\reader\kvit-lips.exe`.
+The helper runs locally without Python. It finds 68 points on the face and cuts out
+the mouth and the face. It doesn't open the camera, microphone or a network connection.
 
 To measure movement, the worker compares the opening and shape of the mouth using groups of
 points along both lips and at the corners. At 60 frames per second, it averages pairs of frames
@@ -202,8 +214,7 @@ errors will restart the pause. The worker still uses the original points and cam
 to cut the pictures for the model.
 
 When the lips start moving, a sentence begins. When the lips have been still for the selected
-pause, the sentence ends. The model starts on the pictures while you are still speaking, so
-after the pause only the last step is left.
+pause, the helper reads the completed sentence while continuing to track movement.
 
 The app then treats the text like the text of the voice recognizer. `src/lip_reader.h` answers the
 same messages that `kvit-asrd.exe` sends for voice, but inside the app: [`protocol.md`](protocol.md)
@@ -213,21 +224,23 @@ Files under `%LOCALAPPDATA%\kvit-dictate\lips`:
 
 | Folder | Contents | Removed by |
 |---|---|---|
-| `runtime`, `model` | The download, unpacked. | **Delete download…** |
+| `model` | The face and lip reading models. On NTFS the two files use about 1.66 GB. Windows can show a larger file size because the unused parts of FLARE stay empty. | **Delete download…** |
+| `reader` | The optional reader, its libraries and licences (about 359 MB). | **Delete download…** |
+| `runtime` | A private copy of Python from earlier versions. Dictate no longer uses it. | The installer or updater. |
 | `parts` | A download that isn't complete. | Finishing the download. |
 | `sessions` | Each fine-tuning folder contains the sentences, pictures, model updates (69 MB) and results. | **Delete fine-tuning sessions…** |
 
-## Measurements
+## Earlier measurements
 
-All on one desktop PC with a 20-core Intel processor and no graphics card in use, with a Debug build of the app
-and saved clips in place of a live camera.
+These measurements used the earlier Python helper on a 20-core Intel processor
+with a Debug build and saved clips in place of a live camera. Timings and memory
+use can differ with the C++ helper.
 
 | What | Result |
 |---|---|
 | From the end of a sentence to its text, 80 sentences in real time | median 0.6 s, slowest 1.3 s. The one-second pause comes before that. |
 | Sentences found | 80 of 80, none split or lost |
 | Memory while reading | 2.2 GB, 2.6 GB at the peak |
-| Download | 2025 MB, 1.5 GB on the disk afterwards, up to 3.3 GB while installing |
 | Fine-tuning on 60 sentences, with the test before and after | 10 minutes with nothing else running, 26 minutes beside heavy work, up to 6.4 GB of memory |
 
 `kd_lip_check` in `tools/lip-check` repeats these with a video file in place of the camera.

@@ -86,12 +86,24 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "removeoldpython"; Description: "Remove Dictate's old Python copy. Keep fine-tuned models and recordings."; GroupDescription: "Lip reading"; Check: OldPythonFound
 ; Manage launch at sign-in in Settings. Upgrades keep the existing Run entry.
 
 [InstallDelete]
 ; The Windows speech helper of releases up to 2026-11: removed, with the Windows speech model it
 ; drove, when "This PC" moved to Nemotron. An upgrade would otherwise leave ~200 MB of it behind.
 Type: filesandordirs; Name: "{app}\kvit-speech"
+; Retire the bundled scripts. Personal sessions and models are outside the app directory.
+Type: filesandordirs; Name: "{app}\lips\hush"
+Type: filesandordirs; Name: "{app}\lips\pipelines"
+Type: filesandordirs; Name: "{app}\lips\__pycache__"
+Type: files; Name: "{app}\lips\worker.py"
+Type: files; Name: "{app}\lips\reading.py"
+Type: files; Name: "{app}\lips\session.py"
+Type: files; Name: "{app}\lips\takes.py"
+Type: files; Name: "{app}\lips\metrics.py"
+Type: files; Name: "{app}\lips\sentences.txt"
+Type: files; Name: "{app}\lips\LICENSE"
 
 [Files]
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
@@ -110,18 +122,12 @@ Filename: "{app}\kvit-dictate.exe"; Description: "{cm:LaunchProgram,kvit-dictate
 ; elevated and the app must not: plan.md §1.7 treats an elevated kvit-dictate as unsupported.
 Filename: "{app}\kvit-dictate.exe"; Flags: nowait runasoriginaluser; Check: RelaunchAfterInstall
 
-[UninstallDelete]
-; Nothing here by default. Settings and logs live in %LOCALAPPDATA%\kvit-dictate and are removed
-; only if the user asks, below — an uninstaller that silently deletes a configuration the user
-; spent time on is one they cannot safely reinstall over.
-Type: filesandordirs; Name: "{localappdata}\kvit-dictate"; Check: RemoveSettingsRequested
-
 [Code]
 const
   SYNCHRONIZE = $00100000;
 
 var
-  RemoveSettings: Boolean;
+  RemoveData: Boolean;
   Relaunched: Boolean;
 
 function OpenProcess(dwDesiredAccess: Cardinal; bInheritHandle: Boolean;
@@ -131,11 +137,6 @@ function WaitForSingleObject(hHandle: THandle; dwMilliseconds: Cardinal): Cardin
   external 'WaitForSingleObject@kernel32.dll stdcall';
 function CloseHandle(hObject: THandle): Boolean;
   external 'CloseHandle@kernel32.dll stdcall';
-
-function RemoveSettingsRequested(): Boolean;
-begin
-  Result := RemoveSettings;
-end;
 
 // ─── The in-app updater's two parameters (src/updater.h) ────────────────────────────────────
 //
@@ -148,6 +149,13 @@ function RelaunchRequested(): Boolean;
 begin
   Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
 end;
+
+function LipDataFolder(): String;
+begin
+  Result := ExpandConstant('{localappdata}\kvit-dictate\lips');
+end;
+
+#include "lip-cleanup.iss"
 
 function RelaunchAfterInstall(): Boolean;
 begin
@@ -203,6 +211,7 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Command: String;
   RunKey: String;
+  Folder: String;
 begin
   if CurUninstallStep = usUninstall then
   begin
@@ -211,22 +220,63 @@ begin
       if CompareText(Command, ExpandConstant('"{app}\kvit-dictate.exe"')) = 0 then
         RegDeleteValue(HKCU, RunKey, 'kvit-dictate');
   end;
+  // Inno evaluates [UninstallDelete] checks at install time. Only the
+  // uninstaller knows the answer to the data removal question.
+  if (CurUninstallStep = usPostUninstall) and RemoveData then
+  begin
+    Folder := ExpandConstant('{localappdata}\kvit-dictate');
+    if DirExists(Folder) then
+    begin
+      if (FileAttributes(Folder) and $400) = 0 then
+        DelTree(Folder, True, True, True);
+      if DirExists(Folder) then
+        SuppressibleMsgBox('Windows could not remove all Kvit Dictate data from ' + Folder + '.',
+          mbInformation, MB_OK, IDOK);
+    end;
+  end;
+end;
+
+function HasPersonalModel(): Boolean;
+var
+  Sessions: String;
+  Entry: TFindRec;
+begin
+  Result := False;
+  Sessions := ExpandConstant('{localappdata}\kvit-dictate\lips\sessions');
+  if not FindFirst(Sessions + '\*', Entry) then Exit;
+  try
+    repeat
+      if (Entry.Name <> '.') and (Entry.Name <> '..') and
+         ((Entry.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0) and
+         FileExists(Sessions + '\' + Entry.Name + '\personal.pt') then
+      begin
+        Result := True;
+        Exit;
+      end;
+    until not FindNext(Entry);
+  finally
+    FindClose(Entry);
+  end;
 end;
 
 function InitializeUninstall(): Boolean;
 begin
   Result := True;
-  RemoveSettings := False;
-  // Asked, never assumed, and defaulting to No. The settings hold a server address the user
-  // typed and per-application injection policies they tuned; both are cheap to keep and
-  // annoying to reconstruct.
+  RemoveData := False;
   if DirExists(ExpandConstant('{localappdata}\kvit-dictate')) then
   begin
-    RemoveSettings := SuppressibleMsgBox(
-      'Also delete the downloaded models (speech: 728 MB, lip reading: 1.5 GB), settings, logs, saved text and recordings?' + #13#10#13#10 +
-      'This deletes ' + ExpandConstant('{localappdata}\kvit-dictate') + ', including any audio, '
-      + 'transcripts and webcam videos saved there, and everything of lip reading. Recordings outside '
-      + 'this folder stay in place.',
+    RemoveData := SuppressibleMsgBox(
+      'Also delete all Kvit Dictate data in this folder?' + #13#10#13#10 +
+      ExpandConstant('{localappdata}\kvit-dictate') + #13#10#13#10 +
+      'Yes deletes everything in this folder, including your fine-tuned models, training results, '
+      + 'recordings, saved text, settings, logs, downloaded models and lip reader.' + #13#10#13#10 +
+      'No keeps this data. Files outside this folder stay in place either way.',
       mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES;
+    if RemoveData and HasPersonalModel() then
+      RemoveData := SuppressibleMsgBox(
+        'Permanently delete your fine-tuned models and all other Kvit Dictate data in this folder?'
+        + #13#10#13#10 + ExpandConstant('{localappdata}\kvit-dictate') + #13#10#13#10 +
+        'This cannot be undone. Choose No to keep all your data and continue uninstalling.',
+        mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES;
   end;
 end;

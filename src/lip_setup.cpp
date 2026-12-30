@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "child_process.h"
+#include "updater.h"
 #include "util/json.h"
 #include "util/log.h"
 #include "util/utf8.h"
@@ -34,54 +35,10 @@ struct Download {
     const char* sha256;
 };
 
-// Pinned 2026-12-28. The first is Python, the last the face model, and between them the packages,
-// which are zip files with another ending. Two of them ask for more packages than are listed here
-// (plotting, audio, JAX). Reading and fine-tuning never use those: worker.py stands in for them.
-constexpr Download kDownloads[] = {
-    {"https://www.python.org/ftp/python/3.12.10/",
-     "python-3.12.10-embed-amd64.zip",
-     11133606, "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3"},
-    {"https://files.pythonhosted.org/packages/af/8a/5c87f08e3abd825c7dfecef5a0f1d9aa5df5dd0e3fd1fa2f490a8e512402/",
-     "torch-2.8.0-cp312-cp312-win_amd64.whl",
-     241326087, "2f4ac52f0130275d7517b03a33d2493bab3693c83dcfadf4f81688ea82147d2e"},
-    {"https://files.pythonhosted.org/packages/16/2e/86f24451c2d530c88daf997cb8d6ac622c1d40d19f5a031ed68a4b73a374/",
-     "numpy-1.26.4-cp312-cp312-win_amd64.whl",
-     15517754, "08beddf13648eb95f8d867350f6a018a4be2e5ad54c8d8caed89ebca558b2818"},
-    {"https://files.pythonhosted.org/packages/b7/79/b77808f8195f229ef0c15875540dfdd36724748a4b3de53d993f23336839/",
-     "mediapipe-0.10.21-cp312-cp312-win_amd64.whl",
-     50967082, "d07b5e69308411161286ea4e48be2ea3e9ab62745143fcb0cb4acced0517e341"},
-    {"https://files.pythonhosted.org/packages/86/8a/69176a64335aed183529207ba8bc3d329c2999d852b4f3818027203f50e6/",
-     "opencv_python_headless-4.11.0.86-cp37-abi3-win_amd64.whl",
-     39402386, "6c304df9caa7a6a5710b91709dd4786bf20a74d57672b3c31f7033cc638174ca"},
-    {"https://files.pythonhosted.org/packages/c6/97/d159c32642306ee2b70732077632895438867b3b6df282354bd550cf2a67/",
-     "sentencepiece-0.2.0-cp312-cp312-win_amd64.whl",
-     991994, "7a673a72aab81fef5ebe755c6e0cc60087d1f3a4700835d40537183c1703a45f"},
-    {"https://files.pythonhosted.org/packages/f3/16/42a5c7f1001783d2b5bfcecde10127f09010f78982c86ae409122ce3ece6/",
-     "protobuf-4.25.9-cp310-abi3-win_amd64.whl",
-     413900, "3683c05154252206f7cb2d371626514b3708199d9bcf683b503dabf3a2e38e06"},
-    {"https://files.pythonhosted.org/packages/b3/7d/01e62f59e4166af1be6238d9f2b7f3453630c51b8044b412d05b5606532a/",
-     "absl_py-2.5.1-py3-none-any.whl",
-     137673, "721200f2f0e9960f2ca9dc3a2a706b201f5f75d812c158f059cbbe29eeafbdb8"},
-    {"https://files.pythonhosted.org/packages/64/b4/17d4b0b2a2dc85a6df63d1157e028ed19f90d4cd97c36717afef2bc2f395/",
-     "attrs-26.1.0-py3-none-any.whl",
-     67548, "c647aa4a12dfbad9333ca4e71fe62ddc36f4e63b2d260a37a8b83d2f043ac309"},
-    {"https://files.pythonhosted.org/packages/e6/7f/bcc7654037a71c703a330be75a85a76b0b548c8d0edbfe092a662d268724/",
-     "flatbuffers-26.12.11-py3-none-any.whl",
-     30962, "d66fbef33012bcb895eed8254f91ced8c3d5ef4ed6019ae3fe96195edd53e6b3"},
-    {"https://files.pythonhosted.org/packages/49/d3/b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80/",
-     "typing_extensions-4.16.0-py3-none-any.whl",
-     45571, "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8"},
-    {"https://files.pythonhosted.org/packages/a2/09/77d55d46fd61b4a135c444fc97158ef34a095e5681d0a6c10b75bf356191/",
-     "sympy-1.14.0-py3-none-any.whl",
-     6299353, "e091cc3e99d2141a0ba2847328f5479b05d94a6635cb96148ccb3f34671bd8f5"},
-    {"https://files.pythonhosted.org/packages/43/e3/7d92a15f894aa0c9c4b49b8ee9ac9850d6e63b03c9c32c0367a13ae62209/",
-     "mpmath-1.3.0-py3-none-any.whl",
-     536198, "a0b2b9fe80bbcd81a6647ff13108738cfb482d481d826cc0e02f5b35e5c88d2c"},
+constexpr Download kFace =
     {"https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/",
      "face_landmarker.task",
-     3758596, "64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff"},
-};
-constexpr size_t kPackages = std::size(kDownloads) - 2;
+     3758596, "64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff"};
 
 constexpr FilePart kModelParts[] = {
 #include "lip_model_ranges.inc"
@@ -92,12 +49,8 @@ constexpr const char* kModelUrl =
     "4274a85d71186eda7ac425e13e0de27596b3265a/exp_22_2_large/finetuned/checkpoints/"
     "checkpoint_last.pt";
 
-// Written last, once everything has been tried. Change it whenever the list above changes: an
-// install made from another list is then brought up to date by the same button.
+// Both the old converted model and the verified ranges load in the native helper.
 constexpr const char* kVersion = "1";
-
-// The parts, the unpacked runtime and the two forms of the model, at the moment they all exist.
-constexpr uint64_t kDiskNeeded = 4'000'000'000ull;
 
 std::string text_of(const fs::path& p) { return utf8::from_utf16_or_empty(p.wstring()); }
 
@@ -221,37 +174,106 @@ Status run(ChildProcess::Options options, const std::atomic<bool>& cancel, std::
     return Status{StatusCode::Internal, name + " ended with code " + std::to_string(code), code};
 }
 
-Status unpack(const fs::path& archive, const fs::path& into, const std::atomic<bool>& cancel) {
-    wchar_t system[MAX_PATH]{};
-    GetSystemDirectoryW(system, MAX_PATH);
+fs::path version_file(const fs::path& root) { return root / L"installed.txt"; }
+
+fs::path distribution() {
+    std::wstring buf(32768, L'\0');
+    buf.resize(GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size())));
+    return fs::path(buf).parent_path() / L"lips";
+}
+
+struct Package {
+    bool development = false;
+    uint64_t bytes = 0;
+    std::string digest, revision;
+};
+
+const Package& package() {
+    static const Package info = [] {
+        Package p;
+        const auto dir = distribution();
+        std::ifstream in(dir / L"download.txt");
+        if (!in) {
+            std::error_code ec;
+            p.development = fs::is_regular_file(dir / L"kvit-lips.exe", ec);
+            return p;
+        }
+        const auto hex = [](const std::string& s) {
+            return s.size() == 64 && s.find_first_not_of("0123456789abcdef") == std::string::npos;
+        };
+        if (!(in >> p.bytes >> p.digest >> p.revision) || !p.bytes || p.bytes > 500'000'000 ||
+            !hex(p.digest) || !hex(p.revision)) return Package{};
+        return p;
+    }();
+    return info;
+}
+
+bool have_files(const fs::path& dir) {
     std::error_code ec;
+    for (const auto* file : {L"kvit-lips.exe", L"torch_cpu.dll", L"c10.dll", L"fbgemm.dll",
+                             L"asmjit.dll", L"libiomp5md.dll", L"libmediapipe.dll", L"opencv_world4110.dll",
+                             L"concrt140.dll", L"msvcp140.dll", L"vcruntime140.dll", L"vcruntime140_1.dll"}) {
+        if (!fs::is_regular_file(dir / file, ec)) return false;
+    }
+    return true;
+}
+
+bool have_reader(const fs::path& root) {
+    const auto& p = package();
+    if (p.development) return true;
+    std::string revision;
+    const auto dir = reader_dir(root);
+    return p.bytes && (std::ifstream(dir / L"revision.txt") >> revision) &&
+           revision == p.revision && have_files(dir);
+}
+
+bool have_models(const fs::path& root) {
+    std::string version;
+    const Places at(root);
+    std::error_code ec;
+    return (std::ifstream(version_file(root)) >> version) && version == kVersion &&
+           fs::is_regular_file(at.model, ec) && fs::is_regular_file(at.face, ec);
+}
+
+Status unpack_reader(const fs::path& parts, const Progress& progress, uint64_t total,
+                     const std::atomic<bool>& cancel) {
+    const auto& p = package();
+    const auto archive = parts / L"reader.zip";
+    if (!file_is(archive, p.bytes, p.digest.c_str())) {
+        const std::string version(update::running_version());
+        const auto folder = std::string(update::kReleasesPage) + "/download/v" + version + "/";
+        const auto name = "kvit-dictate-" + version.substr(0, version.find('-')) + "-lips-x64.zip";
+        const Download d{folder.c_str(), name.c_str(), p.bytes, p.digest.c_str()};
+        const auto st = download_file(d, archive, [&](uint64_t n) {
+            progress(Step::Downloading, n, total);
+        }, cancel);
+        if (!st.ok()) return st;
+    }
+    if (cancel.load()) return cancelled();
+    progress(Step::Unpacking, 0, 1);
+    std::error_code ec;
+    const auto dir = parts / L"reader";
+    fs::remove_all(dir, ec);
+    if (ec) return cannot_write(dir, ec);
+    fs::create_directory(dir, ec);
+    if (ec) return cannot_write(dir, ec);
+    wchar_t system[MAX_PATH]{};
+    if (!GetSystemDirectoryW(system, MAX_PATH)) return Status{StatusCode::OsError, "Cannot find Windows."};
     ChildProcess::Options o;
     o.image = fs::path(system) / L"tar.exe";
-    // Relative, and from inside the target: tar reads its arguments in the system's code page,
-    // so a user name it cannot spell must not be in them.
-    o.directory = into;
-    o.args = {L"-xf", fs::relative(archive, into, ec).wstring(),
-              // What only somebody building on PyTorch needs. It is 300 MB.
-              L"--exclude", L"torch/include/*", L"--exclude", L"torch/lib/*.lib",
-              L"--exclude", L"torch/test/*", L"--exclude", L"*/tests/*"};
-    o.log_name = "tar";
-    std::string unused;
-    return run(std::move(o), cancel, unused);
-}
-
-ChildProcess::Options python(const Places& at, std::vector<std::wstring> args) {
-    ChildProcess::Options o;
-    o.image = at.python;
-    o.args = std::move(args);
-    o.args.insert(o.args.begin(), L"-I");  // nothing from the environment or another Python
-    o.directory = at.python.parent_path();
-    o.environment = {{L"KVIT_VC_RUNTIME", vc_runtime_dir().wstring()}};
+    o.directory = dir;
+    o.args = {L"-xf", L"..\\reader.zip"};
     o.log_name = "lips";
-    o.full_speed = true;
-    return o;
+    std::string why;
+    const auto st = run(std::move(o), cancel, why);
+    if (!st.ok()) return st;
+    if (!have_files(dir)) return Status{StatusCode::Malformed, "The lip reader download is incomplete."};
+    std::ofstream out(dir / L"revision.txt");
+    out << p.revision << '\n';
+    out.close();
+    if (!out) return cannot_write(dir, last_error());
+    return Status::success();
 }
-
-fs::path version_file(const fs::path& root) { return root / L"installed.txt"; }
 
 }  // namespace
 
@@ -264,36 +286,27 @@ fs::path default_root() {
 }
 
 Places::Places(const fs::path& root)
-    : python(root / L"runtime" / L"python.exe"),
-      model(root / L"model" / L"flare-large.pt"),
+    : model(root / L"model" / L"flare-large.pt"),
       face(root / L"model" / L"face_landmarker.task"),
       sessions(root / L"sessions") {}
 
-fs::path scripts_dir() {
-    std::wstring buf(32768, L'\0');
-    buf.resize(GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size())));
-    return fs::path(buf).parent_path() / L"lips";
+fs::path reader_dir(const fs::path& root) {
+    return package().development ? distribution() : root / L"reader";
 }
 
-fs::path vc_runtime_dir() { return scripts_dir().parent_path() / L"nemotron"; }
-
 bool installed(const fs::path& root) {
-    std::ifstream in(version_file(root));
-    std::string version;
-    std::getline(in, version);
-    const Places at(root);
-    std::error_code ec;
-    return version == kVersion && fs::exists(at.python, ec) && fs::exists(at.model, ec) &&
-           fs::exists(at.face, ec);
+    return have_models(root) && have_reader(root);
 }
 
 std::span<const FilePart> model_parts() { return kModelParts; }
 uint64_t model_file_bytes() { return kModelFileBytes; }
 
-uint64_t download_bytes() {
-    uint64_t n = 0;
-    for (const Download& d : kDownloads) n += d.size;
-    for (const FilePart& p : kModelParts) n += p.length;
+uint64_t download_bytes(const fs::path& root) {
+    uint64_t n = have_reader(root) ? 0 : package().bytes;
+    if (!have_models(root)) {
+        n += kFace.size;
+        for (const FilePart& p : kModelParts) n += p.length;
+    }
     return n;
 }
 
@@ -372,101 +385,94 @@ Status fetch_parts(const fs::path& file, uint64_t size, std::span<const FilePart
     return FlushFileBuffers(f.h) ? Status::success() : failed();
 }
 
-Status install(const fs::path& given_root, const fs::path& scripts, const Progress& progress,
-               const std::atomic<bool>& cancel) {
+Status install(const fs::path& given_root, const Progress& progress, const std::atomic<bool>& cancel) {
     const std::lock_guard one_at_a_time(g_files);
-    const fs::path root = fs::absolute(given_root);  // the helpers run in a folder of their own
-    if (installed(root)) return Status::success();
+    const fs::path root = fs::absolute(given_root);
+    const bool need_reader = !have_reader(root);
+    const bool need_models = !have_models(root);
+    if (!need_reader && !need_models) return Status::success();
+    if (cancel.load()) return cancelled();
+    if (need_reader && !package().bytes) {
+        return Status{StatusCode::NotFound, "The lip reader download details are missing. Install Kvit Dictate again."};
+    }
+
     const Places at(root);
     const fs::path parts = root / L"parts";
-    const fs::path runtime = at.python.parent_path();
-    const fs::path worker = scripts / L"worker.py";
     std::error_code ec;
-    if (!fs::exists(worker, ec)) {
-        return Status{StatusCode::NotFound,
-                      text_of(worker) + " is missing. Install Kvit Dictate again."};
-    }
     for (const fs::path& dir : {parts, at.model.parent_path()}) {
         fs::create_directories(dir, ec);
         if (ec) return cannot_write(dir, ec);
     }
     const fs::path checkpoint = parts / L"flare-checkpoint.pt";
+    const fs::path face = parts / kFace.name;
+    const uint64_t total = download_bytes(root);
+    const uint64_t needed = total + (need_reader ? 400'000'000ull : 0);
     const fs::space_info disk = fs::space(root, ec);
-    if (!ec && disk.available < kDiskNeeded && !fs::exists(checkpoint, ec)) {
+    if (!ec && disk.available < needed && !fs::exists(checkpoint, ec) && !fs::exists(parts / L"reader.zip", ec)) {
         return Status{StatusCode::OsError,
-                      "This needs 4 GB of free disk space while it runs, and " +
-                          std::to_string(disk.available / 1'000'000'000) +
-                          " GB is free. Afterwards it keeps 1.5 GB."};
+                      "Free at least " + std::to_string(1 + needed / 1'000'000) + " MB for lip reading."};
     }
 
-    const uint64_t total = download_bytes();
     uint64_t done = 0;
-    KD_LOG_INFO("installing lip reading into %s, %llu MB to download", text_of(root).c_str(),
-                static_cast<unsigned long long>(total / 1'000'000));
-    for (const Download& d : kDownloads) {
-        if (cancel.load()) return cancelled();
-        const fs::path target = parts / d.name;
-        if (!file_is(target, d.size, d.sha256)) {
-            const Status st = download_file(
-                d, target, [&](uint64_t got) { progress(Step::Downloading, done + got, total); },
-                cancel);
-            if (!st.ok()) return st;
-        }
-        done += d.size;
+    if (need_reader) {
+        const auto st = unpack_reader(parts, progress, total, cancel);
+        if (!st.ok()) return st;
+        done = package().bytes;
         progress(Step::Downloading, done, total);
     }
-    Status st = fetch_parts(
-        checkpoint, kModelFileBytes, kModelParts,
-        [&cancel](const FilePart& p, const std::function<bool(const char*, size_t)>& sink) {
-            uint32_t http = 0;
-            return https_get(kModelUrl, {p.offset, p.length}, sink, cancel, http);
-        },
-        [&](uint64_t got) { progress(Step::Downloading, done + got, total); }, cancel);
-    if (!st.ok()) return st;
-
-    // A runtime that was half unpacked is started over; it takes seconds.
-    fs::remove(version_file(root), ec);
-    fs::remove_all(runtime, ec);
-    const fs::path packages = runtime / L"Lib" / L"site-packages";
-    fs::create_directories(packages, ec);
-    if (ec) return cannot_write(packages, ec);
-    for (size_t i = 0; i <= kPackages; ++i) {
-        progress(Step::Unpacking, i, kPackages + 1);
-        st = unpack(parts / kDownloads[i].name, i == 0 ? runtime : packages, cancel);
+    if (need_models) {
+        if (!file_is(face, kFace.size, kFace.sha256)) {
+            const Status st = download_file(kFace, face, [&](uint64_t got) {
+                progress(Step::Downloading, done + got, total);
+            }, cancel);
+            if (!st.ok()) return st;
+        }
+        done += kFace.size;
+        progress(Step::Downloading, done, total);
+        const Status st = fetch_parts(
+            checkpoint, kModelFileBytes, kModelParts,
+            [&cancel](const FilePart& p, const std::function<bool(const char*, size_t)>& sink) {
+                uint32_t http = 0;
+                return https_get(kModelUrl, {p.offset, p.length}, sink, cancel, http);
+            },
+            [&](uint64_t got) { progress(Step::Downloading, done + got, total); }, cancel);
         if (!st.ok()) return st;
     }
-    // Where this Python looks for code: its own library and the packages, and nowhere else.
-    std::ofstream(runtime / L"python312._pth", std::ios::binary)
-        << "python312.zip\r\n.\r\nLib\\site-packages\r\n";
-    fs::copy_file(parts / kDownloads[kPackages + 1].name, at.face,
-                  fs::copy_options::overwrite_existing, ec);
-    if (ec) return cannot_write(at.face, ec);
 
-    std::string why;
-    progress(Step::Checking, 0, 3);
-    // Python starts faster from this form of its code. Without it, every start takes 8 s more.
-    st = run(python(at, {L"-m", L"compileall", L"-q", L"-j", L"0", packages.wstring()}), cancel, why);
+    // Test the new pieces together before replacing a working reader or model.
     if (cancel.load()) return cancelled();
-    if (!st.ok()) KD_LOG_WARN("compiling the packages: %s", st.to_string().c_str());
-    progress(Step::Checking, 1, 3);
-    st = run(python(at, {L"-B", worker.wstring(), L"convert", checkpoint.wstring(), at.model.wstring()}),
-             cancel, why);
-    if (st.ok()) {
-        progress(Step::Checking, 2, 3);
-        st = run(python(at, {L"-B", worker.wstring(), L"check", at.model.wstring(), at.face.wstring()}),
-                 cancel, why);
-    }
+    progress(Step::Checking, 0, 1);
+    ChildProcess::Options options;
+    options.directory = need_reader ? parts / L"reader" : reader_dir(root);
+    options.image = options.directory / L"kvit-lips.exe";
+    options.args = {L"check", (need_models ? checkpoint : at.model).wstring(),
+                    (need_models ? face : at.face).wstring()};
+    options.log_name = "lips";
+    std::string why;
+    const auto st = run(std::move(options), cancel, why);
     if (cancel.load()) return cancelled();
     if (!st.ok()) {
-        return Status{st.code(),
-                      "The download is complete, but lip reading did not start (" +
-                          (why.empty() ? st.message() : why) + ").",
-                      st.os_error()};
+        return Status{st.code(), "The download finished, but lip reading did not start (" +
+                      (why.empty() ? st.message() : why) + ").", st.os_error()};
     }
-    std::ofstream(version_file(root), std::ios::binary) << kVersion << "\n";
+    if (need_reader) {
+        const auto dir = reader_dir(root);
+        fs::remove_all(dir, ec);
+        if (ec) return cannot_write(dir, ec);
+        fs::rename(parts / L"reader", dir, ec);
+        if (ec) return cannot_write(dir, ec);
+    }
+    if (need_models) {
+        fs::remove(version_file(root), ec);
+        fs::copy_file(face, at.face, fs::copy_options::overwrite_existing, ec);
+        if (ec) return cannot_write(at.face, ec);
+        fs::rename(checkpoint, at.model, ec);
+        if (ec) return cannot_write(at.model, ec);
+        std::ofstream(version_file(root), std::ios::binary) << kVersion << "\n";
+    }
     if (!installed(root)) return cannot_write(version_file(root), last_error());
     fs::remove_all(parts, ec);
-    progress(Step::Checking, 3, 3);
+    progress(Step::Checking, 1, 1);
     KD_LOG_INFO("lip reading is installed");
     return Status::success();
 }
@@ -475,7 +481,7 @@ Status uninstall(const fs::path& root) {
     const std::lock_guard one_at_a_time(g_files);
     std::error_code ec, first;
     fs::remove(version_file(root), ec);
-    for (const wchar_t* name : {L"parts", L"runtime", L"model"}) {
+    for (const wchar_t* name : {L"parts", L"reader", L"model"}) {
         fs::remove_all(root / name, ec);
         if (ec && !first) first = ec;
     }

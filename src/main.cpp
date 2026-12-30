@@ -1449,7 +1449,7 @@ bool App::start_lips() {
 
     kd::lips::LipReader::Config cfg;
     cfg.root = kd::lips::default_root();
-    cfg.scripts = kd::lips::scripts_dir();
+    cfg.scripts = kd::lips::reader_dir(cfg.root);
     if (settings_.lips.use_personal) {
         cfg.personal = kd::lips::personal_model(cfg.root, settings_.lips.personal_session);
     }

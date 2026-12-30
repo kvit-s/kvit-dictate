@@ -47,7 +47,7 @@ int install(const std::filesystem::path& root) {
     std::atomic<bool> cancel{false};
     double shown = -10;
     lips::Step last = lips::Step::Checking;
-    const kd::Status st = lips::install(root, lips::scripts_dir(), [&](lips::Step step, uint64_t done, uint64_t total) {
+    const kd::Status st = lips::install(root, [&](lips::Step step, uint64_t done, uint64_t total) {
         if (step == last && seconds() - shown < 5) return;
         shown = seconds();
         last = step;
@@ -195,7 +195,7 @@ int guided(const std::filesystem::path& root, const std::filesystem::path& video
         g_next = presses.data();
         g_end = g_next + presses.size();
         const bool learned = lips::show_session_window_with(
-            reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)), 0, root, lips::scripts_dir(),
+            reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)), 0, root, lips::reader_dir(root),
             [&](const kd::webcam::Viewer::Sink& sink, std::stop_token stop) {
                 CoInitializeEx(nullptr, COINIT_MULTITHREADED);
                 while (!stop.stop_requested()) {
@@ -245,7 +245,7 @@ int read(const std::filesystem::path& root, const std::filesystem::path& video,
     cb.on_lost = [&](const std::string& why) { inbox.lost(why); };
     lips::LipReader::Config cfg;
     cfg.root = root;
-    cfg.scripts = lips::scripts_dir();
+    cfg.scripts = lips::reader_dir(root);
     cfg.personal = personal;
     if (const kd::Status st = reader.start(cfg, cb); !st.ok()) {
         std::printf("%s\n", st.message().c_str());

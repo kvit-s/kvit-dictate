@@ -20,6 +20,8 @@ Choose a download under **Assets** on the [latest GitHub release](https://github
 
 Both versions share settings and models. The app is unsigned, so Windows may
 warn you or block installation. Keep Windows protections enabled.
+If you choose lip reading in Settings, the app downloads the separate
+`-lips-x64.zip` file automatically.
 
 ## First dictation
 
@@ -42,7 +44,7 @@ To reopen Settings, right-click the Kvit Dictate icon by the clock.
 - Choose **A speech service** and [enter your provider's details](docs/setup.md#optional-speech-service).
   Your provider receives your audio and vocabulary hints.
 - For [experimental lip reading](docs/lip-reading.md), open **Settings → Lip reading**.
-  Choose **Download lip reading** (about 2 GB), select your webcam and choose
+  Choose **Download lip reading** (about 1.77 GB for the reader and both models), select your webcam and choose
   **OK**. Press **Win+J**, mouth a sentence and pause. The microphone stays off.
   See [examples and accuracy results on the Kvit blog](https://blog.kvit.app/posts/webcam-lip-reading/).
 

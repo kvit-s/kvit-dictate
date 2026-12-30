@@ -782,8 +782,8 @@ void SessionWindow::paint(HDC dc) {
             m.dwLength = sizeof m;
             GlobalMemoryStatusEx(&m);
             const bool enough = m.ullAvailPhys >= kTuningBytes;
-            info = L"This runs on this PC's processor. It takes about 10 minutes on a fast desktop PC and longer on others.\n\n"
-                   L"It uses up to " + gigabytes(kTuningBytes) + L" of memory. " + gigabytes(m.ullAvailPhys) + L" is free now.";
+            info = L"Training runs on this PC. You'll see a time estimate after the first few sentences.\n\n"
+                   L"Allow about " + gigabytes(kTuningBytes) + L" of memory. " + gigabytes(m.ullAvailPhys) + L" is free now.";
             if (!enough) note = L"Close other programs first to free some memory, or it will be very slow or fail.";
             footer = L"Dictation uses the new model once it is ready. You can go back to the original one in Settings.";
             break;
@@ -932,7 +932,7 @@ bool SessionWindow::start_helper() {
     cb.on_exit = [h = hwnd, number](uint32_t code) {
         PostMessageW(h, kMsgGone, static_cast<WPARAM>(number), static_cast<LPARAM>(code));
     };
-    if (const Status st = helper_.start(root, scripts, std::move(cb)); !st.ok()) {
+    if (const Status st = helper_.start(scripts, std::move(cb)); !st.ok()) {
         KD_LOG_ERROR("the fine-tuning helper did not start: %s", st.to_string().c_str());
         problem_ = wide(st.message());
         return false;

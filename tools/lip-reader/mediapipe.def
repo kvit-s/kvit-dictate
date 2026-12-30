@@ -1,0 +1,9 @@
+LIBRARY libmediapipe.dll
+EXPORTS
+    MpErrorFree
+    MpFaceLandmarkerCreate
+    MpFaceLandmarkerClose
+    MpFaceLandmarkerCloseResult
+    MpFaceLandmarkerDetectForVideo
+    MpImageCreateFromUint8Data
+    MpImageFree

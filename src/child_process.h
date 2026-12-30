@@ -4,8 +4,7 @@
 #pragma once
 // A helper process without a window, with pipes on all three of its handles.
 //
-// Lip reading runs three kinds: Windows' own tar.exe to unpack what was downloaded, the Python
-// runtime once to convert the model, and the same runtime for as long as lip reading is on.
+// Dictate starts kvit-lips.exe to check the models, read lips or train a personal model.
 // kvit-asrd has its own launcher (translator.h), because it talks over a socket.
 //
 // The process dies with this one. It is in a job object that ends it when the handle closes, and

@@ -6,10 +6,11 @@
     Build kvit-dictate for release: configure, build, test, stage, and package.
 
 .DESCRIPTION
-    release-plan.md §3. Produces two artefacts in dist\:
+    release-plan.md §3. Produces three files in dist\:
 
         kvit-dictate-<version>-setup.exe    the Inno Setup per-user installer
         kvit-dictate-<version>-win-x64.zip  the portable ZIP
+        kvit-dictate-<version>-lips-x64.zip the optional lip reader
 
     The ZIP costs nothing and is what a suspicious user tries first — which, for a program that
     hooks the keyboard, is a reasonable instinct rather than an inconvenience.
@@ -18,9 +19,8 @@
     release and no certificate exists yet; a script that quietly produced unsigned output while
     looking like it signed would be worse than one that says so. It says so, at the end.
 
-    The staged payload is **two** executables, two folders and documents. No models.json,
-    no Python, no CRT redistributable installer — both executables are /MT (CMakeLists.txt), and
-    the engine folder carries the few Visual C++ runtime DLLs its third-party DLLs import.
+    The client and speech translator use /MT. The speech engine and native lip reader
+    each ship with the Visual C++ runtime libraries they import.
     models.json is NOT staged: release-plan.md §2.2 makes it a bench file, and shipping it would
     put a "mock" model in front of a new user, which types invented sentences.
 
@@ -31,9 +31,7 @@
         nemotron\          onnxruntime-genai and onnxruntime from Microsoft's NuGet packages,
                            pinned, with their licences and the Visual C++ runtime DLLs. About
                            33 MB. The 728 MB model is downloaded by Settings, not shipped.
-        lips\              the lip reading worker: Python source and the parts of Hush it uses,
-                           about 0.2 MB. Python itself, the packages and the model are downloaded
-                           by Settings, not shipped.
+        lips\              size and SHA-256 of the separate reader ZIP
 
     ── The spawn check changed, and it is worth reading before "fixing" it ────────────────────
 
@@ -244,17 +242,64 @@ Write-Host "[release] engine staged in nemotron\ with the Visual C++ runtime fro
 
 # ─── Lip reading (src/lip_setup.h) ──────────────────────────────────────────────────────────
 #
-# Only source files. Everything large is downloaded by the app when the user asks for it, and the
-# lip reading model must never be in here (docs/lip-reading.md says why).
+# Only the reader ZIP gets the helper and libraries. Build from an explicit file
+# list so an incremental build cannot include old scripts, clips or model files.
 $lipsSource = Join-Path $buildDir 'bin\Release\lips'
-$lipsDir = Join-Path $stageDir 'lips'
-Copy-Item -Recurse $lipsSource $lipsDir
-foreach ($f in @('worker.py', 'reading.py', 'session.py', 'takes.py', 'metrics.py', 'sentences.txt', 'LICENSE', 'hush\flare.py')) {
-    if (-not (Test-Path (Join-Path $lipsDir $f))) { throw "lips\$f is missing from the stage directory" }
+$lipsDir = Join-Path $buildDir 'lip-payload'
+New-Item -ItemType Directory -Force -Path $lipsDir | Out-Null
+$payload = @()
+foreach ($name in @('kvit-lips.exe', 'Hush-LICENSE.txt', 'asmjit.dll', 'c10.dll', 'fbgemm.dll',
+                    'libiomp5md.dll', 'torch_cpu.dll', 'opencv_world4110.dll', 'libmediapipe.dll',
+                    'OpenCV-LICENSE.txt', 'MediaPipe-LICENSE.txt', 'miniz-LICENSE.txt')) {
+    Copy-Item -LiteralPath (Join-Path $lipsSource $name) -Destination $lipsDir
+    $payload += Join-Path $lipsDir $name
 }
-$unexpected = @(Get-ChildItem -Recurse -File $lipsDir | Where-Object { $_.Extension -notin @('.py', '.txt', '.npy', '') -or $_.Length -gt 200KB })
-if ($unexpected.Count -gt 0) { throw "unexpected files in lips\: $($unexpected.Name -join ', ')" }
-Write-Host "[release] lip reading worker staged in lips\"
+foreach ($name in @('concrt140.dll', 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')) {
+    Copy-Item -LiteralPath (Join-Path $crt $name) -Destination $lipsDir
+    $payload += Join-Path $lipsDir $name
+}
+# The LibTorch SDK omits the third-party notices. Extract just the combined licence
+# from the matching Windows distribution. Never install or run the package.
+$archive = Join-Path $buildDir 'torch-2.8.0-notices.zip'
+if (-not (Test-Path -LiteralPath $archive)) {
+    Invoke-WebRequest -Uri 'https://files.pythonhosted.org/packages/af/8a/5c87f08e3abd825c7dfecef5a0f1d9aa5df5dd0e3fd1fa2f490a8e512402/torch-2.8.0-cp312-cp312-win_amd64.whl' -OutFile "$archive.part"
+    Move-Item -LiteralPath "$archive.part" -Destination $archive
+}
+if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne '2f4ac52f0130275d7517b03a33d2493bab3693c83dcfadf4f81688ea82147d2e') {
+    throw "Unexpected PyTorch package at $archive"
+}
+$zip = [System.IO.Compression.ZipFile]::OpenRead($archive)
+try {
+    $license = $zip.Entries | Where-Object { $_.FullName -match '^torch-2\.8\.0\.dist-info/(licenses/)?LICENSE$' }
+    [System.IO.Compression.ZipFileExtensions]::ExtractToFile($license, (Join-Path $lipsDir 'LibTorch-LICENSE.txt'), $true)
+} finally {
+    $zip.Dispose()
+}
+$payload += Join-Path $lipsDir 'LibTorch-LICENSE.txt'
+New-Item -ItemType Directory -Force -Path $distDir | Out-Null
+$readerZip = Join-Path $distDir "kvit-dictate-$version-lips-x64.zip"
+Compress-Archive -LiteralPath $payload -DestinationPath $readerZip -Force
+$size = (Get-Item -LiteralPath $readerZip).Length
+$digest = (Get-FileHash -LiteralPath $readerZip -Algorithm SHA256).Hash.ToLowerInvariant()
+# ZIP timestamps and executable build IDs change even for an unchanged reader.
+# Compare the actual reader sources and runtime libraries across app updates.
+$inputs = @(Get-ChildItem -LiteralPath (Join-Path $repo 'tools\lip-reader') -File |
+    Where-Object { $_.Extension -in @('.cpp', '.h', '.cmake', '.in', '.def', '.txt') -and $_.Name -notmatch 'test\.cpp$' } |
+    Sort-Object Name | ForEach-Object { $_.FullName })
+foreach ($file in @('lips\sentences.txt', 'webcam.cpp', 'webcam.h', 'util\json.cpp', 'util\json.h',
+                    'util\utf8.cpp', 'util\utf8.h', 'util\log.cpp', 'util\log.h')) {
+    $inputs += Join-Path $repo "src\$file"
+}
+$inputs += @($payload | Where-Object { $_ -notlike '*.exe' })
+$hashes = ((Get-FileHash -LiteralPath $inputs -Algorithm SHA256).Hash -join '')
+$sha = [Security.Cryptography.SHA256]::Create()
+try {
+    $revision = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::ASCII.GetBytes($hashes))).Replace('-', '').ToLowerInvariant()
+} finally { $sha.Dispose() }
+$readerInfo = Join-Path $stageDir 'lips'
+New-Item -ItemType Directory -Force -Path $readerInfo | Out-Null
+[IO.File]::WriteAllText((Join-Path $readerInfo 'download.txt'), "$size $digest $revision`n", [Text.Encoding]::ASCII)
+Write-Host "[release] wrote $readerZip ($size bytes)"
 
 # The whole payload, and the list is short on purpose (release-plan.md §3.2).
 foreach ($f in @('LICENSE', 'LICENSE-APACHE', 'README.md', 'THIRD-PARTY-NOTICES.md')) {
@@ -266,7 +311,7 @@ foreach ($f in @('setup.md', 'protocol.md', 'supported-targets.md', 'webcam-dict
 }
 # Keep local links to bundled guides. For source files that aren't in the package,
 # link to the same version online. Do this only on the staged copies.
-foreach ($guide in @('README.md', 'docs\webcam-dictation.md')) {
+foreach ($guide in @('README.md', 'docs\webcam-dictation.md', 'docs\lip-reading.md')) {
     $path = Join-Path $stageDir $guide
     $content = [IO.File]::ReadAllText($path)
     $online = "https://github.com/kvit-s/kvit-dictate/blob/v$fullVersion/"
@@ -321,6 +366,10 @@ foreach ($dll in @('onnxruntime-genai.dll', 'onnxruntime.dll')) {
 Write-Host "[release] both halves staged (kvit-dictate.exe + kvit-asrd.exe), and the on-device engine (nemotron\)"
 
 $staged = Get-ChildItem -Recurse -File $stageDir
+if (@(Get-ChildItem -LiteralPath $readerInfo -Recurse -File).Count -ne 1 -or
+    ($staged | Where-Object { $_.Name -in @('kvit-lips.exe', 'torch_cpu.dll', 'libmediapipe.dll') })) {
+    throw 'The optional reader must not be bundled with the main application.'
+}
 Write-Host "[release] staged $($staged.Count) files, $([math]::Round(($staged | Measure-Object Length -Sum).Sum / 1MB, 2)) MB"
 
 # ─── Package ─────────────────────────────────────────────────────────────────────────────────

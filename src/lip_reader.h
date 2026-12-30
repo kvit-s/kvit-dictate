@@ -56,7 +56,7 @@ class LipDialogue {
 public:
     struct Out {
         std::vector<proto::Message> to_client;
-        std::vector<std::string> to_helper;  // JSON commands for worker.py
+        std::vector<std::string> to_helper;  // JSON commands for kvit-lips.exe
         std::string failed;                  // why the helper cannot go on, in words
     };
 
@@ -98,7 +98,7 @@ private:
 
 // ── The helper process ──────────────────────────────────────────────────────────────────────
 
-// worker.py with its two kinds of input. Dictation and the fine-tuning window each have one.
+// kvit-lips.exe with its two kinds of input. Dictation and the fine-tuning window each have one.
 class LipHelper {
 public:
     struct Callbacks {
@@ -109,9 +109,7 @@ public:
     LipHelper();
     ~LipHelper();
 
-    // `root` as in lip_setup.h, `scripts` the folder with worker.py.
-    Status start(const std::filesystem::path& root, const std::filesystem::path& scripts,
-                 Callbacks cb);
+    Status start(const std::filesystem::path& scripts, Callbacks cb);
     void stop();
 
     // Commands and pictures arrive in the order they were given. When the helper is behind, a

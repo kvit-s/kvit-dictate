@@ -8,7 +8,7 @@ If you choose a speech service, the app sends it your audio and any vocabulary y
 
 Lip reading
 
-The app can also read your lips from a webcam. This is off until you choose Download lip reading in Settings. The download is about 2 GB from python.org, pypi.org, Google and Hugging Face. The app checks every file. Lip reading then has a shortcut of its own, which opens the webcam instead of the microphone. For this the app starts a private copy of Python from %LOCALAPPDATA%\kvit-dictate\lips. The pictures are read on this PC and not sent anywhere.
+The app can also read your lips from a webcam. This is off until you choose Download lip reading in Settings. Dictate downloads the reader from the project's GitHub release and two models from Google and Hugging Face (about 1.77 GB total). It checks the files and reuses models you already have. The lip reading shortcut opens the webcam instead of the microphone. Dictate runs kvit-lips.exe to read the pictures on this PC. It does not send them anywhere.
 
 The app does not save these pictures while you dictate unless you choose Save lip reading dictations in Advanced settings. If you fine-tune lip reading on your own lips, that session saves small grey pictures of your face and mouth, and the model that learned from them, on this PC. A button in Settings deletes them.
 

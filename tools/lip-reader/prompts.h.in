@@ -1,0 +1,9 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+// Generated from the guided sentences and their FLARE word piece IDs.
+#pragma once
+namespace lips {
+inline constexpr char sentences[] = R"lines(@prompts@)lines";
+inline constexpr char pieces[] = R"labels(@tokens@)labels";
+}

@@ -2848,8 +2848,7 @@ void open_storage_folder(HWND dlg, const std::filesystem::path& folder) {
 }
 
 int lips_download_mb() {
-    static const int total = static_cast<int>(lips::download_bytes() / 1000000);
-    return total;
+    return static_cast<int>(lips::download_bytes(lips::default_root()) / 1000000);
 }
 
 // Use the same compact date and time for model selection, export and deletion.
@@ -2940,7 +2939,7 @@ void start_lips_download(HWND dlg, DialogState& st) {
     std::thread([dlg, cancel = st.lips_download.cancel]() {
         uint64_t last = UINT64_MAX;
         const Status result = lips::install(
-            lips::default_root(), lips::scripts_dir(),
+            lips::default_root(),
             [&](lips::Step step, uint64_t done, uint64_t) {
                 const uint64_t mb = step == lips::Step::Downloading ? done / 1000000 : 0;
                 const uint64_t now = mb * 4 + static_cast<uint64_t>(step);
@@ -2961,7 +2960,8 @@ void pause_lips(const DialogState& st) {
 
 void delete_lips_download(HWND dlg, DialogState& st) {
     if (MessageBoxW(dlg,
-                    L"Delete the lip reading download?\n\nThis frees 1.5 GB and keeps your recordings "
+                    L"Delete the lip reading download?\n\nThis removes the reader and its two models. "
+                    L"Dictate keeps your recordings "
                     L"and fine-tuned models. You'll need to download the files again to read lips.",
                     L"Kvit Dictate", MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2) != IDOK) {
         return;
@@ -3157,7 +3157,7 @@ void run_lips_session(HWND dlg, DialogState& st) {
     pause_lips(st);
     const bool learned = lips::show_session_window(
         static_cast<uintptr_t>(GetWindowLongPtrW(dlg, GWLP_HINSTANCE)), reinterpret_cast<uintptr_t>(dlg),
-        lips::default_root(), lips::scripts_dir(), lips_camera_shown(dlg, st), st.dark);
+        lips::default_root(), lips::reader_dir(lips::default_root()), lips_camera_shown(dlg, st), st.dark);
     if (learned) CheckDlgButton(dlg, kIdLipsPersonal, BST_CHECKED);
     if (IsWindow(dlg)) refresh_lips_ui(dlg, st);
 }
@@ -4854,8 +4854,7 @@ void build_controls(HWND dlg, DialogState& st) {
     {
         Cursor c{dlg, inst, &st, kPageLips, col1_x, top, top, col_w};
         c.section(L"Download");
-        c.note(L"Lip reading needs a model and a program to run it.\r\n"
-               L"Together they take up 1.5 GB once installed.");
+        c.note(L"Download the reader and models for this PC. Dictate reuses models you already have.");
         c.gap(2);
         c.add(L"BUTTON", L"", WS_TABSTOP | BS_PUSHBUTTON, 26, kIdLipsDownload);
 
@@ -4869,7 +4868,7 @@ void build_controls(HWND dlg, DialogState& st) {
                L"too soon, choose a longer pause.");
         c.gap(6);
         c.check(L"Keep the model loaded, so that it starts at once", kIdLipsKeep);
-        c.note(L"That takes 2.2 GB of memory. Otherwise the first press waits about 6 seconds.");
+        c.note(L"If you turn this off, Dictate loads the model when you start.");
     }
     {
         Cursor c{dlg, inst, &st, kPageLips, col2_x, top, top, col_w};
@@ -5071,7 +5070,7 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (st) {
                 const auto step = static_cast<lips::Step>(wp);
                 const wchar_t* phase = step == lips::Step::Checking ? L"Checking installation…"
-                                       : step == lips::Step::Unpacking ? L"Unpacking…" : nullptr;
+                                       : step == lips::Step::Unpacking ? L"Unpacking the reader…" : nullptr;
                 show_download_progress(hwnd, kIdLipsDownload, st->lips_download, static_cast<int>(lp), phase);
             }
             return 0;

@@ -1,4 +1,4 @@
-# Builds the installer and the portable ZIP on a clean GitHub Windows machine, with the same
+# Builds the installer, portable ZIP and optional lip reader on a clean GitHub Windows machine, with the same
 # script a developer runs (packaging/windows/build-release.ps1), and publishes them as a GitHub
 # release when a version tag is pushed.
 #
@@ -27,7 +27,7 @@ jobs:
   release:
     # windows-2022 because build-release.ps1 asks for the "Visual Studio 17 2022" generator. The
     # image also carries CMake, the .NET 9 SDK, Inno Setup 6 and PowerShell 7, which is the whole
-    # tool list; this project has no third-party dependencies to fetch.
+    # tool list. CMake fetches the pinned libraries for the optional lip reader.
     runs-on: windows-2022
     timeout-minutes: 60
     steps:
@@ -76,11 +76,11 @@ jobs:
 
       # The script only warns when Inno Setup is missing, which is right on a developer machine
       # and wrong here: a release without its installer is not the release.
-      - name: Check both files, and write checksums
+      - name: Check the three packages and write checksums
         shell: pwsh
         run: |
           $v = '${{ steps.version.outputs.version }}'
-          $files = @("dist/kvit-dictate-$v-setup.exe", "dist/kvit-dictate-$v-win-x64.zip")
+          $files = @("dist/kvit-dictate-$v-setup.exe", "dist/kvit-dictate-$v-win-x64.zip", "dist/kvit-dictate-$v-lips-x64.zip")
           foreach ($f in $files) {
             if (-not (Test-Path $f)) { throw "$f was not produced" }
           }
@@ -99,6 +99,7 @@ jobs:
           path: |
             dist/kvit-dictate-*-setup.exe
             dist/kvit-dictate-*-win-x64.zip
+            dist/kvit-dictate-*-lips-x64.zip
             dist/SHA256SUMS.txt
           if-no-files-found: error
 
@@ -111,7 +112,7 @@ jobs:
         run: |
           $v = '${{ steps.version.outputs.version }}'
           $tag = $env:KD_RELEASE_TAG
-          $files = @("dist/kvit-dictate-$v-setup.exe", "dist/kvit-dictate-$v-win-x64.zip", 'dist/SHA256SUMS.txt')
+          $files = @("dist/kvit-dictate-$v-setup.exe", "dist/kvit-dictate-$v-win-x64.zip", "dist/kvit-dictate-$v-lips-x64.zip", 'dist/SHA256SUMS.txt')
           # A re-run of the same tag replaces the files instead of failing on an existing release.
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {

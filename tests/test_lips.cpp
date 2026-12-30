@@ -3,8 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 //
 // Lip reading on the C++ side: the conversation, the parts of the download, the sessions on disk and
-// the helper process. Nothing here opens a camera, the network or the real model. What the Python
-// half does is tested in tests/lips.
+// the helper process. Nothing here opens a camera, the network or the real model.
+// Tests of the helper itself are in tools/lip-reader.
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -268,7 +268,25 @@ KD_TEST(lips, the_model_parts_are_in_order_and_inside_the_file) {
         bytes += p.length;
     }
     KD_CHECK(end <= lips::model_file_bytes());
-    KD_CHECK(bytes < lips::download_bytes());
+    Folder folder;
+    KD_CHECK_EQ(bytes + 3'758'596, lips::download_bytes(folder.path));  // local build includes the helper
+}
+
+KD_TEST(lips, installed_models_do_not_require_a_private_runtime) {
+    Folder folder;
+    const lips::Places paths(folder.path);
+    put(folder.path / "installed.txt", "1\n");
+    put(paths.model, "model");
+    KD_CHECK(!lips::installed(folder.path));
+    put(paths.face, "face");
+    KD_CHECK(lips::installed(folder.path));
+    KD_CHECK_EQ(lips::download_bytes(folder.path), uint64_t{0});
+    put(folder.path / "reader" / "revision.txt", "reader");
+    put(paths.sessions / "example" / "personal.pt", "personal");
+    KD_CHECK(lips::uninstall(folder.path).ok());
+    KD_CHECK(!fs::exists(folder.path / "reader"));
+    KD_CHECK(fs::exists(paths.sessions / "example" / "personal.pt"));
+    KD_CHECK(!lips::installed(folder.path));
 }
 
 KD_TEST(lips, a_download_goes_on_from_the_parts_that_are_there) {

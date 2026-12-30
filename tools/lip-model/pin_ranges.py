@@ -11,7 +11,7 @@ the zip's directory, finds the entries the model uses, and downloads only those,
 joined into requests of at most 32 MB. Each request becomes one line: offset, length, SHA-256.
 
 Run it only to move to another version of the model. WORK_FOLDER receives `checkpoint.part`, a file
-of the full length with only those bytes in it, which `worker.py convert` can read.
+of the full length with only those bytes in it, which `kvit-lips.exe` can read.
 """
 import binascii
 import hashlib

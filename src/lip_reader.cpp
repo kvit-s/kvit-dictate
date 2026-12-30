@@ -289,15 +289,12 @@ struct LipHelper::Impl {
 LipHelper::LipHelper() : impl_(std::make_unique<Impl>()) {}
 LipHelper::~LipHelper() { stop(); }
 
-Status LipHelper::start(const std::filesystem::path& root, const std::filesystem::path& scripts,
-                        Callbacks cb) {
+Status LipHelper::start(const std::filesystem::path& scripts, Callbacks cb) {
     stop();
-    const Places at(root);
     ChildProcess::Options o;
-    o.image = at.python;
-    o.args = {L"-I", L"-B", (scripts / L"worker.py").wstring(), L"serve"};
-    o.directory = at.python.parent_path();
-    o.environment = {{L"KVIT_VC_RUNTIME", vc_runtime_dir().wstring()}};
+    o.image = scripts / L"kvit-lips.exe";
+    o.args = {L"serve"};
+    o.directory = scripts;
     o.log_name = "lips";
     o.full_speed = true;
     o.on_line = std::move(cb.on_line);
@@ -420,7 +417,7 @@ Status LipReader::start(Config config, Callbacks cb) {
     hcb.on_exit = [&im](uint32_t code) {
         im.lost("Lip reading stopped unexpectedly (code " + std::to_string(code) + ").");
     };
-    if (const Status st = im.helper.start(im.config.root, im.config.scripts, std::move(hcb)); !st.ok()) {
+    if (const Status st = im.helper.start(im.config.scripts, std::move(hcb)); !st.ok()) {
         im.running.store(false);
         return st;
     }

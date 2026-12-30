@@ -4,15 +4,9 @@
 #pragma once
 // Getting the parts of lip reading onto this PC, with one button in Settings.
 //
-// Nothing here is in the installer. What is downloaded, and from whom:
-//
-//   python.org                    Python itself, the version meant for embedding in a program
-//   files.pythonhosted.org        PyTorch and the ten other packages the reading needs
-//   storage.googleapis.com        the model that finds a face (MediaPipe)
-//   huggingface.co                FLARE Large, the lip reading model, from its authors' own page
-//
-// Python goes into a folder of its own and is not registered with Windows: no other program sees
-// it, and an installed Python is neither used nor changed.
+// Settings downloads the matching C++ reader from this project's GitHub release,
+// the face model from Google and FLARE Large from its authors on Hugging Face.
+// The main package pins the size and SHA-256 of the optional reader ZIP.
 //
 // The size and SHA-256 of every file are pinned in lip_setup.cpp. The lip reading model is one
 // 4.8 GB file of which a third is the model, so only those parts are fetched, each with a pinned
@@ -37,7 +31,6 @@ namespace kd::lips {
 std::filesystem::path default_root();
 
 struct Places {
-    std::filesystem::path python;    // runtime\python.exe
     std::filesystem::path model;     // model\flare-large.pt
     std::filesystem::path face;      // model\face_landmarker.task
     std::filesystem::path sessions;  // sessions\, what fine-tuning records and learns
@@ -47,24 +40,20 @@ struct Places {
 // Ready to read lips: the version this build wants is complete.
 bool installed(const std::filesystem::path& root);
 
-// What a first press of the button downloads, in bytes.
-uint64_t download_bytes();
+// Only count the reader or models if they are needed.
+uint64_t download_bytes(const std::filesystem::path& root);
 
 enum class Step { Downloading, Unpacking, Checking };
 using Progress = std::function<void(Step step, uint64_t done_bytes, uint64_t total_bytes)>;
 
-// `scripts` is the folder with worker.py. Returns when lip reading is ready, or says in the
-// status, in words for the person, what went wrong. Blocks for minutes; run it on its own thread.
-Status install(const std::filesystem::path& root, const std::filesystem::path& scripts,
-               const Progress& progress, const std::atomic<bool>& cancel);
+// Check both models with the reader before enabling lip reading. Run on a worker thread.
+Status install(const std::filesystem::path& root, const Progress& progress, const std::atomic<bool>& cancel);
 
 // Delete what install() put there. Recordings and personal models are not touched.
 Status uninstall(const std::filesystem::path& root);
 
-// `lips\` next to kvit-dictate.exe, where worker.py is. The Visual C++ runtime that Python's
-// packages need comes from `nemotron\` there, which has it for the speech model.
-std::filesystem::path scripts_dir();
-std::filesystem::path vc_runtime_dir();
+// Released builds use the optional download. Development builds run their local helper.
+std::filesystem::path reader_dir(const std::filesystem::path& root);
 
 // ── For the tests ───────────────────────────────────────────────────────────────────────────
 

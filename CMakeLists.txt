@@ -1,8 +1,7 @@
 # kvit-dictate — build system.
 #
-# Windows-only, MSVC-only, no third-party dependencies of any kind (plan.md §5.3 and the
-# repository rules). There is no find_package() call in this file and there must not be one:
-# every line of C++ this project links is either in src/ or in the Windows SDK.
+# The client and speech translator link only this project and the Windows SDK.
+# Build the separate lip reading process and its libraries in tools/lip-reader.
 #
 # Layout is exactly plan.md §2, plus the util/ files introduced by the C++ skeleton (utf8, json,
 # log, result, clock) — all of which are named in the task that created them and are documented
@@ -414,19 +413,17 @@ add_custom_command(TARGET kvit-dictate POST_BUILD
     VERBATIM
 )
 
-# The Python half of lip reading, as a folder next to the executable: its own files, the word error
-# count the benchmark uses, and the parts of Hush it is built on (third_party/hush/LICENSE). The
-# Python that runs it is downloaded by the app when the user asks for lip reading (lip_setup.h).
+# Keep the optional model libraries out of the Windows client's address space.
+# Build the helper separately in Release, even for a Debug app. LibTorch's
+# prebuilt Windows libraries use the dynamic Release C++ runtime.
+set(KD_LIPS_BUILD "${CMAKE_BINARY_DIR}/lip-reader" CACHE PATH "Native lip reader build directory")
 set(KD_LIPS_DIR "$<TARGET_FILE_DIR:kvit-dictate>/lips")
-file(GLOB KD_LIPS_FILES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/lips/*.py")
 add_custom_target(kd_lips_files ALL
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${KD_LIPS_DIR}"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${KD_LIPS_FILES}
-            "${CMAKE_CURRENT_SOURCE_DIR}/src/lips/sentences.txt"
-            "${CMAKE_CURRENT_SOURCE_DIR}/bench/metrics.py" "${KD_LIPS_DIR}"
-    COMMAND ${CMAKE_COMMAND} -E copy_directory
-            "${CMAKE_CURRENT_SOURCE_DIR}/third_party/hush" "${KD_LIPS_DIR}"
-    COMMENT "Copying the lip reading scripts next to kvit-dictate.exe"
+    COMMAND ${CMAKE_COMMAND} -S "${CMAKE_CURRENT_SOURCE_DIR}/tools/lip-reader" -B "${KD_LIPS_BUILD}"
+            -G "${CMAKE_GENERATOR}" -A x64 -DKD_LIP_CAMERA=ON -DBUILD_TESTING=${KD_BUILD_TESTS}
+    COMMAND ${CMAKE_COMMAND} --build "${KD_LIPS_BUILD}" --config Release --target app_files
+    COMMAND ${CMAKE_COMMAND} --install "${KD_LIPS_BUILD}" --config Release --prefix "${KD_LIPS_DIR}"
+    COMMENT "Building the native lip reading helper"
     VERBATIM
 )
 add_dependencies(kvit-dictate kd_lips_files)
@@ -602,6 +599,8 @@ enable_testing()
 if(KD_BUILD_TESTS)
     # The whole suite, as one test. This is the one that gates a build.
     add_test(NAME kd_tests.all COMMAND kd_tests)
+    add_test(NAME kd_tests.lip_reader COMMAND ${CMAKE_CTEST_COMMAND} --test-dir "${KD_LIPS_BUILD}"
+             -C Release --output-on-failure --no-tests=error)
 
     # Per-suite entries, so a failure names the area rather than "the tests failed", and so
     # `ctest -R utf8` works.

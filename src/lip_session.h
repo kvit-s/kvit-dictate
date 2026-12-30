@@ -6,8 +6,8 @@
 //
 // It shows 80 sentences one after another and records the person saying each of them. Sixty are
 // for learning. The other twenty, every fourth, are only read, once before and once after, and the
-// two numbers of mistakes are what the window ends with. The work is done by src/lips/session.py in
-// the helper process; this file is the window, the camera and the order of things.
+// window shows both error counts. The helper uses tools/lip-reader/training.cpp
+// to train the model. This file defines the window and the recording controls.
 //
 // A session is a folder in `sessions\` (lip_setup.h) named by the time it was started. It can be
 // left and gone on with later. Unlike dictation, it saves pictures: small grey ones of the face and
