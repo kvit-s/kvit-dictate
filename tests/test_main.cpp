@@ -159,7 +159,10 @@ int run_all(int argc, char** argv) {
         TestResult result;
         current_result() = &result;
 
-        if (opt.verbose) std::printf("[ RUN      ] %s.%s\n", t.suite.c_str(), t.name.c_str());
+        if (opt.verbose) {
+            std::printf("[ RUN      ] %s.%s\n", t.suite.c_str(), t.name.c_str());
+            std::fflush(stdout);  // or a crash would lose it
+        }
 
         const auto t0 = std::chrono::steady_clock::now();
         try {

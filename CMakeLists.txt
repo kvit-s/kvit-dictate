@@ -107,6 +107,7 @@ target_compile_options(kd_common_flags INTERFACE
                         # sources as the system code page.
     /Zc:__cplusplus     # otherwise __cplusplus reports 199711L and feature tests silently fail
     /diagnostics:column
+    /MP                 # compile the files of a target in parallel; -m only does that for targets
 )
 
 if(KD_WERROR)
@@ -597,13 +598,15 @@ endif()
 enable_testing()
 
 if(KD_BUILD_TESTS)
-    # The whole suite, as one test. This is the one that gates a build.
-    add_test(NAME kd_tests.all COMMAND kd_tests)
+    # The whole suite, as one test. This is the one that gates a build. It prints each test as
+    # it starts, so that after a crash or a timeout the last one printed is the one to look at.
+    add_test(NAME kd_tests.all COMMAND kd_tests --verbose)
     add_test(NAME kd_tests.lip_reader COMMAND ${CMAKE_CTEST_COMMAND} --test-dir "${KD_LIPS_BUILD}"
              -C Release --output-on-failure --no-tests=error)
 
     # Per-suite entries, so a failure names the area rather than "the tests failed", and so
-    # `ctest -R utf8` works.
+    # `ctest -R utf8` works. They repeat kd_tests.all, so the release build leaves them out by
+    # their label.
     #
     # Suites with no tests yet are registered DISABLED rather than omitted. Two reasons: ctest
     # prints them, so the gap between "planned" and "covered" is visible in every run instead of
@@ -654,6 +657,7 @@ if(KD_BUILD_TESTS)
 
     foreach(suite IN LISTS KD_TEST_SUITES_READY)
         add_test(NAME "kd_tests.${suite}" COMMAND kd_tests --suite ${suite})
+        set_tests_properties("kd_tests.${suite}" PROPERTIES LABELS repeat)
     endforeach()
 
     foreach(suite IN LISTS KD_TEST_SUITES_PENDING)

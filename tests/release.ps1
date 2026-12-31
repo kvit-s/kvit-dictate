@@ -288,9 +288,14 @@ try {
     $state.fail = 'build'
     $state.log = @(
         ' 1/3 Test  #1: kd_tests.all ............***Failed   43.65 sec'
+        '[ RUN      ] ipc.connects'
         '  note: skipped'
+        '[       OK ] ipc.connects (3 ms, 2 checks)'
+        '[ RUN      ] overlay.can_be_hidden'
         '[     FAIL ] overlay.can_be_hidden'
         '  D:\a\tests\test_overlay.cpp:661: visible(o)'
+        '[ RUN      ] settings.loads'
+        '[       OK ] settings.loads (1 ms, 9 checks)'
         ''
         '744 test(s), 39716 check(s), 1 failed, 43628 ms'
         'failed:'
@@ -308,7 +313,16 @@ try {
         '  D:\a\tests\test_overlay.cpp:661: visible(o)')
     $output = (Assert-ReleaseFailure 'Failed tests: overlay.can_be_hidden, lip_reader.helper. No tag' 6>&1) -join "`n"
     Assert-ReleaseTest ($output -match 'Failed test  lip_reader\.helper\n  The helper stopped early\.' -and
-        ([regex]::Matches($output, 'test_overlay\.cpp:661')).Count -eq 1 -and $output -notmatch 'note:') 'Wrong test output'
+        ([regex]::Matches($output, 'test_overlay\.cpp:661')).Count -eq 1 -and $output -notmatch 'note:|settings') 'Wrong test output'
+    # After a crash or a timeout, name the test that was running.
+    $state.log = @(
+        '1/2 Test #1: kd_tests.all .....................***Exception: SegFault  9.10 sec'
+        '[ RUN      ] ipc.connects'
+        '[       OK ] ipc.connects (3 ms, 2 checks)'
+        '[ RUN      ] overlay.can_be_hidden'
+        '      Start  2: kd_tests.lip_reader')
+    $output = (Assert-ReleaseFailure 'Failed tests: overlay.can_be_hidden. No tag' 6>&1) -join "`n"
+    Assert-ReleaseTest ($output -match 'stopped during this test \(Exception: SegFault\)') 'Crash was not explained'
     $state.log = @('x.cpp(3,1): error C2065: undeclared identifier', '##[error]Process completed with exit code 1.')
     $output = (Assert-ReleaseFailure "'Build, test and package'. No tag" 6>&1) -join "`n"
     Assert-ReleaseTest ($output -match 'Errors\n  x\.cpp\(3,1\): error C2065') 'Compiler error is missing'

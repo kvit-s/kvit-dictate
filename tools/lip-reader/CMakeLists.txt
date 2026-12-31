@@ -26,7 +26,7 @@ target_compile_definitions(zip PUBLIC MINIZ_NO_ZLIB_COMPATIBLE_NAMES)
 
 add_library(reader STATIC archive.cpp model.cpp search.cpp)
 target_link_libraries(reader PUBLIC ${TORCH_LIBRARIES} PRIVATE zip bcrypt)
-target_compile_options(reader PUBLIC /utf-8 /bigobj /permissive- /W4)
+target_compile_options(reader PUBLIC /utf-8 /bigobj /permissive- /W4 /MP)
 target_compile_definitions(reader PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)
 
 add_executable(kd_lip_reader main.cpp)

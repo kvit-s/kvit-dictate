@@ -47,14 +47,23 @@ function Find-BuildRuns($sha) {
 function Read-FailedTests($log) {
     # A failed CTest entry is followed by its output. kd_tests names each failed case in there,
     # and the lip reader entry contains a second CTest run.
+    # It prints each test as it starts. One without a result was running when the program stopped.
     $tests = [ordered]@{}
-    $name = $null
+    $name = $running = $status = $null
     foreach ($line in $log) {
-        if ($line -cmatch '^\s*\d+/\d+ Test\s+#\d+: (\S+) [ .]*\*\*\*' -or $line -cmatch '^\[ +FAIL \] (\S+)') {
+        $ended = $line -cmatch '^\s*Start +\d+: |^\s*\d+/\d+ Test\s+#\d+: |^\d+% tests passed'
+        if ($ended -and $running) {
+            if (!$tests.Contains($running)) { $tests[$running] = [Collections.Generic.List[string]]::new() }
+            $tests[$running].Add("The test program stopped during this test ($status).")
+        }
+        if ($ended -or $line -cmatch '^\[ +(FAIL|OK) \] ') { $running = $null }
+        if ($line -cmatch '^\s*\d+/\d+ Test\s+#\d+: .*\*\*\*(.+?) +[\d.]+ sec') { $status = $Matches[1] }
+        if ($line -cmatch '^\[ RUN +\] (\S+)') { $running = $Matches[1]; $name = $null }
+        elseif ($line -cmatch '^\s*\d+/\d+ Test\s+#\d+: (\S+) [ .]*\*\*\*' -or $line -cmatch '^\[ +FAIL \] (\S+)') {
             $name = $Matches[1]
             # The complete suite and its own entry both report the same case.
             if ($tests.Contains($name)) { $name = $null } else { $tests[$name] = [Collections.Generic.List[string]]::new() }
-        } elseif ($line -cmatch '^\s*Start +\d+: |^\d+% tests passed|^\d+ test\(s\), ') { $name = $null }
+        } elseif ($ended -or $line -cmatch '^\d+ test\(s\), |^\[ +OK \] ') { $name = $null }
         elseif ($name -and $line.Trim() -and $line -cnotmatch '^  note: |^Internal ctest |^Test project ') {
             $tests[$name].Add($line.TrimEnd())
         }

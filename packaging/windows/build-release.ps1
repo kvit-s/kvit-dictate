@@ -124,7 +124,8 @@ if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 
 if (-not $SkipTests) {
     Write-Host "`n[release] === ctest ==="
-    & $ctest --test-dir $buildDir -C Release --output-on-failure
+    # kd_tests.all runs every suite. Leave out the entries that run them again one by one.
+    & $ctest --test-dir $buildDir -C Release --output-on-failure -LE '^repeat$'
     if ($LASTEXITCODE -ne 0) { throw 'tests failed; nothing is packaged from a red build' }
 }
 
