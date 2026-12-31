@@ -134,6 +134,12 @@ Start on a clean `main`. Both commands below publish **all local commits on
 If Git can't verify that local `main` includes every commit on GitHub's `main`,
 the command stops before changing the version. Sync `main` and try again.
 
+Before a release, update `packaging/windows/release-notes.md`, which becomes the
+text of the GitHub release page. The heading `## Changes in 1.0.2` and any links
+to tagged files must use the version you are about to release. Otherwise the
+command stops before changing anything. The preview shows which version the
+notes are ready for.
+
 | Command | Example starting at 1.0.1 |
 |---|---|
 | `pwsh -NoProfile -File tools/release.ps1 patch` | 1.0.2 |

@@ -17,6 +17,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $repo = 'kvit-s/kvit-dictate'
 $versionLine = 'project\(kvit-dictate VERSION (\d+\.\d+\.\d+) LANGUAGES CXX RC\)'
+$notesFile = 'packaging/windows/release-notes.md'
 $syncMessage = 'Cannot confirm that local main includes GitHub main. Sync main with GitHub before releasing.'
 
 function Invoke-ReleaseGit {
@@ -241,6 +242,17 @@ function Show-LocalReleaseChanges($main, $local) {
     }
 }
 
+function Get-NotesProblem($version) {
+    # The heading and the guide links contain the version. GitHub shows this file as written.
+    $notes = [IO.File]::ReadAllText((Join-Path $PWD $notesFile))
+    $heading = if ($notes -cmatch '(?m)^## Changes in (\d+\.\d+\.\d+)\s*$') { $Matches[1] }
+    if (!$heading) { return "$notesFile has no '## Changes in $version' heading." }
+    if ($heading -cne $version) { return "$notesFile describes $heading, not $version." }
+    foreach ($link in [regex]::Matches($notes, 'kvit-dictate/(?:blob|tree)/v(\d+\.\d+\.\d+)/')) {
+        if ($link.Groups[1].Value -cne $version) { return "$notesFile links to files from v$($link.Groups[1].Value), not v$version." }
+    }
+}
+
 function Get-UncommittedFiles {
     # Show individual files in new folders and keep non-ASCII paths readable.
     Invoke-ReleaseGit -c core.quotePath=false status --porcelain --untracked-files=all
@@ -283,6 +295,11 @@ function Show-ReleasePreview {
     }
     Write-Output "Release patch       v$($versions.Patch)"
     Write-Output "Release minor       v$($versions.Minor)"
+    $patchProblem = Get-NotesProblem $versions.Patch
+    $minorProblem = Get-NotesProblem $versions.Minor
+    if (!$patchProblem) { Write-Output "Release notes       ready for v$($versions.Patch)" }
+    elseif (!$minorProblem) { Write-Output "Release notes       ready for v$($versions.Minor)" }
+    else { Write-Output "Release notes       $patchProblem Update them before releasing." }
 
     # A tag may be absent locally or point to a separate version commit.
     # Compare the exact main commit we read alongside the tags.
@@ -355,6 +372,12 @@ function Start-DictateRelease {
         Write-Host "Resuming the push for $tag."
     }
     Show-LocalReleaseChanges $main $source
+    $notesProblem = Get-NotesProblem $next
+    if ($notesProblem) {
+        $notesProblem += " Update the notes for v$next and commit them before releasing."
+        if (!$DryRun) { throw $notesProblem }
+        Write-Host $notesProblem
+    }
     if ($DryRun) {
         Show-UncommittedFiles $dirty
         Write-Host "Dry run. GitHub Actions would build and test $tag, then publish it. Nothing was changed."

@@ -10,11 +10,17 @@ Set-StrictMode -Version Latest
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $temp = Join-Path $root "build-release-test-$([guid]::NewGuid())"
 $file = Join-Path $temp 'CMakeLists.txt'
+$notes = Join-Path $temp 'packaging/windows/release-notes.md'
 $scriptPath = Join-Path $temp 'tools/release.ps1'
 $fixtureLine = 'project(kvit-dictate VERSION 1.9.9 LANGUAGES CXX RC)'
 
 function Assert-ReleaseTest($ok, $message) {
     if (!$ok) { throw $message }
+}
+
+function Set-TestVersion($version) {
+    $state.next = $version
+    [IO.File]::WriteAllText($notes, "## Changes in $version`n`n[Guide](https://github.com/kvit-s/kvit-dictate/blob/v$version/docs/x.md)`n")
 }
 
 function Reset-ReleaseTest {
@@ -26,6 +32,7 @@ function Reset-ReleaseTest {
         ancestry = 0; log = @(); builds = @(); tag = 'release'; from = '1.9.9'; prior = ''
     }
     [IO.File]::WriteAllText($file, "# Example`r`n$fixtureLine`r`n")
+    Set-TestVersion $state.next
 }
 
 # These functions shadow the two executables only inside this test script.
@@ -197,7 +204,7 @@ $originalPath = $env:PATH
 try {
     # If a mock is missing, fail instead of launching a real command.
     $env:PATH = ''
-    New-Item -ItemType Directory -Path (Join-Path $temp 'tools') -Force | Out-Null
+    New-Item -ItemType Directory -Path (Join-Path $temp 'tools'), (Split-Path $notes) -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $root 'tools/release.ps1') -Destination $scriptPath
     Reset-ReleaseTest
     $before = [IO.File]::ReadAllText($file)
@@ -228,7 +235,7 @@ try {
         [IO.File]::ReadAllText($file) -ceq $before) 'Preview changed files or started a release'
     foreach ($kind in 'patch', 'minor') {
         Reset-ReleaseTest
-        if ($kind -eq 'minor') { $state.next = '1.10.0' }
+        if ($kind -eq 'minor') { Set-TestVersion '1.10.0' }
         Invoke-TestRelease $kind -DryRun
         Assert-ReleaseTest (!$state.commits -and !$state.pushes -and !$state.watches) 'Dry run changed the repository'
         Invoke-TestRelease $kind
@@ -236,7 +243,7 @@ try {
         Assert-ReleaseTest ($state.commits -eq 1 -and $state.pushes -eq 1 -and $state.watches -eq 1) 'Duplicate release'
 
         Reset-ReleaseTest
-        if ($kind -eq 'minor') { $state.next = '1.10.0' }
+        if ($kind -eq 'minor') { Set-TestVersion '1.10.0' }
         $state.head = 'local'
         $output = (Invoke-TestRelease $kind -DryRun) -join "`n"
         Assert-ReleaseTest ($output -match 'Improve microphone selection' -and $output -match 'Fix settings' -and
@@ -283,6 +290,22 @@ try {
     Invoke-TestRelease patch
     Assert-ReleaseTest ($state.tag -eq 'fix' -and $state.commits -eq 1 -and $state.pushes -eq 2 -and
         $state.latest -eq 'v1.9.10') 'Fix after a failed build took another version'
+    # Outdated notes stop a release before it changes anything. The preview only reports them.
+    Reset-ReleaseTest
+    $preview = (Invoke-TestRelease preview) -join "`n"
+    Assert-ReleaseTest ($preview -match 'Release notes +ready for v1\.9\.10') 'Preview missed the notes'
+    Assert-ReleaseFailure 'describes 1.9.10, not 1.10.0. Update the notes for v1.10.0' minor
+    [IO.File]::WriteAllText($notes, [IO.File]::ReadAllText($notes).Replace('Changes in 1.9.10', 'Changes in 1.9.9'))
+    Assert-ReleaseFailure 'describes 1.9.9, not 1.9.10'
+    $preview = (Invoke-TestRelease preview) -join "`n"
+    Assert-ReleaseTest ($preview -match 'describes 1\.9\.9, not 1\.9\.10\. Update them') 'Preview did not report old notes'
+    $output = (Invoke-TestRelease patch -DryRun 6>&1) -join "`n"
+    Assert-ReleaseTest ($output -match 'describes 1\.9\.9' -and $output -match 'Dry run') 'Dry run did not report old notes'
+    [IO.File]::WriteAllText($notes, "## Changes in 1.9.10`n`n[Guide](https://github.com/kvit-s/kvit-dictate/blob/v1.9.9/docs/x.md)`n")
+    Assert-ReleaseFailure 'links to files from v1.9.9'
+    [IO.File]::WriteAllText($notes, "## Windows installation`n")
+    Assert-ReleaseFailure "no '## Changes in 1.9.10' heading"
+    Assert-ReleaseTest (!$state.commits -and !$state.pushes -and !$state.builds) 'Outdated notes did not stop the release'
     # Name each failed test once, with its output. Leave out entries that contain other tests.
     Reset-ReleaseTest
     $state.fail = 'build'
@@ -332,7 +355,7 @@ try {
     Reset-ReleaseTest
     $state.fail = 'build'
     Assert-ReleaseFailure 'did not pass'
-    $state.head = 'fix'; $state.fail = ''; $state.next = '1.10.0'; $state.from = '1.9.10'
+    $state.head = 'fix'; $state.fail = ''; Set-TestVersion '1.10.0'; $state.from = '1.9.10'
     Invoke-TestRelease minor
     Assert-ReleaseTest ([IO.File]::ReadAllText($file) -cmatch 'VERSION 1\.10\.0 ') 'Minor version was not written after a failed patch'
     # Interrupted commands pick up the same build and never start a duplicate.
