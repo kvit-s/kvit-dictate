@@ -13,6 +13,7 @@
 #
 # The tag must match the version in CMakeLists.txt's project() line (a suffix after `-` is
 # allowed), because that version is what the installer and both binaries are stamped with.
+# A tag without a suffix also needs release notes for that version.
 name: Release
 
 on:
@@ -67,6 +68,11 @@ jobs:
             # pre-release (src/updater.h). Empty for a release.
             $pre = if ($tag -match '^v?[0-9]+\.[0-9]+\.[0-9]+-(.+)$') { $Matches[1] } else { '' }
             "pre=$pre" >> $env:GITHUB_OUTPUT
+            # A tag pushed by hand skips the check in tools/release.ps1.
+            if (!$pre) {
+              $problem = ./tools/release-notes.ps1 $version
+              if ($problem) { throw "$problem Update the notes and commit them before tagging a release." }
+            }
           }
           Write-Host "version $version, ref $env:GITHUB_REF_NAME"
 

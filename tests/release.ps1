@@ -206,6 +206,7 @@ try {
     $env:PATH = ''
     New-Item -ItemType Directory -Path (Join-Path $temp 'tools'), (Split-Path $notes) -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $root 'tools/release.ps1') -Destination $scriptPath
+    Copy-Item -LiteralPath (Join-Path $root 'tools/release-notes.ps1') -Destination (Split-Path $scriptPath)
     Reset-ReleaseTest
     $before = [IO.File]::ReadAllText($file)
     $preview = Invoke-TestRelease preview

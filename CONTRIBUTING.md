@@ -138,7 +138,8 @@ Before a release, update `packaging/windows/release-notes.md`, which becomes the
 text of the GitHub release page. The heading `## Changes in 1.0.2` and any links
 to tagged files must use the version you are about to release. Otherwise the
 command stops before changing anything. The preview shows which version the
-notes are ready for.
+notes are ready for. GitHub makes the same check when you push a version tag
+yourself, except for pre-releases such as `v1.1.0-rc1`.
 
 | Command | Example starting at 1.0.1 |
 |---|---|
