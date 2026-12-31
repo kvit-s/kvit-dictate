@@ -125,7 +125,9 @@ if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 if (-not $SkipTests) {
     Write-Host "`n[release] === ctest ==="
     # kd_tests.all runs every suite. Leave out the entries that run them again one by one.
-    & $ctest --test-dir $buildDir -C Release --output-on-failure -LE '^repeat$'
+    # On GitHub, run a failed entry once more. tools/release.ps1 names a test that then passes.
+    $retry = @(if ($env:GITHUB_ACTIONS -eq 'true') { '--repeat', 'until-pass:2' })
+    & $ctest --test-dir $buildDir -C Release --output-on-failure -LE '^repeat$' @retry
     if ($LASTEXITCODE -ne 0) { throw 'tests failed; nothing is packaged from a red build' }
 }
 

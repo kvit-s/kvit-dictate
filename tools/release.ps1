@@ -17,6 +17,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $repo = 'kvit-s/kvit-dictate'
 $versionLine = 'project\(kvit-dictate VERSION (\d+\.\d+\.\d+) LANGUAGES CXX RC\)'
+$retriedTests = ''
 $syncMessage = 'Cannot confirm that local main includes GitHub main. Sync main with GitHub before releasing.'
 
 function Invoke-ReleaseGit {
@@ -48,53 +49,79 @@ function Read-FailedTests($log) {
     # A failed CTest entry is followed by its output. kd_tests names each failed case in there,
     # and the lip reader entry contains a second CTest run.
     # It prints each test as it starts. One without a result was running when the program stopped.
+    # GitHub runs a failed entry a second time straight away. The second result has no 1/2 counter.
     $tests = [ordered]@{}
+    $passed = @{}
     $name = $running = $status = $null
     foreach ($line in $log) {
-        $ended = $line -cmatch '^\s*Start +\d+: |^\s*\d+/\d+ Test\s+#\d+: |^\d+% tests passed'
+        $ended = $line -cmatch '^\s*Start +\d+: |^\s*(\d+/\d+ )?Test\s+#\d+: |^\d+% tests passed'
         if ($ended -and $running) {
             if (!$tests.Contains($running)) { $tests[$running] = [Collections.Generic.List[string]]::new() }
-            $tests[$running].Add("The test program stopped during this test ($status).")
+            $stopped = "The test program stopped during this test ($status)."
+            if (!$tests[$running].Contains($stopped)) { $tests[$running].Add($stopped) }
         }
         if ($ended -or $line -cmatch '^\[ +(FAIL|OK) \] ') { $running = $null }
-        if ($line -cmatch '^\s*\d+/\d+ Test\s+#\d+: .*\*\*\*(.+?) +[\d.]+ sec') { $status = $Matches[1] }
+        if ($line -cmatch '^\s*(?:\d+/\d+ )?Test\s+#\d+: .*\*\*\*(.+?) +[\d.]+ sec') { $status = $Matches[1] }
         if ($line -cmatch '^\[ RUN +\] (\S+)') { $running = $Matches[1]; $name = $null }
-        elseif ($line -cmatch '^\s*\d+/\d+ Test\s+#\d+: (\S+) [ .]*\*\*\*' -or $line -cmatch '^\[ +FAIL \] (\S+)') {
+        elseif ($line -cmatch '^\s*(?:\d+/\d+ )?Test\s+#\d+: (\S+) [ .]*\*\*\*' -or $line -cmatch '^\[ +FAIL \] (\S+)') {
             $name = $Matches[1]
             # The complete suite and its own entry both report the same case.
             if ($tests.Contains($name)) { $name = $null } else { $tests[$name] = [Collections.Generic.List[string]]::new() }
+        } elseif ($line -cmatch '^\s*Test\s+#\d+: (\S+) [ .]*Passed ' -and $tests.Contains($Matches[1])) {
+            # Everything listed since this entry failed came from its first run.
+            $keys = @($tests.Keys)
+            $keys | Select-Object -Skip $keys.IndexOf($Matches[1]) | ForEach-Object { $passed[$_] = $true }
+            $name = $null
         } elseif ($ended -or $line -cmatch '^\d+ test\(s\), |^\[ +OK \] ') { $name = $null }
         elseif ($name -and $line.Trim() -and $line -cnotmatch '^  note: |^Internal ctest |^Test project ') {
             $tests[$name].Add($line.TrimEnd())
         }
     }
-    # Leave out entries that only contain other tests.
-    $detailed = @($tests.Keys | Where-Object { $tests[$_].Count })
-    foreach ($key in $detailed ? $detailed : @($tests.Keys)) {
-        [pscustomobject]@{ Name = $key; Lines = $tests[$key] }
+    foreach ($retried in $false, $true) {
+        # Leave out entries that only contain other tests.
+        $keys = @($tests.Keys | Where-Object { $passed.Contains($_) -eq $retried })
+        $detailed = @($keys | Where-Object { $tests[$_].Count })
+        foreach ($key in $detailed ? $detailed : $keys) {
+            [pscustomobject]@{ Name = $key; Lines = $tests[$key]; Retried = $retried }
+        }
     }
 }
 
-function Show-RunErrors($id) {
-    # Print the errors and return the names of the failed tests. The log can take a moment to
-    # appear. Without it, the release message still names the step and links to the run.
+function Get-RunLog($id, $option) {
+    # The log can take a moment to appear.
     for ($i = 0; $i -lt 3; $i++) {
-        $log = @(& gh run view $id --repo $repo --log-failed 2>$null)
+        $log = @(& gh run view $id --repo $repo $option 2>$null)
         if (!$LASTEXITCODE -and $log.Count) { break }
+        $log = @()
         Start-Sleep -Seconds 4
     }
     # Each line starts with the job, the step and a timestamp.
-    $log = @($log | ForEach-Object { $_ -replace '^[^\t]*\t[^\t]*\t\S+ ?' -replace '\x1b\[[\d;]*m' })
-    $tests = @(Read-FailedTests $log)
+    $log | ForEach-Object { $_ -replace '^[^\t]*\t[^\t]*\t\S+ ?' -replace '\x1b\[[\d;]*m' }
+}
+
+function Show-Tests($title, $tests) {
     foreach ($test in $tests | Select-Object -First 5) {
-        Write-Host "`nFailed test  $($test.Name)"
+        Write-Host "`n$title  $($test.Name)"
         $test.Lines | Select-Object -First 8 | ForEach-Object { Write-Host "  $_" }
     }
-    if ($tests) {
-        $names = ($tests | Select-Object -First 5 | ForEach-Object { $_.Name }) -join ', '
-        if ($tests.Count -gt 5) { $names += " and $($tests.Count - 5) more" }
-        return $names
-    }
+}
+
+function Join-TestNames($tests) {
+    $names = ($tests | Select-Object -First 5 | ForEach-Object { $_.Name }) -join ', '
+    if ($tests.Count -gt 5) { $names += " and $($tests.Count - 5) more" }
+    $names
+}
+
+function Show-RunErrors($id) {
+    # Print the errors and return the names of the failed tests. Without a log, the release
+    # message still names the step and links to the run.
+    $log = @(Get-RunLog $id --log-failed)
+    $all = @(Read-FailedTests $log)
+    $tests = @($all | Where-Object { !$_.Retried })
+    # These didn't stop the build.
+    Show-Tests 'Failed once, then passed' @($all | Where-Object { $_.Retried })
+    Show-Tests 'Failed test' $tests
+    if ($tests) { return Join-TestNames $tests }
     $errors = @($log | Where-Object { $_ -cmatch '\berror [A-Z]+\d+ ?:|CMake Error' } | Select-Object -Unique -First 5)
     # PowerShell prints the message of a failed script last, after a bar.
     if (!$errors) { $errors = @($log | Where-Object { $_ -cmatch '^\s+\| +[^\s~]' } | Select-Object -Last 1) }
@@ -102,24 +129,40 @@ function Show-RunErrors($id) {
     foreach ($line in $errors) { Write-Host "  $($line.Trim(' |'))" }
 }
 
+function Show-RetriedTests($run) {
+    # A second try lets the release continue, but the test still needs a fix.
+    $log = @(Get-RunLog $run.databaseId --log)
+    if (!$log) {
+        Write-Host "Could not read the log, so any test that needed a second try is not listed. See $($run.url)"
+        return
+    }
+    $tests = @(Read-FailedTests $log | Where-Object { $_.Retried })
+    if (!$tests) { return }
+    Show-Tests 'Failed once, then passed' $tests
+    $script:retriedTests = "Tests to fix, which passed only on the second try: $(Join-TestNames $tests). See $($run.url)"
+}
+
 function Watch-Run($run, $failure, $advice) {
     & gh run watch $run.databaseId --repo $repo --interval 15 --compact --exit-status
-    if (!$LASTEXITCODE) { return }
-    # The watch also stops with an error when the connection drops.
-    $result = Invoke-ReleaseHub run view $run.databaseId --json 'status,conclusion,jobs'
-    if ($result.status -ne 'completed') {
-        throw "Lost contact with GitHub while following $($run.url). Run the same command again to keep following it."
-    }
-    if ($result.conclusion -eq 'success') { return }
-    $where = ''
-    foreach ($job in $result.jobs) {
-        foreach ($step in $job.steps) {
-            if (!$where -and $step.conclusion -in 'failure','cancelled','timed_out') { $where = " It stopped at '$($step.name)'." }
+    if ($LASTEXITCODE) {
+        # The watch also stops with an error when the connection drops.
+        $result = Invoke-ReleaseHub run view $run.databaseId --json 'status,conclusion,jobs'
+        if ($result.status -ne 'completed') {
+            throw "Lost contact with GitHub while following $($run.url). Run the same command again to keep following it."
+        }
+        if ($result.conclusion -ne 'success') {
+            $where = ''
+            foreach ($job in $result.jobs) {
+                foreach ($step in $job.steps) {
+                    if (!$where -and $step.conclusion -in 'failure','cancelled','timed_out') { $where = " It stopped at '$($step.name)'." }
+                }
+            }
+            $names = Show-RunErrors $run.databaseId
+            if ($names) { $where += " Failed tests: $names." }
+            throw "$failure$where $advice See $($run.url)"
         }
     }
-    $names = Show-RunErrors $run.databaseId
-    if ($names) { $where += " Failed tests: $names." }
-    throw "$failure$where $advice See $($run.url)"
+    Show-RetriedTests $run
 }
 
 function Invoke-ReleaseBuild($tag, $sha) {
@@ -420,8 +463,11 @@ try {
     try { $acquired = $lock.WaitOne(0) }
     catch [Threading.AbandonedMutexException] { $acquired = $true }
     if (!$acquired) { throw 'A Kvit Dictate release command is already running.' }
-    try { Start-DictateRelease }
-    finally { $lock.ReleaseMutex() }
+    try {
+        Start-DictateRelease
+        # Repeat this last, below the output of the publishing run.
+        if ($retriedTests) { Write-Host $retriedTests }
+    } finally { $lock.ReleaseMutex() }
 } catch {
     # The command panel displays PowerShell's colour escapes and stack trace literally.
     [Console]::Error.WriteLine("Release stopped. $($_.Exception.Message)")

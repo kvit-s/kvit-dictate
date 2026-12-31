@@ -29,7 +29,7 @@ function Reset-ReleaseTest {
         origin = 'git@github.com:kvit-s/kvit-dictate.git'; files = @()
         tagged = $false; commits = 0; pushes = 0; watches = 0; fail = ''
         next = '1.9.10'; parent = 'source'; polls = 0; changes = @()
-        ancestry = 0; log = @(); builds = @(); tag = 'release'; from = '1.9.9'; prior = ''
+        ancestry = 0; log = @('100% tests passed, 0 tests failed out of 2'); builds = @(); tag = 'release'; from = '1.9.9'; prior = ''
     }
     [IO.File]::WriteAllText($file, "# Example`r`n$fixtureLine`r`n")
     Set-TestVersion $state.next
@@ -136,8 +136,14 @@ function gh {
                 url = 'https://example.org/build'; sha = $state.head }) + $state.builds
         }
         'run view' {
-            if ($args -contains '--log-failed') {
-                if ($state.fail -eq 'nolog') { $global:LASTEXITCODE = 1; return }
+            $failed = $args -contains '--log-failed'
+            if ($failed -or $args -contains '--log') {
+                $id = $args[2]
+                $run = $state.builds | Where-Object { $_.databaseId -eq $id }
+                Assert-ReleaseTest (!$run -or $failed -eq ($run.conclusion -eq 'failure')) 'Wrong log for the result'
+                if ($state.fail -in 'nolog', 'passnolog') { $global:LASTEXITCODE = 1; return }
+                # The run of the tag publishes files that are already tested.
+                if (!$run) { return "release`tPublish the release`t2026-01-02T03:04:05.0000000Z published" }
                 return $state.log | ForEach-Object { "release`tBuild, test and package`t2026-01-02T03:04:05.0000000Z $_" }
             }
             $id = $args[2]
@@ -352,6 +358,56 @@ try {
     Assert-ReleaseTest ($output -match 'Errors\n  x\.cpp\(3,1\): error C2065') 'Compiler error is missing'
     $state.fail = 'nolog'
     Assert-ReleaseFailure "'Build, test and package'. No tag"
+    # A test that passes on the second try doesn't stop the release. Name it at the end.
+    $retried = @(
+        '    Start 1: kd_tests.all'
+        '1/2 Test #1: kd_tests.all .....................***Failed   43.65 sec'
+        '[ RUN      ] overlay.can_be_hidden'
+        '[     FAIL ] overlay.can_be_hidden'
+        '  D:\a\tests\test_overlay.cpp:661: visible(o)'
+        ''
+        '744 test(s), 39716 check(s), 1 failed, 43628 ms'
+        '    Start 1: kd_tests.all'
+        '    Test #1: kd_tests.all .....................   Passed   43.10 sec'
+        '    Start 2: kd_tests.lip_reader')
+    $reader = @(
+        '2/2 Test #2: kd_tests.lip_reader ..............***Failed    6.50 sec'
+        'Internal ctest changing into directory: D:/a/lip-reader'
+        '    Start 3: lip_reader.helper'
+        '3/4 Test #3: lip_reader.helper ..........***Failed    4.97 sec'
+        'The helper stopped early.'
+        '    Start 4: lip_reader.reader'
+        '4/4 Test #4: lip_reader.reader ..........   Passed    0.40 sec'
+        ''
+        '75% tests passed, 1 tests failed out of 4'
+        '    Start 2: kd_tests.lip_reader')
+    Reset-ReleaseTest
+    $state.log = $retried + $reader + '    Test #2: kd_tests.lip_reader ..............   Passed    6.10 sec' + '100% tests passed, 0 tests failed out of 2'
+    $output = @(Invoke-TestRelease patch 6>&1) -join "`n"
+    Assert-ReleaseTest ($state.latest -eq 'v1.9.10' -and
+        $output -match 'Failed once, then passed  overlay\.can_be_hidden\n +D:\\a\\tests\\test_overlay\.cpp:661' -and
+        $output -match 'v1\.9\.10 is published.*\nTests to fix, which passed only on the second try: overlay\.can_be_hidden, lip_reader\.helper\. See https://example\.org/build$' -and
+        $output -notmatch 'Failed test ') 'Retried tests stopped the release or were not named'
+    # Don't blame such a test when another one, or a later step, stops the build.
+    Reset-ReleaseTest
+    $state.fail = 'build'
+    $state.log = $retried + $reader + ($reader[0] -replace '^2/2', '   ') + $reader[1..8]
+    $output = (Assert-ReleaseFailure 'Failed tests: lip_reader.helper. No tag' 6>&1) -join "`n"
+    Assert-ReleaseTest ($output -match 'Failed once, then passed  overlay\.can_be_hidden' -and
+        ([regex]::Matches($output, 'The helper stopped early')).Count -eq 1) 'Wrong output after a failed second try'
+    $state.log = $retried + '     | the installer was not produced'
+    $output = (Assert-ReleaseFailure "'Build, test and package'. No tag" 6>&1) -join "`n"
+    Assert-ReleaseTest ($output -match 'Errors\n  the installer was not produced') 'A retried test hid the real error'
+    # A crash in both tries is described once.
+    $crash = @('[ RUN      ] overlay.can_be_hidden', '    Start 1: kd_tests.all')
+    $state.log = @('1/2 Test #1: kd_tests.all ...***Exception: SegFault  9.10 sec') + $crash + '    Test #1: kd_tests.all ...***Exception: SegFault  9.20 sec' + $crash
+    $output = (Assert-ReleaseFailure 'Failed tests: overlay.can_be_hidden. No tag' 6>&1) -join "`n"
+    Assert-ReleaseTest (([regex]::Matches($output, 'stopped during this test')).Count -eq 1) 'Crash was described twice'
+    # A passed build still counts when its log can't be read.
+    Reset-ReleaseTest
+    $state.fail = 'passnolog'
+    $output = @(Invoke-TestRelease patch 6>&1) -join "`n"
+    Assert-ReleaseTest ($state.latest -eq 'v1.9.10' -and $output -match 'Could not read the log') 'A missing log stopped the release'
     # Switch from the failed patch to a minor version.
     Reset-ReleaseTest
     $state.fail = 'build'

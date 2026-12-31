@@ -157,9 +157,15 @@ checks that all four files appeared on the release.
 If the push or the connection to GitHub is interrupted, run the same command
 again. It continues from the step that was interrupted.
 
+When a test fails on GitHub, the build runs that test program once more. If it
+passes the second time, the release continues, and the command names the test and
+shows its output so that you can fix it. Local builds stop at the first failure.
+
 If the build fails, no tag is created and the version stays available. The command
-shows the failed tests with their output, or the compiler errors. Commit a fix and run the same command again, or
-run it without a new commit to build the same one again.
+shows the failed tests with their output, or the compiler errors. Commit a fix and
+run the same command again, or run it without a new commit to build the same one
+again.
+
 Run `pwsh -NoProfile -File tests/release.ps1` to test the script with simulated
 Git and GitHub responses.
 
