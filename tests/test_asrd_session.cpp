@@ -781,7 +781,11 @@ KD_TEST(asrd_session, a_service_that_dies_mid_session_ends_it_and_the_next_one_w
     const uint16_t service_port = stub.port();
     stub.set_transcribe({200, R"({"text":"before the outage"})"});
 
-    TranslatorHarness harness(config_for(stub));
+    // Use the time limit the app ships with. A quarter of it goes to connecting, and Windows takes
+    // about 2 s to report a refused connection. With 5 s in total, the connect timeout can win.
+    TranslatorConfig cfg = config_for(stub);
+    cfg.http_timeout_ms = TranslatorConfig{}.http_timeout_ms;
+    TranslatorHarness harness(cfg);
     KD_REQUIRE(harness.start());
 
     Observed seen;
@@ -1323,7 +1327,7 @@ KD_TEST(asrd_session, hostile_stability_puts_a_non_conforming_mark_on_the_wire) 
     KD_REQUIRE(harness.start());
 
     Observed seen;
-    KD_REQUIRE(run_session(harness, seen, one_utterance(2500, 1200)));
+    KD_REQUIRE(run_session(harness, seen, one_utterance(2500, 1200), false, 6000, 200));
 
     const auto partials = seen.of<kd::proto::PartialMsg>();
     KD_REQUIRE_GT(partials.size(), size_t{0});
@@ -1376,7 +1380,7 @@ KD_TEST(asrd_session, live_preview_against_a_revising_model_never_reaches_the_cl
     KD_REQUIRE(harness.start());
 
     Observed seen;
-    KD_REQUIRE(run_session(harness, seen, one_utterance(2500, 1200)));
+    KD_REQUIRE(run_session(harness, seen, one_utterance(2500, 1200), false, 6000, 200));
 
     // Whatever was published must be a conforming sequence: non-decreasing within an utterance,
     // on a grapheme boundary, and with each hypothesis extending the last published prefix.
@@ -1645,7 +1649,7 @@ KD_TEST(asrd_session, a_transient_failure_on_a_hop_does_not_end_the_session) {
     KD_REQUIRE(harness.start());
 
     Observed seen;
-    KD_REQUIRE(run_session(harness, seen, one_utterance(3000, 1200)));
+    KD_REQUIRE(run_session(harness, seen, one_utterance(3000, 1200), false, 6000, 200));
 
     // The 500 was actually served — a run that never reached the second reply would pass every
     // assertion below while proving nothing.
@@ -1690,7 +1694,7 @@ KD_TEST(asrd_session, a_failed_flush_closes_the_utterance_with_the_last_partial)
     Observed seen;
     // Short enough that the failures that follow stay well inside kMaxDecodeFailures, long
     // enough that the first hop is certainly a hop and not the flush.
-    KD_REQUIRE(run_session(harness, seen, one_utterance(3000, 1200)));
+    KD_REQUIRE(run_session(harness, seen, one_utterance(3000, 1200), false, 6000, 200));
 
     const auto partials = seen.of<kd::proto::PartialMsg>();
     KD_REQUIRE_GT(partials.size(), size_t{0});
